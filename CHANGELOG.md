@@ -1,3 +1,10 @@
+## [2.81.1](https://github.com/mParticle/mparticle-web-sdk/compare/v2.81.0...v2.81.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **ci:** validate release tag baseline major ([#1390](https://github.com/mParticle/mparticle-web-sdk/issues/1390)) ([c743e01](https://github.com/mParticle/mparticle-web-sdk/commit/c743e010674d0b103b7c7421ca21f03d94594eba))
+
 # [2.81.0](https://github.com/mParticle/mparticle-web-sdk/compare/v2.80.1...v2.81.0) (2026-08-27)
 
 
