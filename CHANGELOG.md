@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.41.2](https://github.com/mParticle/mparticle-web-sdk/compare/v3.41.1...v3.41.2) (2026-11-30)
+
+
+### Miscellaneous
+
+* **release:** add the lean SDK and button tracking module to V3 candidates ([#1949](https://github.com/mParticle/mparticle-web-sdk/issues/1949)) ([32e9e7c](https://github.com/mParticle/mparticle-web-sdk/commit/32e9e7c4cb655b5919eb06bf5cccb396a26702b2))
+
 ## [3.41.1](https://github.com/mParticle/mparticle-web-sdk/compare/v3.41.0...v3.41.1) (2026-11-25)
 
 
