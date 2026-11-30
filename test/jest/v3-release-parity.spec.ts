@@ -289,6 +289,19 @@ describe('V3 shadow release parity', () => {
         ]);
     });
 
+    it('checks unpacked modular files by digest without requiring them in the tag or archive', () => {
+        write(candidate, MODULES_BLOCK.core, 'core lean');
+        const modulePath = MODULES_BLOCK.files[0].path;
+        write(candidate, modulePath, 'button tracking');
+        writeMetadata(tagSha, [PACKAGE], MODULES_BLOCK);
+        expect(check().problems).toEqual([]);
+
+        write(candidate, modulePath, 'different button tracking');
+        expect(check().problems).toContain(
+            `${modulePath} does not match its metadata digest or size`
+        );
+    });
+
     it('fails a bundle whose bytes differ from the tag', () => {
         write(candidate, 'kits/rokt/dist/Rokt-Kit.iife.js', 'rokt iife, rebuilt');
         writeArchive();

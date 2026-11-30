@@ -216,9 +216,18 @@ describe('V3 candidate checker', () => {
         expect(checkCandidate(root, {version, buildId})).toEqual([]);
     });
 
-    it('accepts a candidate with a modules block', () => {
+    it('accepts separate module objects without modifying the legacy archive', () => {
+        const legacyArchive = fs.readFileSync(path.join(root, 'cdn-bundles.tgz'));
         addModules(root);
         expect(checkCandidate(root, {version, buildId})).toEqual([]);
+
+        writeFile(root, 'cdn-bundles.tgz', legacyArchive);
+        inventory(root);
+        writeMetadata(root, {...readMetadata(root), modules: modulesBlock});
+        expect(checkCandidate(root, {version, buildId})).toEqual([]);
+
+        fs.unlinkSync(path.join(root, modulesBlock.core));
+        expect(checkCandidate(root)).toContain(`Listed file is missing: ${modulesBlock.core}`);
     });
 
     it('rejects a modules block the server would ignore', () => {

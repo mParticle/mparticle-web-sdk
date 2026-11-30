@@ -12,7 +12,9 @@
 // Every candidate bundle must be a regular file at the tag with identical
 // bytes (compared by git blob ID), and every .js or .js.map file committed in
 // dist/ and in each candidate kit's dist/ must be in the candidate.
-// cdn-bundles.tgz must contain exactly the candidate's core/ and kits/ files.
+// The optional modular files are built from the tag at packaging time and
+// checked by their metadata digests. The legacy CDN archive need not contain
+// them, but must contain every original core/ and kits/ bundle.
 // The tag must resolve to metadata.sourceSha and carry metadata.version.
 //
 // npm parity: each package's tarball SRI (metadata npmIntegrity, which the
@@ -233,6 +235,7 @@ function checkGit(
     candidate: string,
     metadata: CandidateMetadata,
     tag: string,
+    modulePaths: Set<string>,
     problems: string[]
 ): GitFileResult[] {
     if (gitText(run, ['rev-parse', '--show-object-format']) !== 'sha1') {
@@ -269,6 +272,11 @@ function checkGit(
     for (const candidatePath of bundles) {
         const repositoryPath = repositoryPathFor(candidatePath) as string;
         const entry = tree.get(repositoryPath);
+        // New module objects are built from the tag rather than committed.
+        // Still compare any module that is present at the tag byte-for-byte.
+        if (!entry && modulePaths.has(candidatePath)) {
+            continue;
+        }
         let status: GitFileResult['status'];
         if (
             !entry ||
@@ -314,6 +322,7 @@ function checkCdnArchive(
     run: CommandRunner,
     candidate: string,
     metadata: CandidateMetadata,
+    modulePaths: Set<string>,
     problems: string[]
 ): void {
     const archive = path.join(candidate, 'cdn-bundles.tgz');
@@ -343,7 +352,11 @@ function checkCdnArchive(
         .sort(contract.compareStrings);
     const expected = metadata.files
         .map(file => file.path)
-        .filter(filePath => /^(?:core|kits)\//.test(filePath))
+        .filter(
+            filePath =>
+                /^(?:core|kits)\//.test(filePath) &&
+                (!modulePaths.has(filePath) || archived.includes(filePath))
+        )
         .sort(contract.compareStrings);
     if (JSON.stringify(archived) !== JSON.stringify(expected)) {
         problems.push(
@@ -479,14 +492,38 @@ function checkParity(options: ParityOptions): ParityReport {
         );
     }
     const problems: string[] = [];
+    const modulePaths = new Set<string>(
+        metadata.modules
+            ? [
+                  metadata.modules.core,
+                  ...metadata.modules.files.map(module => module.path),
+              ]
+            : []
+    );
+    for (const file of metadata.files) {
+        if (modulePaths.has(file.path)) {
+            const bytes = fs.readFileSync(
+                path.join(options.candidate, file.path)
+            );
+            if (
+                bytes.length !== file.size ||
+                contract.sha256Hex(bytes) !== file.sha256
+            ) {
+                problems.push(
+                    `${file.path} does not match its metadata digest or size`
+                );
+            }
+        }
+    }
     const files = checkGit(
         run,
         options.candidate,
         metadata,
         options.tag,
+        modulePaths,
         problems
     );
-    checkCdnArchive(run, options.candidate, metadata, problems);
+    checkCdnArchive(run, options.candidate, metadata, modulePaths, problems);
     for (const file of files) {
         if (file.status !== 'match') {
             problems.push(

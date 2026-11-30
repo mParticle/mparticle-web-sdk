@@ -575,15 +575,16 @@ function checkModules(
     modules: unknown,
     files: Map<string, ListedFile>,
     errors: string[]
-): void {
+): Set<string> {
+    const paths = new Set<string>();
     if (modules === undefined) {
-        return;
+        return paths;
     }
     if (!isRecord(modules) || !hasExactKeys(modules, modulesKeys)) {
         errors.push(
             `modules must be an object with exactly: ${modulesKeys.join(', ')}`
         );
-        return;
+        return paths;
     }
     if (modules.schemaVersion !== 1) {
         errors.push('modules schemaVersion is not 1');
@@ -602,11 +603,13 @@ function checkModules(
         modules.files.length > maxModules
     ) {
         errors.push(`modules files must list 1 to ${maxModules} modules`);
-        return;
+        return paths;
     }
 
     const names = new Set<string>();
-    const paths = new Set<string>(core ? [core] : []);
+    if (core) {
+        paths.add(core);
+    }
     modules.files.forEach((entry: unknown, index: number) => {
         if (!isRecord(entry) || !hasExactKeys(entry, moduleKeys)) {
             errors.push(
@@ -670,6 +673,7 @@ function checkModules(
             }
         });
     });
+    return paths;
 }
 
 function checkDiskFiles(
@@ -797,6 +801,7 @@ function checkPackages(
 function checkCdnArchive(
     files: Map<string, ListedFile>,
     contents: Map<string, Buffer>,
+    modulePaths: Set<string>,
     errors: string[]
 ): void {
     const archive = contents.get(cdnArchivePath);
@@ -832,7 +837,13 @@ function checkCdnArchive(
         }
     }
     files.forEach((file, filePath) => {
-        if (/^(?:core|kits)\//.test(filePath) && !archived.has(filePath)) {
+        // Optional module files are fetched by metadata path, not from the
+        // legacy archive. If present in an archive, they must still match.
+        if (
+            /^(?:core|kits)\//.test(filePath) &&
+            !modulePaths.has(filePath) &&
+            !archived.has(filePath)
+        ) {
             errors.push(`${cdnArchivePath} is missing ${filePath}`);
         }
     });
@@ -884,11 +895,11 @@ function checkCandidate(
     checkIdentity(metadata, expectations, errors);
     const files = checkListedFiles(metadata.files, errors);
     checkLayout(files, errors);
-    checkModules(metadata.modules, files, errors);
+    const modulePaths = checkModules(metadata.modules, files, errors);
     const contents = checkDiskFiles(candidateDirectory, files, errors);
     checkCoreBundleAscii(files, contents, errors);
     checkPackages(metadata.packages, metadata.version, files, contents, errors);
-    checkCdnArchive(files, contents, errors);
+    checkCdnArchive(files, contents, modulePaths, errors);
     return errors;
 }
 
