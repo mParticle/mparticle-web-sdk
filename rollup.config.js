@@ -32,6 +32,7 @@ function iifeBuild(input, file) {
             file,
             format: 'iife',
             name: 'mParticle',
+            plugins: [terser({ format: { ascii_only: true } })],
         },
         plugins: [
             defaultBabel,
@@ -116,8 +117,9 @@ const builds = {
             escapeNonAsciiPlugin(),
         ],
     },
-    // The modular builds go to test/modular/ until releases carry them. The
-    // full SDK is built there too, so every size is measured on the same code.
+    // The modular builds stay out of dist/, so npm packs only the full SDK;
+    // scripts/package-v3-candidate.ts copies them into the V3 candidate. The
+    // full SDK is built here too, so every size is measured on the same code.
     modularFull: iifeBuild(
         'src/mparticle-instance-manager.ts',
         'test/modular/mparticle.js'
@@ -136,6 +138,7 @@ const builds = {
             format: 'iife',
             strict: false,
             sourcemap: false,
+            plugins: [terser({ format: { ascii_only: true } })],
         },
     },
     stub: {

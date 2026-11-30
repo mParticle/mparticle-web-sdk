@@ -7,6 +7,7 @@ const {loadReleaseInventory} = require('../../scripts/prepare-kit-release');
 const {
     applyCandidateUmask,
     copyBundles,
+    copyModuleBundles,
     createCandidateOutput,
     createCdnArchive,
     createFileInventory,
@@ -25,6 +26,7 @@ const {
     validatePackedModes,
     writeMetadata,
 } = require('../../scripts/package-v3-candidate');
+const {parseMetadata} = require('../../scripts/v3-release/release-contract');
 
 const repositoryRoot = path.resolve(__dirname, '../..');
 
@@ -748,5 +750,118 @@ describe('V3 candidate packager', () => {
                 {...packageLock, version: wrongVersion, packages: {'': {version: wrongVersion}}}
             )
         ).toThrow(`expected ${wrongVersion}`);
+    });
+
+    describe('module files', () => {
+        let tempDirectory: string;
+        let sourceRoot: string;
+        let candidateRoot: string;
+
+        function write(root: string, filePath: string, content: string) {
+            fs.mkdirSync(path.join(root, path.dirname(filePath)), {
+                recursive: true,
+            });
+            fs.writeFileSync(path.join(root, filePath), content);
+        }
+
+        beforeEach(() => {
+            tempDirectory = makeTempDirectory('mparticle-candidate-modules-');
+            sourceRoot = path.join(tempDirectory, 'source');
+            candidateRoot = path.join(tempDirectory, 'candidate');
+            write(sourceRoot, 'dist/mparticle.js', 'full\n');
+            write(sourceRoot, 'test/modular/mparticle.js', 'full\n');
+            write(sourceRoot, 'test/modular/mparticle.lean.js', 'lean\n');
+            write(
+                sourceRoot,
+                'test/modular/mparticle.buttonTracking.js',
+                'button tracking\n'
+            );
+            for (const file of [
+                'mparticle.common.js',
+                'mparticle.esm.js',
+                'mparticle.js',
+                'mparticle.stub.js',
+            ]) {
+                write(candidateRoot, `core/dist/${file}`, `core ${file}\n`);
+            }
+            write(candidateRoot, 'npm/mparticle-web-sdk-3.6.1.tgz', 'npm\n');
+        });
+
+        afterEach(() => {
+            fs.rmSync(tempDirectory, {force: true, recursive: true});
+        });
+
+        it('stages the lean SDK and modules under core/dist with a modules block the readers accept, written last', () => {
+            const modules = copyModuleBundles(candidateRoot, sourceRoot);
+            expect(
+                fs.readFileSync(
+                    path.join(candidateRoot, 'core/dist/mparticle.lean.js'),
+                    'utf8'
+                )
+            ).toBe('lean\n');
+            expect(
+                fs.readFileSync(
+                    path.join(
+                        candidateRoot,
+                        'core/dist/mparticle.buttonTracking.js'
+                    ),
+                    'utf8'
+                )
+            ).toBe('button tracking\n');
+
+            writeMetadata(
+                candidateRoot,
+                {version: '3.6.1', sourceSha: 'a'.repeat(40), buildId: '12345-1'},
+                [
+                    {
+                        name: '@mparticle/web-sdk',
+                        path: 'npm/mparticle-web-sdk-3.6.1.tgz',
+                        npmIntegrity: `sha512-${Buffer.alloc(64).toString('base64')}`,
+                    },
+                ],
+                modules
+            );
+            const bytes = fs.readFileSync(
+                path.join(candidateRoot, 'metadata.json')
+            );
+            expect(Object.keys(JSON.parse(bytes.toString())).pop()).toBe(
+                'modules'
+            );
+            expect(parseMetadata(bytes).modules).toEqual({
+                schemaVersion: 1,
+                core: 'core/dist/mparticle.lean.js',
+                files: [
+                    {
+                        name: 'buttonTracking',
+                        path: 'core/dist/mparticle.buttonTracking.js',
+                        enabledBy: [
+                            {flag: 'autoButtonTracking', value: 'True'},
+                            {flag: 'autoLinkTracking', value: 'True'},
+                        ],
+                    },
+                ],
+            });
+        });
+
+        it('refuses modular files built differently from the full SDK it ships', () => {
+            write(sourceRoot, 'test/modular/mparticle.js', 'full, unminified\n');
+            expect(() => copyModuleBundles(candidateRoot, sourceRoot)).toThrow(
+                'test/modular/mparticle.js differs from dist/mparticle.js'
+            );
+            expect(
+                fs.existsSync(
+                    path.join(candidateRoot, 'core/dist/mparticle.lean.js')
+                )
+            ).toBe(false);
+        });
+
+        it('fails when a module file was not built', () => {
+            fs.unlinkSync(
+                path.join(sourceRoot, 'test/modular/mparticle.buttonTracking.js')
+            );
+            expect(() => copyModuleBundles(candidateRoot, sourceRoot)).toThrow(
+                'ENOENT'
+            );
+        });
     });
 });

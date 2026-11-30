@@ -68,10 +68,13 @@ interface CandidateIdentity {
     buildId: string;
 }
 
+type CandidateModules = import('./v3-release/release-contract').CandidateModules;
+
 interface CandidateMetadata extends CandidateIdentity {
     schemaVersion: 1;
     packages: CandidatePackage[];
     files: CandidateFile[];
+    modules?: CandidateModules;
 }
 
 interface CandidateOptions {
@@ -129,6 +132,20 @@ const coreBundlePaths = [
     'dist/mparticle.js',
     'dist/mparticle.stub.js',
 ];
+const candidateModules: CandidateModules = {
+    schemaVersion: 1,
+    core: 'core/dist/mparticle.lean.js',
+    files: [
+        {
+            name: 'buttonTracking',
+            path: 'core/dist/mparticle.buttonTracking.js',
+            enabledBy: [
+                { flag: 'autoButtonTracking', value: 'True' },
+                { flag: 'autoLinkTracking', value: 'True' },
+            ],
+        },
+    ],
+};
 let resolvedGnuTar: string | undefined;
 
 function compareStrings(left: string, right: string): number {
@@ -413,6 +430,34 @@ function copyBundles(
     }
 }
 
+function copyModuleBundles(
+    candidateRoot: string,
+    sourceRoot = repositoryRoot
+): CandidateModules {
+    // build:modular builds the full SDK beside the lean SDK with the same
+    // Rollup setup as dist/mparticle.js, so a byte of difference means the
+    // modular files were not built like the full SDK this candidate ships.
+    if (
+        sha256(path.join(sourceRoot, 'test/modular/mparticle.js')) !==
+        sha256(path.join(sourceRoot, 'dist/mparticle.js'))
+    ) {
+        throw new Error(
+            'test/modular/mparticle.js differs from dist/mparticle.js, so the modular files were not built like the full SDK'
+        );
+    }
+    for (const destination of [
+        candidateModules.core,
+        ...candidateModules.files.map(module => module.path),
+    ]) {
+        fs.copyFileSync(
+            path.join(sourceRoot, 'test/modular', path.basename(destination)),
+            path.join(candidateRoot, destination),
+            fs.constants.COPYFILE_EXCL
+        );
+    }
+    return candidateModules;
+}
+
 function packPackages(
     inventory: ReleaseInventory,
     coreManifest: PackageManifest,
@@ -637,7 +682,8 @@ function createFileInventory(candidateRoot: string): CandidateFile[] {
 function writeMetadata(
     candidateRoot: string,
     identity: CandidateIdentity,
-    packages: CandidatePackage[]
+    packages: CandidatePackage[],
+    modules?: CandidateModules
 ): CandidateMetadata {
     const metadata: CandidateMetadata = {
         schemaVersion: 1,
@@ -646,6 +692,7 @@ function writeMetadata(
         buildId: identity.buildId,
         packages,
         files: createFileInventory(candidateRoot),
+        ...(modules ? { modules } : {}),
     };
     fs.writeFileSync(
         path.join(candidateRoot, 'metadata.json'),
@@ -827,6 +874,9 @@ function packageCandidate(options: CandidateOptions): PackageCandidateResult {
     // that HEAD is the tag's commit, so sourceSha names the released commit.
     const sourceSha = run('git', ['rev-parse', 'HEAD']);
     const bundlePaths = validateBuiltBundles(inventory);
+    // test/modular/ is not committed, so the lean SDK and modules are built
+    // here, from the commit being packaged.
+    run(npmExecutable, ['run', 'build:modular'], { stdio: 'inherit' });
     const outputPath = createCandidateOutput(options.output);
 
     // metadata.json is written last, so its presence marks a complete output.
@@ -839,6 +889,9 @@ function packageCandidate(options: CandidateOptions): PackageCandidateResult {
             outputPath
         );
         createCdnArchive(outputPath);
+        // After the CDN archive, so it keeps exactly the pre-module files: the
+        // server reads the lean SDK and modules by path, pinned by metadata.
+        const modules = copyModuleBundles(outputPath);
         const metadata = writeMetadata(
             outputPath,
             {
@@ -846,7 +899,8 @@ function packageCandidate(options: CandidateOptions): PackageCandidateResult {
                 sourceSha,
                 buildId: options.buildId,
             },
-            packages
+            packages,
+            modules
         );
         return {
             outputPath,
@@ -882,6 +936,7 @@ if (require.main === module) {
 const packageV3Candidate = {
     applyCandidateUmask,
     copyBundles,
+    copyModuleBundles,
     createCandidateOutput,
     createCdnArchive,
     createFileInventory,

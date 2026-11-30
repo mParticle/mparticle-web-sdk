@@ -2,8 +2,8 @@
 
 // Checks the lean SDK and module builds in test/modular/: each module's code is
 // in its module file and not in the lean SDK, every file and the lean SDK joined
-// with each module as served parse as ES5 before and after terser, and the
-// sizes stay inside the gates.
+// with each module parse as ES5, and the Terser output stays inside the size
+// gates. The V3 candidate ships these exact files.
 // The source-level boundary check is test/jest/moduleBoundaries.spec.ts; this
 // one sees what Rollup actually bundled.
 
@@ -11,9 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const acorn = require('acorn');
-const { minify } = require('terser');
 
-const dir = path.join(__dirname, '..', 'test', 'modular');
 const FULL = 'mparticle.js';
 const LEAN = 'mparticle.lean.js';
 const MODULES = { buttonTracking: 'mparticle.buttonTracking.js' };
@@ -28,13 +26,15 @@ const MODULE_MARKERS = {
 };
 const CORE_MARKERS = ['_BatchValidator', '_registerErrorReportingService'];
 
-// The lean SDK must leave out at least this share of the full SDK, and the lean
-// SDK plus every module may cost at most this much more than the full SDK
-// (terser output, gzip -9).
+// gzip -9 of the Terser output, about 5% above the 3.41.0 sizes (lean 65589,
+// button tracking 14526). An unminified build is well over either.
+const MAX_LEAN_BYTES = 68900;
+const MAX_MODULE_BYTES = { buttonTracking: 15300 };
+// The lean SDK must leave out at least a tenth of the full SDK, and splitting
+// may cost at most 4% over the full SDK when every module is served.
 const MAX_LEAN_SHARE_OF_FULL = 0.9;
 const MAX_LEAN_PLUS_MODULES_SHARE_OF_FULL = 1.04;
 
-const read = file => fs.readFileSync(path.join(dir, file), 'utf8');
 const gzip = text => zlib.gzipSync(text, { level: 9 }).length;
 
 function parsesAsES5(label, code, failures) {
@@ -45,16 +45,8 @@ function parsesAsES5(label, code, failures) {
     }
 }
 
-async function minified(code) {
-    const result = await minify(code, {
-        compress: true,
-        mangle: true,
-        format: { ascii_only: true },
-    });
-    return result.code;
-}
-
-async function main() {
+function checkModularBuilds(dir) {
+    const read = file => fs.readFileSync(path.join(dir, file), 'utf8');
     const failures = [];
     const full = read(FULL);
     const lean = read(LEAN);
@@ -99,58 +91,63 @@ async function main() {
             failures
         );
     }
+    const leanPlusModules = [lean, ...Object.values(modules)].join('\n');
+    parsesAsES5(`${LEAN} joined with every module`, leanPlusModules, failures);
 
     const sizes = {
-        full: await minified(full),
-        lean: await minified(lean),
+        full: gzip(full),
+        lean: gzip(lean),
+        modules: Object.fromEntries(
+            Object.entries(modules).map(([name, code]) => [name, gzip(code)])
+        ),
+        leanPlusModules: gzip(leanPlusModules),
     };
-    const moduleCode = await Promise.all(Object.values(modules).map(minified));
-    const leanPlusModules = [sizes.lean, ...moduleCode].join('\n');
-    parsesAsES5(`${LEAN} after terser`, sizes.lean, failures);
-    parsesAsES5(
-        `${LEAN} joined with every module after terser`,
-        leanPlusModules,
-        failures
-    );
-    const rows = [
-        ['full SDK', gzip(full), gzip(sizes.full)],
-        ['lean SDK', gzip(lean), gzip(sizes.lean)],
-        ...Object.keys(modules).map((name, i) => [
+    if (sizes.lean > MAX_LEAN_BYTES) {
+        failures.push(
+            `${LEAN} is ${sizes.lean} B, over its ${MAX_LEAN_BYTES} B budget`
+        );
+    }
+    for (const [name, size] of Object.entries(sizes.modules)) {
+        if (size > MAX_MODULE_BYTES[name]) {
+            failures.push(
+                `${MODULES[name]} is ${size} B, over its ${MAX_MODULE_BYTES[name]} B budget`
+            );
+        }
+    }
+    if (sizes.lean > sizes.full * MAX_LEAN_SHARE_OF_FULL) {
+        failures.push(
+            `lean SDK is ${sizes.lean} B, more than ${MAX_LEAN_SHARE_OF_FULL *
+                100}% of the full SDK's ${sizes.full} B`
+        );
+    }
+    if (
+        sizes.leanPlusModules >
+        sizes.full * MAX_LEAN_PLUS_MODULES_SHARE_OF_FULL
+    ) {
+        failures.push(
+            `lean SDK plus modules is ${
+                sizes.leanPlusModules
+            } B, more than ${MAX_LEAN_PLUS_MODULES_SHARE_OF_FULL *
+                100}% of the full SDK's ${sizes.full} B`
+        );
+    }
+    return { failures, sizes };
+}
+
+function main(dir) {
+    const { failures, sizes } = checkModularBuilds(dir);
+    console.log('Terser build sizes, gzip -9 in bytes:');
+    for (const [label, size] of [
+        ['full SDK', sizes.full],
+        ['lean SDK', sizes.lean],
+        ...Object.entries(sizes.modules).map(([name, size]) => [
             `module ${name}`,
-            gzip(modules[name]),
-            gzip(moduleCode[i]),
+            size,
         ]),
-        [
-            'lean SDK + modules',
-            gzip([lean, ...Object.values(modules)].join('\n')),
-            gzip(leanPlusModules),
-        ],
-    ];
-    console.log('Build sizes, gzip -9 in bytes (as built / terser):');
-    for (const [label, built, terse] of rows) {
-        console.log(
-            `  ${label.padEnd(26)} ${String(built).padStart(8)} ${String(
-                terse
-            ).padStart(8)}`
-        );
+        ['lean SDK + modules', sizes.leanPlusModules],
+    ]) {
+        console.log(`  ${label.padEnd(26)} ${String(size).padStart(8)}`);
     }
-
-    const fullSize = gzip(sizes.full);
-    const leanSize = gzip(sizes.lean);
-    const leanPlusSize = gzip(leanPlusModules);
-    if (leanSize > fullSize * MAX_LEAN_SHARE_OF_FULL) {
-        failures.push(
-            `lean SDK is ${leanSize} B, more than ${MAX_LEAN_SHARE_OF_FULL *
-                100}% of the full SDK's ${fullSize} B`
-        );
-    }
-    if (leanPlusSize > fullSize * MAX_LEAN_PLUS_MODULES_SHARE_OF_FULL) {
-        failures.push(
-            `lean SDK plus modules is ${leanPlusSize} B, more than ${MAX_LEAN_PLUS_MODULES_SHARE_OF_FULL *
-                100}% of the full SDK's ${fullSize} B`
-        );
-    }
-
     if (failures.length) {
         failures.forEach(failure =>
             console.error(`Modular build check failed: ${failure}`)
@@ -161,10 +158,13 @@ async function main() {
     return 0;
 }
 
-main().then(
-    code => process.exit(code),
-    error => {
+if (require.main === module) {
+    try {
+        process.exitCode = main(path.join(__dirname, '..', 'test', 'modular'));
+    } catch (error) {
         console.error(`Modular build check could not run: ${error.message}`);
-        process.exit(1);
+        process.exitCode = 1;
     }
-);
+}
+
+module.exports = { checkModularBuilds };
