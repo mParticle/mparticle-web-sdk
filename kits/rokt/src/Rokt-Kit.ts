@@ -516,7 +516,12 @@ function loadRoktScript(
   source: string,
   handlers?: { onLoad?: () => void; onError?: (e: Event | string) => void },
 ): void {
-  if (document.getElementById(scriptId)) return; // resolves the preexisting script issue
+  const existingScript = document.getElementById(scriptId);
+  if (existingScript) {
+    if (handlers?.onLoad) existingScript.addEventListener('load', handlers.onLoad, { once: true });
+    if (handlers?.onError) existingScript.addEventListener('error', handlers.onError, { once: true });
+    return;
+  }
 
   const target = document.head || document.body;
   const script = document.createElement('script');

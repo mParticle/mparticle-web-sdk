@@ -6272,6 +6272,103 @@ describe('Rokt Forwarder', () => {
     });
   });
 
+  describe('a launcher script already on the page', () => {
+    const roktManagerWithoutLauncher = () => ({
+      attachKit: async (kit: any) => {
+        (window as any).mParticle.Rokt.kit = kit;
+      },
+      filters: {
+        userAttributesFilters: [],
+        filterUserAttributes: (attrs: any) => attrs,
+        filteredUser: { getMPID: () => '123' },
+      },
+      use: () => Promise.resolve(),
+      flushOnShoppableAdsReadyMessageQueue: () => {},
+    });
+
+    const addPageScript = (id: string): HTMLScriptElement => {
+      const script = document.createElement('script');
+      script.id = id;
+      script.src = 'https://apps.rokt-api.com/wsdk/integrations/launcher.js';
+      document.head.appendChild(script);
+      return script;
+    };
+
+    beforeEach(() => {
+      document.getElementById('rokt-launcher')?.remove();
+      document.getElementById('rokt-thank-you-element')?.remove();
+      (window as any).Rokt = undefined;
+      (window as any).mParticle.Rokt = roktManagerWithoutLauncher();
+    });
+
+    afterEach(() => {
+      document.getElementById('rokt-launcher')?.remove();
+      document.getElementById('rokt-thank-you-element')?.remove();
+      vi.restoreAllMocks();
+    });
+
+    it('attaches the launcher when the in-flight script loads', async () => {
+      const pageScript = addPageScript('rokt-launcher');
+
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, false);
+
+      const rokt = new (MockRoktForwarder as any)();
+      (window as any).Rokt = rokt;
+      pageScript.dispatchEvent(new Event('load'));
+
+      await waitForCondition(() => rokt.createLauncherCalled === true);
+      expect(rokt.accountId).toBe('123456');
+    });
+
+    it('adds no second launcher script', async () => {
+      addPageScript('rokt-launcher');
+
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, false);
+
+      expect(document.querySelectorAll('#rokt-launcher').length).toBe(1);
+    });
+
+    it("keeps the page's own load handler", async () => {
+      const pageScript = addPageScript('rokt-launcher');
+      const pageOnLoad = vi.fn();
+      pageScript.onload = pageOnLoad;
+
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, false);
+
+      expect(pageScript.onload).toBe(pageOnLoad);
+      (window as any).Rokt = new (MockRoktForwarder as any)();
+      pageScript.dispatchEvent(new Event('load'));
+      expect(pageOnLoad).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports an error when the in-flight script fails to load', async () => {
+      const pageScript = addPageScript('rokt-launcher');
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, false);
+
+      pageScript.dispatchEvent(new Event('error'));
+      expect(consoleError).toHaveBeenCalledWith('Error loading Rokt launcher script:', expect.any(Event));
+    });
+
+    it('marks the thank you element loaded when its in-flight script loads', async () => {
+      const pageScript = addPageScript('rokt-thank-you-element');
+
+      await (window as any).mParticle.forwarder.init(
+        {
+          accountId: '123456',
+          roktExtensions: '[{"jsmap":null,"map":null,"maptype":"StaticList","value":"thank-you-journey"}]',
+        },
+        reportService.cb,
+        false,
+      );
+
+      expect((window as any).mParticle.forwarder._isThankYouElementLoaded).toBe(false);
+      pageScript.dispatchEvent(new Event('load'));
+      expect((window as any).mParticle.forwarder._isThankYouElementLoaded).toBe(true);
+    });
+  });
+
   describe('#generateLauncherScript', () => {
     const baseUrl = 'https://apps.rokt-api.com/wsdk/integrations/launcher.js';
 
