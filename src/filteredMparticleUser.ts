@@ -119,13 +119,17 @@ export default function filteredMparticleUser(
     mpInstance: IMParticleWebSDKInstance,
     kitBlocker?: KitBlocker
 ): IFilteredMparticleUser {
+    // Keep the public declaration unchanged; narrow the internal dependency.
+    const instance: Pick<IMParticleWebSDKInstance, '_Store' | '_Helpers'> =
+        mpInstance;
+
     function getAllUserAttributes(): Dictionary {
         const userAttributesCopy = buildUserAttributesCopy(
-            mpInstance._Store.getUserAttributes(mpid),
+            instance._Store.getUserAttributes(mpid),
             kitBlocker
         );
 
-        return mpInstance._Helpers.filterUserAttributes(
+        return instance._Helpers.filterUserAttributes(
             userAttributesCopy,
             (forwarder as MPForwarder).userAttributeFilters
         );
@@ -134,11 +138,11 @@ export default function filteredMparticleUser(
     return {
         getUserIdentities: function(): { userIdentities: Dictionary<string> } {
             let currentUserIdentities = buildFilteredUserIdentities(
-                mpInstance._Store.getUserIdentities(mpid),
+                instance._Store.getUserIdentities(mpid),
                 kitBlocker
             );
 
-            currentUserIdentities = mpInstance._Helpers.filterUserIdentitiesForForwarders(
+            currentUserIdentities = instance._Helpers.filterUserIdentitiesForForwarders(
                 currentUserIdentities,
                 (forwarder as MPForwarder).userIdentityFilters
             );
@@ -158,7 +162,7 @@ export default function filteredMparticleUser(
                 kitBlocker
             );
 
-            return mpInstance._Helpers.filterUserAttributes(
+            return instance._Helpers.filterUserAttributes(
                 userAttributesLists,
                 forwarder.userAttributeFilters
             ) as Dictionary<string[]>;
