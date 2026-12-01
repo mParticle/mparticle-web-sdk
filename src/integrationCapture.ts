@@ -11,8 +11,22 @@ import {
 } from './utils';
 
 export interface IntegrationCaptureProcessorFunction {
-    (clickId: string, url: string, timestamp?: number): string;
+    (clickId: string, url: string, timestamp?: number): string | null;
 }
+
+export const bingClickIdProcessor: IntegrationCaptureProcessorFunction = clickId => {
+    return typeof clickId === 'string' && clickId.length > 0 && !/[^A-Za-z0-9-]/.test(clickId)
+        ? clickId
+        : null;
+};
+
+export const bingCookieClickIdProcessor: IntegrationCaptureProcessorFunction = (clickId, url, timestamp) => {
+    // UET prefixes its cookie value with _uet; the IMG tag documentation also supports a raw ID.
+    const value = typeof clickId === 'string' && clickId.indexOf('_uet') === 0
+        ? clickId.slice(4)
+        : clickId;
+    return bingClickIdProcessor(value, url, timestamp);
+};
 
 // Facebook Click ID has specific formatting rules
 // The formatted ClickID value must be of the form version.subdomainIndex.creationTime.<fbclid>, where:
@@ -91,8 +105,16 @@ const integrationMappingExternal: IntegrationIdMapping = {
     },
 
     // Bing Ads
+    // https://learn.microsoft.com/en-us/advertising/msa-help/hlp_ba_conc_uet_img_tag
+    // UET's JavaScript cookie format: https://bat.bing.com/bat.js
     msclkid: {
         mappedKey: 'BingAds-S2S.LastClickId',
+        processor: bingClickIdProcessor,
+        output: IntegrationOutputs.CUSTOM_FLAGS,
+    },
+    _uetmsclkid: {
+        mappedKey: 'BingAds-S2S.LastClickId',
+        processor: bingCookieClickIdProcessor,
         output: IntegrationOutputs.CUSTOM_FLAGS,
     },
 
@@ -247,7 +269,8 @@ export default class IntegrationCapture {
      * Captures local storage based on the integration ID mapping.
      */
     public captureLocalStorage(): Dictionary<string> {
-        const integrationKeys = this.getAllowedKeysForMode();
+        // UET's local-storage backup has a separate expiry key; only read its cookie here.
+        const integrationKeys = this.getAllowedKeysForMode().filter(key => key !== '_uetmsclkid');
         let localStorageItems: Dictionary<string> = {};
         for (const key of integrationKeys) {
             const localStorageItem = localStorage.getItem(key);
@@ -265,7 +288,7 @@ export default class IntegrationCapture {
      */
     public getQueryParams(): Dictionary<string> {
         const integrationKeys = this.getAllowedKeysForMode();
-        return queryStringParser(getHref(), integrationKeys);
+        return integrationKeys.length ? queryStringParser(getHref(), integrationKeys) : {};
     }
 
     /**
@@ -377,7 +400,11 @@ export default class IntegrationCapture {
             if (clickIds.hasOwnProperty(key)) {
                 const value = clickIds[key];
                 const processor = integrationKeys[key]?.processor;
-                processedClickIds[key] = processor ? processor(value, url, timestamp) : value;
+                const processedValue = processor ? processor(value, url, timestamp) : value;
+                // A processor can reject an input without forwarding an empty custom flag.
+                if (processedValue !== null) {
+                    processedClickIds[key] = processedValue;
+                }
             }
         }
         return processedClickIds;

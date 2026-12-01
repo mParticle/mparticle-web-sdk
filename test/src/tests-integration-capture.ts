@@ -70,6 +70,39 @@ describe('Integration Capture', () => {
         deleteAllCookies();
     });
 
+    it('should omit invalid Bing click IDs from outgoing events', async () => {
+        const integrationCapture = window.mParticle.getInstance()._IntegrationCapture;
+        integrationCapture.clickIds = {};
+        (integrationCapture.getQueryParams as sinon.SinonStub).returns({ msclkid: 'x&ti=123' });
+
+        mParticle.logEvent('Invalid Bing Click ID');
+
+        const testEvent = findEventFromRequest(fetchMock.calls(), 'Invalid Bing Click ID');
+        expect(testEvent.data.custom_flags || {}).to.not.have.property('BingAds-S2S.LastClickId');
+    });
+
+    it('should capture the UET cookie on a new SDK instance and prefer a new URL ID', async () => {
+        mParticle._resetForTests(MPConfig);
+        delete mParticle._instances['default_instance'];
+        window.mParticle.config.flags = {
+            captureIntegrationSpecificIds: 'False',
+            'captureIntegrationSpecificIds.V2': 'all',
+        };
+        window.document.cookie = '_uetmsclkid=_uetbing-cookie-id';
+        mParticle.init(apiKey, window.mParticle.config);
+        await waitForCondition(hasIdentifyReturned);
+
+        mParticle.logEvent('Bing Cookie Capture');
+        const cookieEvent = findEventFromRequest(fetchMock.calls(), 'Bing Cookie Capture');
+        expect(cookieEvent.data.custom_flags['BingAds-S2S.LastClickId']).to.equal('bing-cookie-id');
+
+        const integrationCapture = window.mParticle.getInstance()._IntegrationCapture;
+        sinon.stub(integrationCapture, 'getQueryParams').returns({ msclkid: 'bing-new-url-id' });
+        mParticle.logEvent('Bing URL Capture');
+        const urlEvent = findEventFromRequest(fetchMock.calls(), 'Bing URL Capture');
+        expect(urlEvent.data.custom_flags['BingAds-S2S.LastClickId']).to.equal('bing-new-url-id');
+    });
+
     it('should add captured integrations to event custom flags', async () => {
         await waitForCondition(hasIdentifyReturned);
         mParticle.logEvent(

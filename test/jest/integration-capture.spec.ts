@@ -25,6 +25,7 @@ describe('Integration Capture', () => {
                 '_fbp',
                 '_fbc',
                 'msclkid',
+                '_uetmsclkid',
                 'gclid',
                 'gbraid',
                 'wbraid',
@@ -100,6 +101,7 @@ describe('Integration Capture', () => {
             window.localStorage.clear();
             jest.restoreAllMocks();
             document.cookie = 'msclkid=bing-cookie-id';
+            document.cookie = '_uetmsclkid=_uetbing-uet-cookie-id';
             window.localStorage.setItem('msclkid', 'bing-storage-id');
         });
 
@@ -156,7 +158,7 @@ describe('Integration Capture', () => {
 
             // fbclid is formatted with timestamp/domain index
             expect(clickIds).toMatchObject({ fbclid: 'fb.2.42.abc', gclid: 'g1', rtid: 'rt1', rclid: 'rc1', ScCid: 'snap1', msclkid: 'bing-url-id' });
-            expect(clickIdCookies).toMatchObject({ _fbp: '54321', _fbc: 'fb.1.1554763741205.abcdef', RoktTransactionId: 'xyz', msclkid: 'bing-cookie-id' });
+            expect(clickIdCookies).toMatchObject({ _fbp: '54321', _fbc: 'fb.1.1554763741205.abcdef', RoktTransactionId: 'xyz', msclkid: 'bing-cookie-id', _uetmsclkid: 'bing-uet-cookie-id' });
             expect(clickIdLocalStorage).toEqual({ RoktTransactionId: 'ls-rok', msclkid: 'bing-storage-id' });
         });
 
@@ -181,8 +183,8 @@ describe('Integration Capture', () => {
             const clickIdCookies = integrationCapture.captureCookies();
             const clickIdLocalStorage = integrationCapture.captureLocalStorage();
 
-            expect(clickIds).toMatchObject({});
-            expect(clickIdCookies).toMatchObject({});
+            expect(clickIds).toEqual({});
+            expect(clickIdCookies).toEqual({});
             expect(clickIdLocalStorage).toEqual({});
         });
     });
@@ -259,6 +261,106 @@ describe('Integration Capture', () => {
 
         describe('Bing Ads Click Ids', () => {
             const clickId = 'Dd4afcccb1c94a4cad9544dd7e5006ab';
+
+            describe.each(['native', 'fallback'])('%s URL parser', parser => {
+                const originalURLSearchParams = window.URLSearchParams;
+
+                beforeEach(() => {
+                    if (parser === 'fallback') {
+                        (window as any).URLSearchParams = undefined;
+                    }
+                });
+
+                afterEach(() => {
+                    window.URLSearchParams = originalURLSearchParams;
+                });
+
+                it.each(['x%26ti%3D123', 'a%3Db', 'abc%0A', 'a%2526b', 'a%20b'])(
+                    'should omit the flag for invalid msclkid=%s', value => {
+                        window.location.href = `https://www.example.com/?msclkid=${value}`;
+                        const integrationCapture = new IntegrationCapture('all');
+                        integrationCapture.capture();
+
+                        expect(integrationCapture.clickIds).toEqual({});
+                        expect(integrationCapture.getClickIdsAsCustomFlags()).toEqual({});
+                    }
+                );
+
+                it('should preserve a valid ID containing hyphens', () => {
+                    window.location.href = 'https://www.example.com/?msclkid=Abc%2D123';
+                    const integrationCapture = new IntegrationCapture('all');
+                    integrationCapture.capture();
+
+                    expect(integrationCapture.getClickIdsAsCustomFlags()).toEqual({
+                        'BingAds-S2S.LastClickId': 'Abc-123',
+                    });
+                });
+            });
+
+            it.each([clickId, `_uet${clickId}`])('should read the UET cookie value %s on a new page', value => {
+                window.location.href = 'https://www.example.com/checkout';
+                document.cookie = `_uetmsclkid=${value}`;
+
+                const integrationCapture = new IntegrationCapture('all');
+                integrationCapture.capture();
+
+                expect(integrationCapture.getClickIdsAsCustomFlags()).toEqual({
+                    'BingAds-S2S.LastClickId': clickId,
+                });
+            });
+
+            it.each(['msclkid', '_uetmsclkid'])('should reject invalid %s cookie values', key => {
+                window.location.href = 'https://www.example.com/';
+                document.cookie = `${key}=a=b`;
+                const integrationCapture = new IntegrationCapture('all');
+                integrationCapture.capture();
+
+                expect(integrationCapture.getClickIdsAsCustomFlags()).toEqual({});
+            });
+
+            it('should reject invalid IDs in local storage', () => {
+                window.location.href = 'https://www.example.com/';
+                localStorage.setItem('msclkid', 'x&ti=123');
+                const integrationCapture = new IntegrationCapture('all');
+                integrationCapture.capture();
+
+                expect(integrationCapture.getClickIdsAsCustomFlags()).toEqual({});
+            });
+
+            it('should not read the UET local-storage backup without honoring its expiry', () => {
+                window.location.href = 'https://www.example.com/';
+                localStorage.setItem('_uetmsclkid', clickId);
+                localStorage.setItem('_uetmsclkid_exp', '2000-01-01T00:00:00Z');
+                const integrationCapture = new IntegrationCapture('all');
+                integrationCapture.capture();
+
+                expect(integrationCapture.getClickIdsAsCustomFlags()).toEqual({});
+            });
+
+            it('should prefer a new URL ID over the UET cookie and an earlier capture', () => {
+                window.location.href = 'https://www.example.com/';
+                document.cookie = `_uetmsclkid=_uet${clickId}`;
+                const integrationCapture = new IntegrationCapture('all');
+                integrationCapture.capture();
+
+                window.location.href = 'https://www.example.com/?msclkid=new-click-id';
+                integrationCapture.capture();
+
+                expect(integrationCapture.getClickIdsAsCustomFlags()).toEqual({
+                    'BingAds-S2S.LastClickId': 'new-click-id',
+                });
+            });
+
+            it('should use a valid UET cookie when the URL ID is rejected', () => {
+                window.location.href = 'https://www.example.com/?msclkid=x%26ti%3D123';
+                document.cookie = `_uetmsclkid=_uet${clickId}`;
+                const integrationCapture = new IntegrationCapture('all');
+                integrationCapture.capture();
+
+                expect(integrationCapture.getClickIdsAsCustomFlags()).toEqual({
+                    'BingAds-S2S.LastClickId': clickId,
+                });
+            });
 
             it.each(['msclkid', 'MSCLKID'])('should capture %s without altering its value', key => {
                 window.location.href = `https://www.example.com/?${key}=${clickId}`;
