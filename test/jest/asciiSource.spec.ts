@@ -1,4 +1,3 @@
-import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -15,13 +14,31 @@ const { nonAsciiValues } = require('../../scripts/check-ascii-dist');
 // scripts/check-ascii-dist.js checks the built bundles and scripts/check-cdn-minifier.js what NUglify
 // makes of them; this catches the same thing at the source line, before a build.
 const ROOT = path.join(__dirname, '../..');
-const FILES = execFileSync(
-    'git',
-    ['ls-files', 'src', 'kits/rokt/src', 'kits/roktpayplus/src'],
-    { cwd: ROOT, encoding: 'utf8' }
-)
-    .split('\n')
-    .filter(file => /\.(ts|js)$/.test(file) && !/\.(spec|test)\.ts$/.test(file));
+const SOURCE_DIRS = ['src', 'kits/rokt/src', 'kits/roktpayplus/src'];
+
+function listSourceFiles(dir: string): string[] {
+    const absDir = path.join(ROOT, dir);
+    if (!fs.existsSync(absDir)) {
+        return [];
+    }
+    const entries = fs.readdirSync(absDir, { withFileTypes: true });
+    const files: string[] = [];
+    for (const entry of entries) {
+        const relPath = path.posix.join(dir, entry.name);
+        if (entry.isDirectory()) {
+            files.push(...listSourceFiles(relPath));
+        } else if (
+            entry.isFile() &&
+            /\.(ts|js)$/.test(entry.name) &&
+            !/\.(spec|test)\.ts$/.test(entry.name)
+        ) {
+            files.push(relPath);
+        }
+    }
+    return files;
+}
+
+const FILES = SOURCE_DIRS.flatMap(listSourceFiles).sort();
 
 describe('shipped source stays ASCII', () => {
     it('finds the source files', () => {
