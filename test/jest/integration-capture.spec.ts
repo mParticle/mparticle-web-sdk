@@ -295,6 +295,60 @@ describe('Integration Capture', () => {
                         'BingAds-S2S.LastClickId': 'Abc-123',
                     });
                 });
+
+                it.each(['msclkid=a&_uetmsclkid=b', '_uetmsclkid=b&msclkid=a'])(
+                    'should ignore the cookie-only URL alias in %s', query => {
+                        window.location.href = `https://www.example.com/?${query}`;
+                        const integrationCapture = new IntegrationCapture('all');
+                        integrationCapture.capture();
+
+                        expect(integrationCapture.clickIds).toEqual({ msclkid: 'a' });
+                        expect(integrationCapture.getClickIdsAsCustomFlags()).toEqual({
+                            'BingAds-S2S.LastClickId': 'a',
+                        });
+                    }
+                );
+
+                it('should not capture _uetmsclkid from the URL on its own', () => {
+                    window.location.href = 'https://www.example.com/?_uetmsclkid=b';
+                    const integrationCapture = new IntegrationCapture('all');
+                    integrationCapture.capture();
+
+                    expect(integrationCapture.clickIds).toEqual({});
+                    expect(integrationCapture.getClickIdsAsCustomFlags()).toEqual({});
+                });
+            });
+
+            it.each([
+                ['msclkid', '_uetmsclkid'],
+                ['_uetmsclkid', 'msclkid'],
+            ])('should prefer the UET cookie when %s is set before %s', (first, second) => {
+                window.location.href = 'https://www.example.com/checkout';
+                const values = {
+                    msclkid: 'site-cookie-id',
+                    _uetmsclkid: '_uetmicrosoft-cookie-id',
+                };
+                document.cookie = `${first}=${values[first]}`;
+                document.cookie = `${second}=${values[second]}`;
+                const integrationCapture = new IntegrationCapture('all');
+                integrationCapture.capture();
+
+                expect(integrationCapture.clickIds).toEqual({ _uetmsclkid: 'microsoft-cookie-id' });
+                expect(integrationCapture.getClickIdsAsCustomFlags()).toEqual({
+                    'BingAds-S2S.LastClickId': 'microsoft-cookie-id',
+                });
+            });
+
+            it('should use the site cookie when the UET cookie is invalid', () => {
+                window.location.href = 'https://www.example.com/checkout';
+                document.cookie = 'msclkid=site-cookie-id';
+                document.cookie = '_uetmsclkid=_ueta=b';
+                const integrationCapture = new IntegrationCapture('all');
+                integrationCapture.capture();
+
+                expect(integrationCapture.getClickIdsAsCustomFlags()).toEqual({
+                    'BingAds-S2S.LastClickId': 'site-cookie-id',
+                });
             });
 
             it.each([clickId, `_uet${clickId}`])('should read the UET cookie value %s on a new page', value => {
@@ -339,6 +393,7 @@ describe('Integration Capture', () => {
 
             it('should prefer a new URL ID over the UET cookie and an earlier capture', () => {
                 window.location.href = 'https://www.example.com/';
+                document.cookie = 'msclkid=site-cookie-id';
                 document.cookie = `_uetmsclkid=_uet${clickId}`;
                 const integrationCapture = new IntegrationCapture('all');
                 integrationCapture.capture();

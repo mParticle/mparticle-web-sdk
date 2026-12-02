@@ -1,11 +1,5 @@
 # Changelog
 
-## Unreleased
-
-### Features
-
-* Automatically capture Bing Ads click IDs from `msclkid` and the `_uetmsclkid` cookie as `BingAds-S2S.LastClickId`. Existing users of capture mode `all`, including the legacy `captureIntegrationSpecificIds: true` flag, will begin attaching available valid Bing click IDs to events after upgrading.
-
 ## [3.39.0](https://github.com/mParticle/mparticle-web-sdk/compare/v3.38.0...v3.39.0) (2026-11-23)
 
 

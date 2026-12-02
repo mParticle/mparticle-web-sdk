@@ -238,6 +238,10 @@ export default class IntegrationCapture {
         this.normalizePinterestClickId(localStorage);
         this.normalizePinterestClickId(cookies);
 
+        this.normalizeBingClickId(queryParams);
+        this.normalizeBingClickId(localStorage);
+        this.normalizeBingClickId(cookies);
+
         this.applySourcePrecedence([queryParams, localStorage, cookies, this.clickIds || {}]);
 
         this.clickIds = {
@@ -287,7 +291,8 @@ export default class IntegrationCapture {
      * @returns {Dictionary<string>} The query parameters.
      */
     public getQueryParams(): Dictionary<string> {
-        const integrationKeys = this.getAllowedKeysForMode();
+        // Microsoft appends msclkid to URLs; _uetmsclkid is a cookie-only alias.
+        const integrationKeys = this.getAllowedKeysForMode().filter(key => key !== '_uetmsclkid');
         return integrationKeys.length ? queryStringParser(getHref(), integrationKeys) : {};
     }
 
@@ -366,6 +371,13 @@ export default class IntegrationCapture {
         // keep _epik and drop epik.
         if (!isEmpty(clickIds?.['_epik']) && !isEmpty(clickIds?.['epik'])) {
             delete clickIds['epik'];
+        }
+    }
+
+    private normalizeBingClickId(clickIds: Dictionary<string>): void {
+        // Prefer UET's cookie alias when both valid IDs occur within the same source.
+        if (!isEmpty(clickIds['_uetmsclkid']) && !isEmpty(clickIds['msclkid'])) {
+            delete clickIds['msclkid'];
         }
     }
 

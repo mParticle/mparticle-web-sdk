@@ -88,6 +88,7 @@ describe('Integration Capture', () => {
             captureIntegrationSpecificIds: 'False',
             'captureIntegrationSpecificIds.V2': 'all',
         };
+        window.document.cookie = 'msclkid=bing-site-cookie-id';
         window.document.cookie = '_uetmsclkid=_uetbing-cookie-id';
         mParticle.init(apiKey, window.mParticle.config);
         await waitForCondition(hasIdentifyReturned);
