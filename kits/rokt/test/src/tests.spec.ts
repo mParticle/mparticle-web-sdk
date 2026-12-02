@@ -6351,6 +6351,83 @@ describe('Rokt Forwarder', () => {
       expect(consoleError).toHaveBeenCalledWith('Error loading Rokt launcher script:', expect.any(Event));
     });
 
+    const spyOnKitLogs = async () => {
+      (window as any).Rokt = new (MockRoktForwarder as any)();
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, true);
+      const logSpy = vi.spyOn((window as any).mParticle.forwarder.testHelpers.LoggingService.prototype, 'log');
+      (window as any).Rokt = undefined;
+      (window as any).mParticle.Rokt = roktManagerWithoutLauncher();
+      return logSpy;
+    };
+
+    it('logs LAUNCHER_SCRIPT_ADOPTED with the script origin and extensions', async () => {
+      const logSpy = await spyOnKitLogs();
+      addPageScript('rokt-launcher');
+
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, false);
+
+      expect(logSpy).toHaveBeenCalledWith({
+        message:
+          'Rokt Kit: attached to a launcher script already on the page [origin=https://apps.rokt-api.com extensions=]',
+        code: 'LAUNCHER_SCRIPT_ADOPTED',
+      });
+      expect(logSpy).not.toHaveBeenCalledWith(expect.objectContaining({ code: 'LAUNCHER_SCRIPT_SRC_MISMATCH' }));
+    });
+
+    it('logs LAUNCHER_SCRIPT_SRC_MISMATCH without the query string when the page script differs', async () => {
+      const logSpy = await spyOnKitLogs();
+      const pageScript = addPageScript('rokt-launcher');
+      pageScript.src = 'https://cname.example.com/wsdk/integrations/launcher.js?extensions=a,b&token=secret';
+
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, false);
+
+      expect(logSpy).toHaveBeenCalledWith({
+        message:
+          'Rokt Kit: the launcher script on the page differs from the one the kit builds ' +
+          '[expected origin=https://apps.rokt-api.com extensions=] ' +
+          '[actual origin=https://cname.example.com extensions=a,b]',
+        code: 'LAUNCHER_SCRIPT_SRC_MISMATCH',
+      });
+      expect(JSON.stringify(logSpy.mock.calls)).not.toContain('secret');
+      expect(logSpy).toHaveBeenCalledWith(expect.objectContaining({ code: 'LAUNCHER_SCRIPT_ADOPTED' }));
+    });
+
+    it('treats a configured domain that differs only in letter case as a match', async () => {
+      const logSpy = await spyOnKitLogs();
+      addPageScript('rokt-launcher');
+      (window as any).mParticle.Rokt.domain = 'APPS.Rokt-Api.com';
+
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, false);
+
+      expect(logSpy).toHaveBeenCalledWith(expect.objectContaining({ code: 'LAUNCHER_SCRIPT_ADOPTED' }));
+      expect(logSpy).not.toHaveBeenCalledWith(expect.objectContaining({ code: 'LAUNCHER_SCRIPT_SRC_MISMATCH' }));
+    });
+
+    it('caps the extension list it logs from the page script', async () => {
+      const logSpy = await spyOnKitLogs();
+      const pageScript = addPageScript('rokt-launcher');
+      pageScript.src = 'https://apps.rokt-api.com/wsdk/integrations/launcher.js?extensions=' + 'x'.repeat(500);
+
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, false);
+
+      expect(logSpy).toHaveBeenCalledWith({
+        message:
+          'Rokt Kit: attached to a launcher script already on the page ' +
+          `[origin=https://apps.rokt-api.com extensions=${'x'.repeat(200)}]`,
+        code: 'LAUNCHER_SCRIPT_ADOPTED',
+      });
+    });
+
+    it('logs neither code when the kit adds the launcher script itself', async () => {
+      const logSpy = await spyOnKitLogs();
+
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, false);
+
+      expect(document.querySelectorAll('#rokt-launcher').length).toBe(1);
+      expect(logSpy).not.toHaveBeenCalledWith(expect.objectContaining({ code: 'LAUNCHER_SCRIPT_ADOPTED' }));
+      expect(logSpy).not.toHaveBeenCalledWith(expect.objectContaining({ code: 'LAUNCHER_SCRIPT_SRC_MISMATCH' }));
+    });
+
     it('marks the thank you element loaded when its in-flight script loads', async () => {
       const pageScript = addPageScript('rokt-thank-you-element');
 
