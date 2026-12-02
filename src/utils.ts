@@ -402,8 +402,9 @@ const getCookies = (keys?: string[]): Dictionary<string> => {
     ): Dictionary<string> => {
         const results: Dictionary<string> = {};
         for (const cookie of cookies) {
-            const [key, value] = cookie.split('=');
-            if (!keys || keys.includes(key)) {
+            const [key, ...valueParts] = cookie.split('=');
+            const value = valueParts.join('=');
+            if (key && (!keys || keys.includes(key))) {
                 results[key] = value;
             }
         }
