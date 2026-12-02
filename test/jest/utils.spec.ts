@@ -21,6 +21,11 @@ import { deleteAllCookies } from './utils';
 
 describe('Utils', () => {
     describe('getCookies', () => {
+        it('preserves equals signs in cookie values for validation', () => {
+            document.cookie = 'msclkid=a=b';
+            expect(getCookies(['msclkid'])).toEqual({ msclkid: 'a=b' });
+        });
+
         beforeEach(() => {
             window.document.cookie = '_cookie1=1234';
             window.document.cookie = '_cookie2=39895811.9165333198';
