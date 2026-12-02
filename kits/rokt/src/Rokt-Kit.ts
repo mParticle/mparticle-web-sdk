@@ -408,6 +408,7 @@ const INIT_LOG_SAMPLING_RATE = 0.1;
 const ROKT_THANK_YOU_JOURNEY_EXTENSION = 'ThankYouPageJourney';
 const ROKT_INTEGRATION_SCRIPT_ID = 'rokt-launcher';
 const ROKT_THANK_YOU_ELEMENT_SCRIPT_ID = 'rokt-thank-you-element';
+const KIT_SCRIPT_ATTRIBUTE = 'data-rokt-kit';
 const USER_IDENTIFIED_IN_WORKSPACE_KEY = 'userIdentifiedInWorkspace';
 
 const MESSAGE_TYPE_PAGE_VIEW = 3; // mParticle MessageType.PageView
@@ -519,6 +520,9 @@ function loadRoktScript(
 ): HTMLScriptElement | null {
   const existingScript = document.getElementById(scriptId) as HTMLScriptElement | null;
   if (existingScript) {
+    if (existingScript.hasAttribute(KIT_SCRIPT_ATTRIBUTE)) {
+      return null;
+    }
     if (handlers?.onLoad) existingScript.addEventListener('load', handlers.onLoad, { once: true });
     if (handlers?.onError) existingScript.addEventListener('error', handlers.onError, { once: true });
     return existingScript;
@@ -527,6 +531,7 @@ function loadRoktScript(
   const target = document.head || document.body;
   const script = document.createElement('script');
   script.id = scriptId;
+  script.setAttribute(KIT_SCRIPT_ATTRIBUTE, '');
   script.type = 'text/javascript';
   script.src = source;
   script.async = true;

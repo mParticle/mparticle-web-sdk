@@ -6428,6 +6428,30 @@ describe('Rokt Forwarder', () => {
       expect(logSpy).not.toHaveBeenCalledWith(expect.objectContaining({ code: 'LAUNCHER_SCRIPT_SRC_MISMATCH' }));
     });
 
+    it('creates one launcher when init runs twice while its own script loads', async () => {
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, false);
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, false);
+
+      const rokt = new (MockRoktForwarder as any)();
+      const createLauncher = vi.spyOn(rokt, 'createLauncher');
+      (window as any).Rokt = rokt;
+      document.getElementById('rokt-launcher')!.dispatchEvent(new Event('load'));
+
+      await waitForCondition(() => rokt.createLauncherCalled === true);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(document.querySelectorAll('#rokt-launcher').length).toBe(1);
+      expect(createLauncher).toHaveBeenCalledTimes(1);
+    });
+
+    it('logs no adoption when init runs twice while its own script loads', async () => {
+      const logSpy = await spyOnKitLogs();
+
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, false);
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, false);
+
+      expect(logSpy).not.toHaveBeenCalledWith(expect.objectContaining({ code: 'LAUNCHER_SCRIPT_ADOPTED' }));
+    });
+
     it('marks the thank you element loaded when its in-flight script loads', async () => {
       const pageScript = addPageScript('rokt-thank-you-element');
 
