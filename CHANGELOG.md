@@ -1,5 +1,18 @@
 # Changelog
 
+## [3.41.3](https://github.com/mParticle/mparticle-web-sdk/compare/v3.41.2...v3.41.3) (2026-12-02)
+
+
+### Bug Fixes
+
+* **rokt-kit:** attach to a launcher script that is already loading ([#1954](https://github.com/mParticle/mparticle-web-sdk/issues/1954)) ([1d1c37a](https://github.com/mParticle/mparticle-web-sdk/commit/1d1c37a9c0151cf2ff55891fdfc0a2ea34db55cb))
+
+
+### Miscellaneous
+
+* **forwarders:** type filtered user and batch converter on fields they read ([#1958](https://github.com/mParticle/mparticle-web-sdk/issues/1958)) ([ce66c82](https://github.com/mParticle/mparticle-web-sdk/commit/ce66c821ac1a97c51d377d25d5f5c80a1fb20fd5))
+* **web-sdk:** walk source directories with fs ([#1955](https://github.com/mParticle/mparticle-web-sdk/issues/1955)) ([38a6dac](https://github.com/mParticle/mparticle-web-sdk/commit/38a6daccc5762e01b7fd3c9520de8a7cbca3b132))
+
 ## [3.41.2](https://github.com/mParticle/mparticle-web-sdk/compare/v3.41.1...v3.41.2) (2026-11-30)
 
 

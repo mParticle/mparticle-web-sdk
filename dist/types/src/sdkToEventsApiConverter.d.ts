@@ -9,7 +9,8 @@ type PartnerIdentities = Dictionary<string>;
 interface Batch extends EventsApi.Batch {
     partner_identities?: PartnerIdentities;
 }
-export declare function convertEvents(mpid: string, sdkEvents: SDKEvent[], mpInstance: IMParticleWebSDKInstance): Batch | null;
+type ConvertEventsInstance = Pick<IMParticleWebSDKInstance, 'Identity' | '_Helpers' | '_Store' | '_IntegrationCapture'>;
+export declare function convertEvents(mpid: string, sdkEvents: SDKEvent[], mpInstance: ConvertEventsInstance): Batch | null;
 export declare function convertConsentState(sdkConsentState?: SDKConsentState): EventsApi.ConsentState | null;
 export declare function convertGdprConsentState(sdkGdprConsentState: SDKGDPRConsentState): {
     [key: string]: EventsApi.GDPRConsentState | null;
