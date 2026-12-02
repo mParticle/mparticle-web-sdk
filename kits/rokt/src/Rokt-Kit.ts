@@ -408,6 +408,7 @@ const INIT_LOG_SAMPLING_RATE = 0.1;
 const ROKT_THANK_YOU_JOURNEY_EXTENSION = 'ThankYouPageJourney';
 const ROKT_INTEGRATION_SCRIPT_ID = 'rokt-launcher';
 const ROKT_THANK_YOU_ELEMENT_SCRIPT_ID = 'rokt-thank-you-element';
+const KIT_SCRIPT_ATTRIBUTE = 'data-rokt-kit';
 const USER_IDENTIFIED_IN_WORKSPACE_KEY = 'userIdentifiedInWorkspace';
 
 const MESSAGE_TYPE_PAGE_VIEW = 3; // mParticle MessageType.PageView
@@ -454,6 +455,7 @@ const DEFAULT_ROKT_DOMAIN = 'apps.rokt-api.com';
 const LOGGING_ENDPOINT = '/v1/log';
 const ERROR_ENDPOINT = '/v1/errors';
 const RATE_LIMIT_PER_SEVERITY = 10;
+const LAUNCHER_LOG_EXTENSIONS_MAX_LENGTH = 200;
 
 // ============================================================
 // Helper: typed accessor for window.mParticle
@@ -515,12 +517,21 @@ function loadRoktScript(
   scriptId: string,
   source: string,
   handlers?: { onLoad?: () => void; onError?: (e: Event | string) => void },
-): void {
-  if (document.getElementById(scriptId)) return; // resolves the preexisting script issue
+): HTMLScriptElement | null {
+  const existingScript = document.getElementById(scriptId) as HTMLScriptElement | null;
+  if (existingScript) {
+    if (existingScript.hasAttribute(KIT_SCRIPT_ATTRIBUTE)) {
+      return null;
+    }
+    if (handlers?.onLoad) existingScript.addEventListener('load', handlers.onLoad, { once: true });
+    if (handlers?.onError) existingScript.addEventListener('error', handlers.onError, { once: true });
+    return existingScript;
+  }
 
   const target = document.head || document.body;
   const script = document.createElement('script');
   script.id = scriptId;
+  script.setAttribute(KIT_SCRIPT_ATTRIBUTE, '');
   script.type = 'text/javascript';
   script.src = source;
   script.async = true;
@@ -529,6 +540,23 @@ function loadRoktScript(
   if (handlers?.onLoad) script.onload = handlers.onLoad;
   if (handlers?.onError) script.onerror = handlers.onError;
   target.appendChild(script);
+  return null;
+}
+
+function parseScriptUrl(source: string): URL | null {
+  try {
+    return new URL(source, window.location.href);
+  } catch {
+    return null;
+  }
+}
+
+function describeLauncherScriptUrl(url: URL | null): string {
+  if (!url) {
+    return 'origin=unparseable extensions=';
+  }
+  const extensions = (url.searchParams.get('extensions') ?? '').slice(0, LAUNCHER_LOG_EXTENSIONS_MAX_LENGTH);
+  return `origin=${url.origin} extensions=${extensions}`;
 }
 
 function parseSettingsString<T>(settingsString?: string): T[] {
@@ -1949,6 +1977,24 @@ class RoktKit implements KitInterface {
     this._recordInitWarning(message, 'CONSENT_PRIVACY_WARNING');
   }
 
+  private logAdoptedLauncherScript(script: HTMLScriptElement, expectedSource: string): void {
+    const actualUrl = parseScriptUrl(script.src);
+    const expectedUrl = parseScriptUrl(expectedSource);
+    const actual = describeLauncherScriptUrl(actualUrl);
+    this.loggingService?.log({
+      message: `Rokt Kit: attached to a launcher script already on the page [${actual}]`,
+      code: 'LAUNCHER_SCRIPT_ADOPTED',
+    });
+    if (actualUrl?.href !== expectedUrl?.href) {
+      this.loggingService?.log({
+        message:
+          'Rokt Kit: the launcher script on the page differs from the one the kit builds ' +
+          `[expected ${describeLauncherScriptUrl(expectedUrl)}] [actual ${actual}]`,
+        code: 'LAUNCHER_SCRIPT_SRC_MISMATCH',
+      });
+    }
+  }
+
   private _flushInitWarnings(): void {
     if (!this.loggingService || this._pendingInitWarnings.length === 0) {
       return;
@@ -2155,7 +2201,8 @@ class RoktKit implements KitInterface {
     if (this.isLauncherReadyToAttach()) {
       this.attachLauncher(accountId, launcherOptions, legacyRoktExtensions);
     } else {
-      loadRoktScript(ROKT_INTEGRATION_SCRIPT_ID, generateLauncherScript(domain, effectiveRoktExtensionsQueryParams), {
+      const launcherScriptUrl = generateLauncherScript(domain, effectiveRoktExtensionsQueryParams);
+      const adoptedLauncherScript = loadRoktScript(ROKT_INTEGRATION_SCRIPT_ID, launcherScriptUrl, {
         onLoad: () => {
           if (this.isLauncherReadyToAttach()) {
             // Consent may have changed while the script loaded.
@@ -2169,6 +2216,9 @@ class RoktKit implements KitInterface {
           console.error('Error loading Rokt launcher script:', error);
         },
       });
+      if (adoptedLauncherScript) {
+        this.logAdoptedLauncherScript(adoptedLauncherScript, launcherScriptUrl);
+      }
 
       this.captureTiming(RoktKit.PERFORMANCE_MARKS.RoktScriptAppended);
     }

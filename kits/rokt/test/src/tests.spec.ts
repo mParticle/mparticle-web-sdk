@@ -6272,6 +6272,204 @@ describe('Rokt Forwarder', () => {
     });
   });
 
+  describe('a launcher script already on the page', () => {
+    const roktManagerWithoutLauncher = () => ({
+      attachKit: async (kit: any) => {
+        (window as any).mParticle.Rokt.kit = kit;
+      },
+      filters: {
+        userAttributesFilters: [],
+        filterUserAttributes: (attrs: any) => attrs,
+        filteredUser: { getMPID: () => '123' },
+      },
+      use: () => Promise.resolve(),
+      flushOnShoppableAdsReadyMessageQueue: () => {},
+    });
+
+    const addPageScript = (id: string): HTMLScriptElement => {
+      const script = document.createElement('script');
+      script.id = id;
+      script.src = 'https://apps.rokt-api.com/wsdk/integrations/launcher.js';
+      document.head.appendChild(script);
+      return script;
+    };
+
+    beforeEach(() => {
+      document.getElementById('rokt-launcher')?.remove();
+      document.getElementById('rokt-thank-you-element')?.remove();
+      (window as any).Rokt = undefined;
+      (window as any).mParticle.Rokt = roktManagerWithoutLauncher();
+    });
+
+    afterEach(() => {
+      document.getElementById('rokt-launcher')?.remove();
+      document.getElementById('rokt-thank-you-element')?.remove();
+      vi.restoreAllMocks();
+    });
+
+    it('attaches the launcher when the in-flight script loads', async () => {
+      const pageScript = addPageScript('rokt-launcher');
+
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, false);
+
+      const rokt = new (MockRoktForwarder as any)();
+      (window as any).Rokt = rokt;
+      pageScript.dispatchEvent(new Event('load'));
+
+      await waitForCondition(() => rokt.createLauncherCalled === true);
+      expect(rokt.accountId).toBe('123456');
+    });
+
+    it('adds no second launcher script', async () => {
+      addPageScript('rokt-launcher');
+
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, false);
+
+      expect(document.querySelectorAll('#rokt-launcher').length).toBe(1);
+    });
+
+    it("keeps the page's own load handler", async () => {
+      const pageScript = addPageScript('rokt-launcher');
+      const pageOnLoad = vi.fn();
+      pageScript.onload = pageOnLoad;
+
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, false);
+
+      expect(pageScript.onload).toBe(pageOnLoad);
+      (window as any).Rokt = new (MockRoktForwarder as any)();
+      pageScript.dispatchEvent(new Event('load'));
+      expect(pageOnLoad).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports an error when the in-flight script fails to load', async () => {
+      const pageScript = addPageScript('rokt-launcher');
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, false);
+
+      pageScript.dispatchEvent(new Event('error'));
+      expect(consoleError).toHaveBeenCalledWith('Error loading Rokt launcher script:', expect.any(Event));
+    });
+
+    const spyOnKitLogs = async () => {
+      (window as any).Rokt = new (MockRoktForwarder as any)();
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, true);
+      const logSpy = vi.spyOn((window as any).mParticle.forwarder.testHelpers.LoggingService.prototype, 'log');
+      (window as any).Rokt = undefined;
+      (window as any).mParticle.Rokt = roktManagerWithoutLauncher();
+      return logSpy;
+    };
+
+    it('logs LAUNCHER_SCRIPT_ADOPTED with the script origin and extensions', async () => {
+      const logSpy = await spyOnKitLogs();
+      addPageScript('rokt-launcher');
+
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, false);
+
+      expect(logSpy).toHaveBeenCalledWith({
+        message:
+          'Rokt Kit: attached to a launcher script already on the page [origin=https://apps.rokt-api.com extensions=]',
+        code: 'LAUNCHER_SCRIPT_ADOPTED',
+      });
+      expect(logSpy).not.toHaveBeenCalledWith(expect.objectContaining({ code: 'LAUNCHER_SCRIPT_SRC_MISMATCH' }));
+    });
+
+    it('logs LAUNCHER_SCRIPT_SRC_MISMATCH without the query string when the page script differs', async () => {
+      const logSpy = await spyOnKitLogs();
+      const pageScript = addPageScript('rokt-launcher');
+      pageScript.src = 'https://cname.example.com/wsdk/integrations/launcher.js?extensions=a,b&token=secret';
+
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, false);
+
+      expect(logSpy).toHaveBeenCalledWith({
+        message:
+          'Rokt Kit: the launcher script on the page differs from the one the kit builds ' +
+          '[expected origin=https://apps.rokt-api.com extensions=] ' +
+          '[actual origin=https://cname.example.com extensions=a,b]',
+        code: 'LAUNCHER_SCRIPT_SRC_MISMATCH',
+      });
+      expect(JSON.stringify(logSpy.mock.calls)).not.toContain('secret');
+      expect(logSpy).toHaveBeenCalledWith(expect.objectContaining({ code: 'LAUNCHER_SCRIPT_ADOPTED' }));
+    });
+
+    it('treats a configured domain that differs only in letter case as a match', async () => {
+      const logSpy = await spyOnKitLogs();
+      addPageScript('rokt-launcher');
+      (window as any).mParticle.Rokt.domain = 'APPS.Rokt-Api.com';
+
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, false);
+
+      expect(logSpy).toHaveBeenCalledWith(expect.objectContaining({ code: 'LAUNCHER_SCRIPT_ADOPTED' }));
+      expect(logSpy).not.toHaveBeenCalledWith(expect.objectContaining({ code: 'LAUNCHER_SCRIPT_SRC_MISMATCH' }));
+    });
+
+    it('caps the extension list it logs from the page script', async () => {
+      const logSpy = await spyOnKitLogs();
+      const pageScript = addPageScript('rokt-launcher');
+      pageScript.src = 'https://apps.rokt-api.com/wsdk/integrations/launcher.js?extensions=' + 'x'.repeat(500);
+
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, false);
+
+      expect(logSpy).toHaveBeenCalledWith({
+        message:
+          'Rokt Kit: attached to a launcher script already on the page ' +
+          `[origin=https://apps.rokt-api.com extensions=${'x'.repeat(200)}]`,
+        code: 'LAUNCHER_SCRIPT_ADOPTED',
+      });
+    });
+
+    it('logs neither code when the kit adds the launcher script itself', async () => {
+      const logSpy = await spyOnKitLogs();
+
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, false);
+
+      expect(document.querySelectorAll('#rokt-launcher').length).toBe(1);
+      expect(logSpy).not.toHaveBeenCalledWith(expect.objectContaining({ code: 'LAUNCHER_SCRIPT_ADOPTED' }));
+      expect(logSpy).not.toHaveBeenCalledWith(expect.objectContaining({ code: 'LAUNCHER_SCRIPT_SRC_MISMATCH' }));
+    });
+
+    it('creates one launcher when init runs twice while its own script loads', async () => {
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, false);
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, false);
+
+      const rokt = new (MockRoktForwarder as any)();
+      const createLauncher = vi.spyOn(rokt, 'createLauncher');
+      (window as any).Rokt = rokt;
+      document.getElementById('rokt-launcher')!.dispatchEvent(new Event('load'));
+
+      await waitForCondition(() => rokt.createLauncherCalled === true);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(document.querySelectorAll('#rokt-launcher').length).toBe(1);
+      expect(createLauncher).toHaveBeenCalledTimes(1);
+    });
+
+    it('logs no adoption when init runs twice while its own script loads', async () => {
+      const logSpy = await spyOnKitLogs();
+
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, false);
+      await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, false);
+
+      expect(logSpy).not.toHaveBeenCalledWith(expect.objectContaining({ code: 'LAUNCHER_SCRIPT_ADOPTED' }));
+    });
+
+    it('marks the thank you element loaded when its in-flight script loads', async () => {
+      const pageScript = addPageScript('rokt-thank-you-element');
+
+      await (window as any).mParticle.forwarder.init(
+        {
+          accountId: '123456',
+          roktExtensions: '[{"jsmap":null,"map":null,"maptype":"StaticList","value":"thank-you-journey"}]',
+        },
+        reportService.cb,
+        false,
+      );
+
+      expect((window as any).mParticle.forwarder._isThankYouElementLoaded).toBe(false);
+      pageScript.dispatchEvent(new Event('load'));
+      expect((window as any).mParticle.forwarder._isThankYouElementLoaded).toBe(true);
+    });
+  });
+
   describe('#generateLauncherScript', () => {
     const baseUrl = 'https://apps.rokt-api.com/wsdk/integrations/launcher.js';
 
