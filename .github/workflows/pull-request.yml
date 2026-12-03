@@ -102,7 +102,7 @@ jobs:
             test_command_label: Core SDK Tests
             test_command: npm run test
             build_command: npm run build:iife
-            branch_name: ${{ vars.GITHUB_SHA }}
+            branch_name: ${{ github.event.pull_request.head.sha }}
 
     # The lean SDK plus every module, as the server joins them, against the
     # whole suite; and the lean SDK alone against the suites that expect no module.
@@ -116,7 +116,7 @@ jobs:
             test_command_label: Lean SDK plus modules
             test_command: npm run test:modular
             build_command: npm run build:modular
-            branch_name: ${{ vars.GITHUB_SHA }}
+            branch_name: ${{ github.event.pull_request.head.sha }}
 
     test-lean:
         name: Lean SDK Tests
@@ -128,7 +128,7 @@ jobs:
             test_command_label: Lean SDK without modules
             test_command: npm run test:lean
             build_command: npm run build:modular
-            branch_name: ${{ vars.GITHUB_SHA }}
+            branch_name: ${{ github.event.pull_request.head.sha }}
 
     # Kit tests: build and test each kit defined in kits/matrix.json
     load-kit-matrix:
@@ -447,7 +447,7 @@ jobs:
         with:
             test_command_label: Require JS Test
             test_command: npm run test:requirejs
-            branch_name: ${{ vars.GITHUB_SHA }}
+            branch_name: ${{ github.event.pull_request.head.sha }}
 
     test-integrations-common-js-browserfy:
         name: 'Integration Tests: Browserfy Common JS'
@@ -459,7 +459,7 @@ jobs:
         with:
             test_command_label: Browserfy CJS Test
             test_command: npm run test:integrations:cjs:browserfy
-            branch_name: ${{ vars.GITHUB_SHA }}
+            branch_name: ${{ github.event.pull_request.head.sha }}
             build_command: npm run build:npm && npm run build:test-bundle
 
     test-integrations-common-js-webpack:
@@ -472,7 +472,7 @@ jobs:
         with:
             test_command_label: webpack CJS Test
             test_command: npm run test:integrations:cjs:webpack
-            branch_name: ${{ vars.GITHUB_SHA }}
+            branch_name: ${{ github.event.pull_request.head.sha }}
             build_command: npm run build:npm && npm run build:test-bundle
 
     test-integrations-common-js-rollup:
@@ -485,7 +485,7 @@ jobs:
         with:
             test_command_label: Rollup CJS Test
             test_command: npm run test:integrations:cjs:rollup
-            branch_name: ${{ vars.GITHUB_SHA }}
+            branch_name: ${{ github.event.pull_request.head.sha }}
             build_command: npm run build:npm && npm run build:test-bundle
 
     test-integrations-module-js-webpack:
@@ -498,7 +498,7 @@ jobs:
         with:
             test_command_label: webpack Module Test
             test_command: npm run test:integrations:module:webpack
-            branch_name: ${{ vars.GITHUB_SHA }}
+            branch_name: ${{ github.event.pull_request.head.sha }}
             build_command: npm run build:esm && npm run build:test-bundle
 
     test-integrations-module-js-rollup:
@@ -511,7 +511,7 @@ jobs:
         with:
             test_command_label: Rollup Module Test
             test_command: npm run test:integrations:module:rollup
-            branch_name: ${{ vars.GITHUB_SHA }}
+            branch_name: ${{ github.event.pull_request.head.sha }}
             build_command: npm run build:esm && npm run build:test-bundle
 
     required-checks:
