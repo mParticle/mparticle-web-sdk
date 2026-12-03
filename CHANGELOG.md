@@ -1,5 +1,18 @@
 # Changelog
 
+## [3.42.0](https://github.com/mParticle/mparticle-web-sdk/compare/v3.41.3...v3.42.0) (2026-12-03)
+
+
+### Features
+
+* automatically capture Bing Ads click IDs ([#1938](https://github.com/mParticle/mparticle-web-sdk/issues/1938)) ([810c282](https://github.com/mParticle/mparticle-web-sdk/commit/810c282ffaecd412a800fc5ae264806c47718bc2))
+
+
+### Miscellaneous
+
+* **release:** add the version file and bump script for release cuts ([#1961](https://github.com/mParticle/mparticle-web-sdk/issues/1961)) ([5131bb0](https://github.com/mParticle/mparticle-web-sdk/commit/5131bb0b46f4063e781ece2abdd4582a8bae33fb))
+* run the shared test jobs on the pull request's head commit ([#1963](https://github.com/mParticle/mparticle-web-sdk/issues/1963)) ([5ea795f](https://github.com/mParticle/mparticle-web-sdk/commit/5ea795f1acc55e9003eb0617578735df38a4ecbc))
+
 ## [3.41.3](https://github.com/mParticle/mparticle-web-sdk/compare/v3.41.2...v3.41.3) (2026-12-02)
 
 
