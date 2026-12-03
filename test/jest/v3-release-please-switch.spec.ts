@@ -70,6 +70,8 @@ const REQUIRED_UPSTREAM_JOBS = [
     'build-bundle',
     'test-jest',
     'test-core',
+    'test-modular',
+    'test-lean',
     'test-stub',
     'test-integrations-require-js',
     'test-integrations-common-js-browserfy',
@@ -243,7 +245,13 @@ describe('V3 Release Please on main', () => {
         );
         expect(integrationJobs.length).toBeGreaterThan(0);
 
-        const gatedJobs = ['test-core', 'test-stub', ...integrationJobs];
+        const gatedJobs = [
+            'test-core',
+            'test-modular',
+            'test-lean',
+            'test-stub',
+            ...integrationJobs,
+        ];
         const assertRecursiveNeedsCovered = (
             jobs: Record<string, any>,
             aggregatorNeeds: string[]
