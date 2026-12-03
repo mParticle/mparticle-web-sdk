@@ -3,8 +3,10 @@ import Constants from './constants';
 import { IntegrationAttributes } from './store';
 import { Dictionary, valueof } from './utils';
 export interface IntegrationCaptureProcessorFunction {
-    (clickId: string, url: string, timestamp?: number): string;
+    (clickId: string, url: string, timestamp?: number): string | null;
 }
+export declare const bingClickIdProcessor: IntegrationCaptureProcessorFunction;
+export declare const bingCookieClickIdProcessor: IntegrationCaptureProcessorFunction;
 export declare const facebookClickIdProcessor: IntegrationCaptureProcessorFunction;
 declare const IntegrationOutputs: {
     readonly CUSTOM_FLAGS: "custom_flags";
@@ -67,6 +69,7 @@ export default class IntegrationCapture {
     getClickIdsAsIntegrationAttributes(): IntegrationAttributes;
     private getClickIds;
     private normalizePinterestClickId;
+    private normalizeBingClickId;
     private applySourcePrecedence;
     private applyProcessors;
     private filterMappings;
