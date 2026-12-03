@@ -3152,7 +3152,7 @@ describe('forwarders', function() {
         }
     });
 
-    it('drains an idle integration queue without forwarding to GA4 while its tag is blocked', async () => {
+    it('drains an idle integration queue and forwards events to GA4 while its client ID is pending', async () => {
         const ga4ModuleId = 160;
         const otherModuleId = 128;
         const config = window.mParticle.config;
@@ -3206,16 +3206,21 @@ describe('forwarders', function() {
                 findEventFromRequest(uploads, 'Client-side only event')
             ).to.be.null;
             expect(instance._Store.eventQueue).to.be.empty;
-            expect(sendToGA4.callCount).to.equal(0);
-            const pageView = sendToOther.getCalls().find(
-                call => call.args[0].EventName === 'Initial page view'
-            );
-            expect(pageView?.args[0].Timestamp).to.equal(start);
-            expect(
-                sendToOther.getCalls().some(
-                    call => call.args[0].EventName === 'Client-side only event'
-                )
-            ).to.equal(true);
+            expect(instance._getIntegrationDelays()[ga4ModuleId]).to.equal(true);
+
+            [sendToGA4, sendToOther].forEach(spy => {
+                const events = spy.getCalls().map(call => call.args[0]);
+                expect(events.some(event =>
+                    event.EventDataType === MessageType.SessionStart
+                )).to.equal(true);
+                const pageView = events.find(
+                    event => event.EventName === 'Initial page view'
+                );
+                expect(pageView?.Timestamp).to.equal(start);
+                expect(events.some(
+                    event => event.EventName === 'Client-side only event'
+                )).to.equal(true);
+            });
 
             // A loaded tag can still be waiting for its client-ID callback.
             const pendingPageView = 'Page view while GA4 client ID is pending';
@@ -3225,21 +3230,60 @@ describe('forwarders', function() {
             );
             expect(findEventFromRequest(pendingUploads, pendingPageView)).to.exist;
             expect(sendToOther.lastCall.args[0].EventName).to.equal(pendingPageView);
-            expect(sendToGA4.callCount).to.equal(0);
+            expect(sendToGA4.lastCall.args[0].EventName).to.equal(pendingPageView);
 
             const uploadCount = fetchMock.calls(urls.events).length;
+            const ga4EventCount = sendToGA4.callCount;
             mParticle._setIntegrationDelay(ga4ModuleId, false);
             expect(fetchMock.calls(urls.events)).to.have.length(uploadCount);
-            expect(sendToGA4.callCount).to.equal(0);
+            expect(sendToGA4.callCount).to.equal(ga4EventCount);
 
             mParticle.logPageView('Page view after GA4 is ready');
-            expect(sendToGA4.callCount).to.equal(1);
-            expect(sendToGA4.firstCall.args[0].EventName).to.equal(
+            expect(sendToGA4.callCount).to.equal(ga4EventCount + 1);
+            expect(sendToGA4.lastCall.args[0].EventName).to.equal(
                 'Page view after GA4 is ready'
             );
         } finally {
             clock.restore();
         }
+    });
+
+    [
+        { lifecycle: 'reset', run: () => mParticle.reset() },
+        {
+            lifecycle: 'reinitialization',
+            run: () => mParticle.getInstance().init(apiKey, window.mParticle.config),
+        },
+    ].forEach(({ lifecycle, run }) => {
+        it(`cancels a pending integration timer on ${lifecycle}`, async () => {
+            const config = window.mParticle.config;
+            config.integrationDelayTimeout = 1000;
+            mParticle.init(apiKey, config);
+            const instance = mParticle.getInstance();
+            await waitForCondition(() => !instance._Store.identityCallInFlight);
+
+            const clock = sinon.useFakeTimers({
+                now: instance._Store.integrationDelayTimeoutStart,
+            });
+            const setTimer = sinon.spy(clock, 'setTimeout');
+            const clearTimer = sinon.spy(clock, 'clearTimeout');
+            try {
+                mParticle._setIntegrationDelay(160, true);
+                mParticle.logEvent('Queued before lifecycle change');
+                const timer = setTimer.getCalls().find(
+                    call => call.args[1] === config.integrationDelayTimeout
+                );
+                expect(timer).to.exist;
+
+                run();
+
+                expect(clearTimer.calledWith(timer.returnValue)).to.equal(true);
+            } finally {
+                setTimer.restore();
+                clearTimer.restore();
+                clock.restore();
+            }
+        });
     });
 
     it('parse and capture forwarderConfiguration properly from backend', async () => {

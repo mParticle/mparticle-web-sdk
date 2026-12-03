@@ -179,6 +179,8 @@ export default function APIClient(
                 const remaining = store.SDKConfig.integrationDelayTimeout - elapsed;
                 integrationDelayTimer = setTimeout(() => {
                     integrationDelayTimer = undefined;
+                    // If config is still loading, initialization and the
+                    // identity response will handle the queue.
                     if (mpInstance._Store === store && store.configurationLoaded) {
                         self.processQueuedEvents();
                     }
