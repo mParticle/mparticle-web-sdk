@@ -204,7 +204,7 @@ var mParticle = (function () {
       Base64: Base64$1
     };
 
-    var version = "2.81.1";
+    var version = "2.83.0";
 
     var Constants = {
       sdkVersion: version,
@@ -851,8 +851,9 @@ var mParticle = (function () {
           var cookie = cookies_1[_i];
           var _a = cookie.split('='),
             key = _a[0],
-            value = _a[1];
-          if (!keys || keys.includes(key)) {
+            valueParts = _a.slice(1);
+          var value = valueParts.join('=');
+          if (key && (!keys || keys.includes(key))) {
             results[key] = value;
           }
         }
@@ -10278,6 +10279,14 @@ var mParticle = (function () {
       };
     }
 
+    var bingClickIdProcessor = function bingClickIdProcessor(clickId) {
+      return typeof clickId === 'string' && clickId.length > 0 && !/[^A-Za-z0-9-]/.test(clickId) ? clickId : null;
+    };
+    var bingCookieClickIdProcessor = function bingCookieClickIdProcessor(clickId, url, timestamp) {
+      // UET prefixes its cookie value with _uet; the IMG tag documentation also supports a raw ID.
+      var value = typeof clickId === 'string' && clickId.indexOf('_uet') === 0 ? clickId.slice(4) : clickId;
+      return bingClickIdProcessor(value);
+    };
     // Facebook Click ID has specific formatting rules
     // The formatted ClickID value must be of the form version.subdomainIndex.creationTime.<fbclid>, where:
     // - version is always this prefix: fb
@@ -10328,6 +10337,19 @@ var mParticle = (function () {
       },
       _fbc: {
         mappedKey: 'Facebook.ClickId',
+        output: IntegrationOutputs.CUSTOM_FLAGS
+      },
+      // Bing Ads
+      // https://learn.microsoft.com/en-us/advertising/msa-help/hlp_ba_conc_uet_img_tag
+      // UET's JavaScript cookie format: https://bat.bing.com/bat.js
+      msclkid: {
+        mappedKey: 'BingAds-S2S.LastClickId',
+        processor: bingClickIdProcessor,
+        output: IntegrationOutputs.CUSTOM_FLAGS
+      },
+      _uetmsclkid: {
+        mappedKey: 'BingAds-S2S.LastClickId',
+        processor: bingCookieClickIdProcessor,
         output: IntegrationOutputs.CUSTOM_FLAGS
       },
       // Google
@@ -10427,6 +10449,21 @@ var mParticle = (function () {
           // localStorage takes precedence over cookie
           delete cookies['RoktTransactionId'];
         }
+        // Bing IDs use URL > local storage > cookies > earlier capture.
+        // Within one source, the UET cookie alias takes precedence over msclkid.
+        var hasBingClickId = false;
+        for (var _i = 0, _a = [queryParams, localStorage, cookies, this.clickIds || {}]; _i < _a.length; _i++) {
+          var source = _a[_i];
+          if (hasBingClickId) {
+            delete source['msclkid'];
+            delete source['_uetmsclkid'];
+          } else {
+            if (!isEmpty(source['_uetmsclkid'])) {
+              delete source['msclkid'];
+            }
+            hasBingClickId = !isEmpty(source['msclkid']) || !isEmpty(source['_uetmsclkid']);
+          }
+        }
         this.clickIds = __assign(__assign(__assign(__assign({}, this.clickIds), queryParams), localStorage), cookies);
       };
       /**
@@ -10448,7 +10485,10 @@ var mParticle = (function () {
        * Captures local storage based on the integration ID mapping.
        */
       IntegrationCapture.prototype.captureLocalStorage = function () {
-        var integrationKeys = this.getAllowedKeysForMode();
+        // UET's local-storage backup has a separate expiry key; only read its cookie here.
+        var integrationKeys = this.getAllowedKeysForMode().filter(function (key) {
+          return key !== '_uetmsclkid';
+        });
         var localStorageItems = {};
         for (var _i = 0, integrationKeys_1 = integrationKeys; _i < integrationKeys_1.length; _i++) {
           var key = integrationKeys_1[_i];
@@ -10464,8 +10504,11 @@ var mParticle = (function () {
        * @returns {Dictionary<string>} The query parameters.
        */
       IntegrationCapture.prototype.getQueryParams = function () {
-        var integrationKeys = this.getAllowedKeysForMode();
-        return queryStringParser(getHref(), integrationKeys);
+        // Microsoft appends msclkid to URLs; _uetmsclkid is a cookie-only alias.
+        var integrationKeys = this.getAllowedKeysForMode().filter(function (key) {
+          return key !== '_uetmsclkid';
+        });
+        return integrationKeys.length ? queryStringParser(getHref(), integrationKeys) : {};
       };
       /**
        * Converts captured click IDs to custom flags for SDK events.
@@ -10536,7 +10579,11 @@ var mParticle = (function () {
           if (clickIds.hasOwnProperty(key)) {
             var value = clickIds[key];
             var processor = (_a = integrationKeys[key]) === null || _a === void 0 ? void 0 : _a.processor;
-            processedClickIds[key] = processor ? processor(value, url, timestamp) : value;
+            var processedValue = processor ? processor(value, url, timestamp) : value;
+            // A processor can reject an input without forwarding an empty custom flag.
+            if (processedValue !== null) {
+              processedClickIds[key] = processedValue;
+            }
           }
         }
         return processedClickIds;
