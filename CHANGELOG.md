@@ -1,3 +1,10 @@
+# [2.83.0](https://github.com/mParticle/mparticle-web-sdk/compare/v2.82.0...v2.83.0) (2026-12-03)
+
+
+### Features
+
+* automatically capture Bing Ads click IDs in v2 ([#1962](https://github.com/mParticle/mparticle-web-sdk/issues/1962)) ([88e5a11](https://github.com/mParticle/mparticle-web-sdk/commit/88e5a1139a431290e8f5f77d233dc95a1ebee63a))
+
 ## [2.81.1](https://github.com/mParticle/mparticle-web-sdk/compare/v2.81.0...v2.81.1) (2026-11-30)
 
 
