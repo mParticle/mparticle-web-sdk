@@ -6,9 +6,9 @@ on:
 jobs:
   pr-title-check:
     name: Check PR for semantic title
-    uses: mParticle/mparticle-workflows/.github/workflows/pr-title-check.yml@stable
+    uses: mParticle/mparticle-workflows/.github/workflows/pr-title-check.yml@e5f78909c6712211bc9cc58f5fe3503c56f1530e # main
   security-lint-checks:
     name: Security Lint Checks
-    uses: mparticle/mparticle-workflows/.github/workflows/security-checks.yml@stable
+    uses: mparticle/mparticle-workflows/.github/workflows/security-checks.yml@e5f78909c6712211bc9cc58f5fe3503c56f1530e # main
     with:
       base_branch: "development"

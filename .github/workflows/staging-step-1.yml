@@ -28,7 +28,7 @@ jobs:
             npm_dist_tag: ${{ steps.resolve.outputs.npm_dist_tag }}
         steps:
             - name: Checkout workflow source
-              uses: actions/checkout@v6
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   fetch-depth: 0
 
@@ -96,7 +96,7 @@ jobs:
                   } >> "$GITHUB_OUTPUT"
 
             - name: Checkout ${{ steps.resolve.outputs.staging_branch }}
-              uses: actions/checkout@v6
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   fetch-depth: 0
                   ref: ${{ steps.resolve.outputs.staging_branch }}
@@ -193,12 +193,12 @@ jobs:
         needs: confirm-staging-branch
         steps:
             - name: Checkout
-              uses: actions/checkout@v6
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ needs.confirm-staging-branch.outputs.candidate_sha }}
 
             - name: NPM install
-              uses: actions/setup-node@v7
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
               with:
                   node-version: 24.x
 
@@ -218,7 +218,7 @@ jobs:
               run: git diff --unified=3 dist/mparticle.js | npx --yes diff-so-fancy@1.4.12
 
             - name: Archive npm failure logs
-              uses: actions/upload-artifact@v7.0.2
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               if: failure()
               with:
                   name: npm-logs-build-bundle
@@ -235,12 +235,12 @@ jobs:
                 node-version: [18.x, 19.x, 20.x, 21.x, 22.x, 23.x, 24.x, 25.x]
         steps:
             - name: Checkout
-              uses: actions/checkout@v6
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ needs.confirm-staging-branch.outputs.candidate_sha }}
 
             - name: NPM install
-              uses: actions/setup-node@v7
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
               with:
                   node-version: ${{ matrix.node-version }}
 
@@ -251,7 +251,7 @@ jobs:
               run: npm run test:jest
 
             - name: Archive npm failure logs
-              uses: actions/upload-artifact@v7.0.2
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               if: failure()
               with:
                   name: npm-logs-test-jest-${{ matrix.node-version }}
@@ -261,7 +261,7 @@ jobs:
     # that tests only run when the bundle is successfully built
     test-core:
         name: Core Tests
-        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@main
+        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@e5f78909c6712211bc9cc58f5fe3503c56f1530e # main
         needs:
             - confirm-staging-branch
             - test-jest
@@ -283,12 +283,12 @@ jobs:
             - build-bundle
         steps:
             - name: Checkout
-              uses: actions/checkout@v6
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ needs.confirm-staging-branch.outputs.candidate_sha }}
 
             - name: NPM install
-              uses: actions/setup-node@v7
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
               with:
                   node-version: 24.x
 
@@ -305,7 +305,7 @@ jobs:
               run: npm run test:stub
 
             - name: Archive npm failure logs
-              uses: actions/upload-artifact@v7.0.2
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               if: failure()
               with:
                   name: npm-logs-test-stub
@@ -316,7 +316,7 @@ jobs:
 
     test-integrations-require-js:
         name: 'Integration Tests: Require JS'
-        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@main
+        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@e5f78909c6712211bc9cc58f5fe3503c56f1530e # main
         needs:
             - confirm-staging-branch
             - test-core
@@ -329,7 +329,7 @@ jobs:
 
     test-integrations-common-js-browserfy:
         name: 'Integration Tests: Browserfy Common JS'
-        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@main
+        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@e5f78909c6712211bc9cc58f5fe3503c56f1530e # main
         needs:
             - confirm-staging-branch
             - test-core
@@ -343,7 +343,7 @@ jobs:
 
     test-integrations-common-js-webpack:
         name: 'Integration Tests: webpack Common JS'
-        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@main
+        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@e5f78909c6712211bc9cc58f5fe3503c56f1530e # main
         needs:
             - confirm-staging-branch
             - test-core
@@ -357,7 +357,7 @@ jobs:
 
     test-integrations-common-js-rollup:
         name: 'Integration Tests: Rollup Common JS'
-        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@main
+        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@e5f78909c6712211bc9cc58f5fe3503c56f1530e # main
         needs:
             - confirm-staging-branch
             - test-core
@@ -371,7 +371,7 @@ jobs:
 
     test-integrations-module-js-webpack:
         name: 'Integration Tests: webpack Module JS'
-        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@main
+        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@e5f78909c6712211bc9cc58f5fe3503c56f1530e # main
         needs:
             - confirm-staging-branch
             - test-core
@@ -385,7 +385,7 @@ jobs:
 
     test-integrations-module-js-rollup:
         name: 'Integration Tests: Rollup Module JS'
-        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@main
+        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@e5f78909c6712211bc9cc58f5fe3503c56f1530e # main
         needs:
             - confirm-staging-branch
             - test-core
@@ -431,7 +431,7 @@ jobs:
             - confirm-staging-branch
         steps:
             - name: Checkout frozen release candidate
-              uses: actions/checkout@v6
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   repository: mparticle/mparticle-web-sdk
                   ref: ${{ needs.confirm-staging-branch.outputs.candidate_sha }}
@@ -484,7 +484,7 @@ jobs:
 
         steps:
             - name: Checkout ${{ needs.confirm-staging-branch.outputs.staging_branch }}
-              uses: actions/checkout@v6
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   fetch-depth: 0
                   ref: ${{ needs.confirm-staging-branch.outputs.staging_branch }}
@@ -536,7 +536,7 @@ jobs:
                   fi
 
             - name: Setup Node.js
-              uses: actions/setup-node@v7
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
               with:
                   node-version: 24.19.0
                   registry-url: 'https://registry.npmjs.org'
@@ -593,7 +593,7 @@ jobs:
                   npx semantic-release --branches "$STAGING_BRANCH"
 
             - name: Archive npm failure logs
-              uses: actions/upload-artifact@v7.0.2
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               if: failure()
               with:
                   name: npm-logs-release

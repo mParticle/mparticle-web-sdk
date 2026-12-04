@@ -460,7 +460,7 @@ jobs:
         if: ${{ inputs.resumeKitReleaseTag == '' }}
         permissions:
             contents: read
-        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@a78c8b34f5811be7c046a27cae900a844094f1cf # main
+        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@e5f78909c6712211bc9cc58f5fe3503c56f1530e # main
         needs: confirm-staging-branch
         with:
             test_command_label: Core SDK Tests
@@ -514,7 +514,7 @@ jobs:
         if: ${{ inputs.resumeKitReleaseTag == '' }}
         permissions:
             contents: read
-        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@a78c8b34f5811be7c046a27cae900a844094f1cf # main
+        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@e5f78909c6712211bc9cc58f5fe3503c56f1530e # main
         needs: confirm-staging-branch
         with:
             test_command_label: Require JS Test
@@ -526,7 +526,7 @@ jobs:
         if: ${{ inputs.resumeKitReleaseTag == '' }}
         permissions:
             contents: read
-        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@a78c8b34f5811be7c046a27cae900a844094f1cf # main
+        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@e5f78909c6712211bc9cc58f5fe3503c56f1530e # main
         needs: confirm-staging-branch
         with:
             test_command_label: Browserfy CJS Test
@@ -539,7 +539,7 @@ jobs:
         if: ${{ inputs.resumeKitReleaseTag == '' }}
         permissions:
             contents: read
-        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@a78c8b34f5811be7c046a27cae900a844094f1cf # main
+        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@e5f78909c6712211bc9cc58f5fe3503c56f1530e # main
         needs: confirm-staging-branch
         with:
             test_command_label: webpack CJS Test
@@ -552,7 +552,7 @@ jobs:
         if: ${{ inputs.resumeKitReleaseTag == '' }}
         permissions:
             contents: read
-        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@a78c8b34f5811be7c046a27cae900a844094f1cf # main
+        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@e5f78909c6712211bc9cc58f5fe3503c56f1530e # main
         needs: confirm-staging-branch
         with:
             test_command_label: Rollup CJS Test
@@ -565,7 +565,7 @@ jobs:
         if: ${{ inputs.resumeKitReleaseTag == '' }}
         permissions:
             contents: read
-        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@a78c8b34f5811be7c046a27cae900a844094f1cf # main
+        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@e5f78909c6712211bc9cc58f5fe3503c56f1530e # main
         needs: confirm-staging-branch
         with:
             test_command_label: webpack Module Test
@@ -578,7 +578,7 @@ jobs:
         if: ${{ inputs.resumeKitReleaseTag == '' }}
         permissions:
             contents: read
-        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@a78c8b34f5811be7c046a27cae900a844094f1cf # main
+        uses: mParticle/mparticle-workflows/.github/workflows/web-run-test.yml@e5f78909c6712211bc9cc58f5fe3503c56f1530e # main
         needs: confirm-staging-branch
         with:
             test_command_label: Rollup Module Test
