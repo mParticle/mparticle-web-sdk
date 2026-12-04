@@ -657,11 +657,14 @@ jobs:
             - name: Install Firefox Latest
               uses: browser-actions/setup-firefox@0bc507ddf224827e3b1af68e014d5e42ab93e795 # v1.7.2
 
-            - name: Install, build, and test kit
+            - name: Install kit dependencies
+              working-directory: kits
+              run: npm ci --ignore-scripts
+
+            - name: Build and test kit
               working-directory: ${{ matrix.kit.local_path }}
               run: |
                   set -eu
-                  npm ci
                   npm run build
                   npm test
 

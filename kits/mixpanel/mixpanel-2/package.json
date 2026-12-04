@@ -27,11 +27,6 @@
     },
     "devDependencies": {
         "@mparticle/web-sdk": "^3.0.0",
-        "@semantic-release/changelog": "^6.0.3",
-        "@semantic-release/exec": "^6.0.3",
-        "@semantic-release/git": "^10.0.1",
-        "@semantic-release/npm": "^13.1.2",
-        "semantic-release": "^24.2.0",
         "chai": "^4.2.0",
         "eslint-config-prettier": "9.0.0",
         "eslint-plugin-prettier": "5.0.1",
@@ -45,10 +40,8 @@
         "rollup": "^1.13.1",
         "rollup-plugin-commonjs": "^10.0.0",
         "rollup-plugin-node-resolve": "^5.0.1",
-        "shelljs": "^0.8.4",
         "should": "^7.1.0",
-        "terser": "5.22.0",
-        "watchify": "^3.11.1"
+        "terser": "5.22.0"
     },
     "license": "Apache-2.0",
     "homepage": "https://github.com/mParticle/mparticle-web-sdk/tree/main/kits/mixpanel/mixpanel-2#readme"

@@ -143,9 +143,11 @@ build_kit() {
     STEP_ACTIVE=false
     trap stop_kit_step 1 15
     KIT_START=$(date +%s)
-    echo "$1: npm ci" >&3
-    echo "Installing dependencies for $1"
-    run_kit_step npm ci --prefix "$1" --ignore-scripts
+    if [ ! -f kits/package.json ] || [ -f "$1/package-lock.json" ]; then
+        echo "$1: npm ci" >&3
+        echo "Installing dependencies for $1"
+        run_kit_step npm ci --prefix "$1" --ignore-scripts
+    fi
     rm -rf "$1/dist"
     echo "$1: build" >&3
     echo "Building $1"
@@ -199,6 +201,11 @@ node -e "
 echo '---------- Begin generate latest core bundle ----------'
 rm -rf dist
 npm run build
+
+if [ -f kits/package.json ]; then
+    echo '---------- Begin install kit workspace dependencies ----------'
+    npm ci --prefix kits --ignore-scripts
+fi
 
 echo '---------- Begin update kit versions ----------'
 node scripts/prepare-kit-release.js "$VERSION"

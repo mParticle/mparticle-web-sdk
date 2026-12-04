@@ -523,31 +523,39 @@ describe('kit release scripts', () => {
         );
     });
 
-    it('requires a package lock for npm ci build roots', () => {
-        const packageLockPath = path.join(
-            __dirname,
-            '../../kits/rokt/package-lock.json'
+    it('requires a package lock or a kits workspace entry for every build root', () => {
+        const fixtureRoot = fs.mkdtempSync(
+            path.join(os.tmpdir(), 'mparticle-kit-build-root-')
         );
-        const existsSync = fs.existsSync;
-        const existsSyncSpy = jest
-            .spyOn(fs, 'existsSync')
-            .mockImplementation((filePath) =>
-                path.resolve(String(filePath)) === path.resolve(packageLockPath)
-                    ? false
-                    : existsSync(filePath)
-            );
+        const writeJson = (relativePath: string, value: unknown) => {
+            const filePath = path.join(fixtureRoot, relativePath);
+            fs.mkdirSync(path.dirname(filePath), {recursive: true});
+            fs.writeFileSync(filePath, JSON.stringify(value));
+        };
+        const entry = {name: '@mparticle/alpha', local_path: 'kits/alpha'};
 
         try {
-            expect(() =>
-                validateBuildPath({
-                    name: '@mparticle/web-rokt-kit',
-                    local_path: 'kits/rokt',
-                })
-            ).toThrow(
-                'Build path kits/rokt requires package-lock.json for npm ci --prefix'
+            writeJson('kits/alpha/package.json', {
+                name: '@mparticle/alpha',
+                scripts: {build: 'echo build'},
+            });
+            writeJson('kits/package.json', {private: true, workspaces: []});
+
+            expect(() => validateBuildPath(entry, fixtureRoot)).toThrow(
+                'Build path kits/alpha requires package-lock.json or a kits/package.json workspace entry'
             );
+
+            writeJson('kits/package.json', {
+                private: true,
+                workspaces: ['alpha'],
+            });
+            expect(validateBuildPath(entry, fixtureRoot)).toBe('kits/alpha');
+
+            writeJson('kits/package.json', {private: true, workspaces: []});
+            writeJson('kits/alpha/package-lock.json', {});
+            expect(validateBuildPath(entry, fixtureRoot)).toBe('kits/alpha');
         } finally {
-            existsSyncSpy.mockRestore();
+            fs.rmSync(fixtureRoot, {force: true, recursive: true});
         }
     });
 
@@ -3775,6 +3783,35 @@ describe('build-v3-release.sh', () => {
                 .filter(line => line.indexOf('---------- Kit ') === 0)
         ).toEqual(kits.map(kit => `---------- Kit ${kit} ----------`));
         expect(result.stdout).toContain('(8 kits, concurrency 6)');
+    }, 30000);
+
+    it('installs the kits workspace once and only kits with their own lockfile again', () => {
+        const kits = ['kits/a', 'kits/b'];
+        fs.mkdirSync(path.join(fixtureRoot, 'work/kits/b'), {recursive: true});
+        fs.writeFileSync(
+            path.join(fixtureRoot, 'work/kits/package.json'),
+            '{"private": true, "workspaces": ["a"]}'
+        );
+        fs.writeFileSync(
+            path.join(fixtureRoot, 'work/kits/b/package-lock.json'),
+            '{}'
+        );
+
+        const result = runBuild(kits, {stepSeconds: '0.1'});
+
+        expect(result.status).toBe(0);
+        const kitSteps = lines('npm-invocations');
+        expect(kitSteps.slice(0, 2)).toEqual([
+            'true|run build',
+            'true|ci --prefix kits --ignore-scripts',
+        ]);
+        expect(kitSteps.slice(2).sort()).toEqual([
+            'true|ci --prefix kits/b --ignore-scripts',
+            'true|run build --prefix kits/a',
+            'true|run build --prefix kits/b',
+        ]);
+        expect(result.stdout).not.toContain('\nkits/a: npm ci\n');
+        expect(result.stdout).toContain('\nkits/b: npm ci\n');
     }, 30000);
 
     it('builds one kit at a time when KIT_BUILD_CONCURRENCY is 1', () => {

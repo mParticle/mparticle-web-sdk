@@ -27,6 +27,15 @@ function writeJson(filePath, value) {
     fs.writeFileSync(filePath, `${JSON.stringify(value, null, spacing)}\n`);
 }
 
+function kitsWorkspaceMembers(root = repositoryRoot) {
+    const workspaceManifestPath = path.join(root, 'kits', 'package.json');
+    if (!fs.existsSync(workspaceManifestPath)) {
+        return new Set();
+    }
+    const { workspaces = [] } = readJson(workspaceManifestPath);
+    return new Set(workspaces.map(member => `kits/${member}`));
+}
+
 function realKitsRoot(root) {
     const kitsDirectory = path.join(root, 'kits');
     if (fs.lstatSync(kitsDirectory).isSymbolicLink()) {
@@ -281,9 +290,12 @@ function validateBuildPath(entry, root = repositoryRoot) {
             `Build path ${buildPath}/package.json requires a non-empty scripts.build command`
         );
     }
-    if (!fs.existsSync(path.join(buildDirectory, 'package-lock.json'))) {
+    if (
+        !fs.existsSync(path.join(buildDirectory, 'package-lock.json')) &&
+        !kitsWorkspaceMembers(root).has(buildPath)
+    ) {
         throw new Error(
-            `Build path ${buildPath} requires package-lock.json for npm ci --prefix`
+            `Build path ${buildPath} requires package-lock.json or a kits/package.json workspace entry`
         );
     }
     return buildPath;
@@ -367,6 +379,19 @@ function updateManifestVersion(relativePath, version) {
         }
         writeJson(packageLockPath, packageLock);
     }
+
+    if (kitsWorkspaceMembers().has(relativePath)) {
+        const workspaceLockPath = path.join(
+            repositoryRoot,
+            'kits',
+            'package-lock.json'
+        );
+        const workspaceLock = readJson(workspaceLockPath);
+        workspaceLock.packages[
+            relativePath.slice('kits/'.length)
+        ].version = version;
+        writeJson(workspaceLockPath, workspaceLock);
+    }
 }
 
 function prepareKitRelease(version) {
@@ -397,6 +422,7 @@ if (require.main === module) {
 module.exports = {
     cleanPublishOutputs,
     discoverPublicKitPackages,
+    kitsWorkspaceMembers,
     loadReleaseInventory,
     prepareKitRelease,
     resolveKitPath,
