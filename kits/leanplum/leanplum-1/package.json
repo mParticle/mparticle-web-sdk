@@ -35,7 +35,7 @@
         "terser": "5.22.0"
     },
     "dependencies": {
-        "isobject": "^4.0.0",
+        "isobject": "^4.1.1",
         "@mparticle/web-sdk": "^3.0.0"
     },
     "license": "Apache-2.0",
