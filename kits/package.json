@@ -32,5 +32,8 @@
     "simplereach",
     "taplytics",
     "twitter"
-  ]
+  ],
+  "devDependencies": {
+    "browserify": "^17.0.0"
+  }
 }
