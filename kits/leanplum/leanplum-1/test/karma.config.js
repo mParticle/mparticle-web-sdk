@@ -5,6 +5,7 @@ const files = [
     '../node_modules/@mparticle/web-sdk/dist/mparticle.js',
     'config.js',
     '../dist/LeanplumAnalyticsEventForwarder.iife.js',
+    { pattern: '../dist/LeanplumAnalyticsEventForwarder.common.js', included: false },
     'lib/mockhttprequest.js',
     'test-bundle.js',
 ];

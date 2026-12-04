@@ -381,6 +381,4 @@ function cloneObject(obj) {
     return JSON.parse(JSON.stringify(obj));
 }
 
-module.exports = {
-    register: register,
-};
+exports.register = register;
