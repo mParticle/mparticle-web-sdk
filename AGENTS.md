@@ -228,15 +228,20 @@ instance for backwards compatibility).
      bundles have no pre-minification copy, so they run as built; the Rokt kit spec below covers
      them.
    - `scripts/cdn-minifier` pins the NUglify version the CDN runs, and
-     `scripts/check-cdn-minifier.js` runs it on the built bundles. When the CDN moves to a new
-     version, move the pin with it, so the check tests what is actually served.
+     `scripts/check-cdn-minifier.js` runs it on the built bundles, checks the output bytes for
+     ASCII, fails on any name minification leaves newly undeclared, smoke-tests each minified
+     bundle, and checks that the minified core defines `window.mParticle` on a Shift_JIS page. When
+     the CDN moves to a new version, move the pin with it, so the check tests what is actually
+     served.
    - Treat a red `CDN Minifier Check` as a real break, not a flake.
    - NUglify writes a string escape such as `'\u3092'` back out as the raw character, and a page that
-     is not UTF-8 then cannot parse the bundle (3.33.0; 3.17.0 shipped the raw character). Keep shipped
-     strings ASCII: build the character with `String.fromCharCode`, or escape the backslash in a RegExp pattern. Three
-     checks enforce it: `test/jest/asciiSource.spec.ts` on core and Rokt kit sources,
-     `npm run check:ascii:dist` on the built core, and `check-cdn-minifier.js` on NUglify's output for
-     every CDN bundle (the Adobe and Braze vendor kits are known exceptions).
+     is not UTF-8 then cannot parse the bundle (3.33.0; 3.17.0 shipped the raw character). Keep code
+     ASCII-only outside comments and keep shipped strings ASCII: use Unicode escapes in regex literals
+     (for example `/\u3092/`), or construct non-ASCII strings at runtime with `String.fromCharCode`
+     (relying on the Rollup build's ASCII escape (#1605) is not enough). Four checks enforce it:
+     `test/jest/asciiSource.spec.ts` and the token-exact `test/jest/asciiCodeTokens.spec.ts` on core and
+     Rokt kit sources, `npm run check:ascii:dist` on the built core, and `check-cdn-minifier.js` on
+     NUglify's output for every CDN bundle (the Adobe and Braze vendor kits are known exceptions).
    - Keep computed keys (`const { [KEY]: x, ...rest } = obj`), defaults and non-declaration `for-of`
      heads out of destructuring patterns in the Rokt kit. Read `obj[KEY]` and copy then `delete`
      instead. `kits/rokt/test/src/minifierSafeSyntax.spec.ts` checks both `src/` and the minified
