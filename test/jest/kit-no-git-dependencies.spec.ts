@@ -67,8 +67,7 @@ const BARE_GITHUB_SHORTHAND_PATTERN =
     /^(?!\.\.?(?:\/|$))[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:#.*)?$/;
 // Lockfile resolved entries must point to tarballs on registry.npmjs.org.
 // Allow http://registry.npmjs.org/ alongside https://registry.npmjs.org/ because
-// kits/optimizely/package-lock.json (7 entries) on main records legacy http://
-// registry tarball URLs.
+// kits/package-lock.json records some legacy http:// registry tarball URLs.
 const NPM_REGISTRY_RESOLVED_URL_PATTERN =
     /^https?:\/\/registry\.npmjs\.org\/[^?#\s]+\.tgz(?:[#?].*)?$/i;
 
@@ -606,9 +605,7 @@ describe('Kit manifests and lockfiles avoid git, tarball URL, and non-registry d
             });
         }
 
-        const baseKitLockfile = readJson(
-            'kits/google-tag-manager/package-lock.json'
-        );
+        const baseKitLockfile = readJson('kits/package-lock.json');
         const fixturePackagesLockfile = {
             ...baseKitLockfile,
             packages: {
@@ -755,7 +752,10 @@ describe('Kit manifests and lockfiles avoid git, tarball URL, and non-registry d
         const manifest = readJson('kits/google-tag-manager/package.json');
         expect(collectManifestDisallowedDependencies(manifest)).toEqual([]);
 
-        const lockfile = readJson('kits/google-tag-manager/package-lock.json');
+        expect(readJson('kits/package.json').workspaces).toContain(
+            'google-tag-manager'
+        );
+        const lockfile = readJson('kits/package-lock.json');
         expect(collectLockfileDisallowedEntries(lockfile)).toEqual([]);
     });
 
@@ -786,9 +786,20 @@ describe('Kit manifests and lockfiles avoid git, tarball URL, and non-registry d
 
     it('keeps every kit in kits/matrix.json and every nested kit package-lock.json under kits/ free of disallowed dependency entries', () => {
         const lockfiles = walkKitFiles(kitsDir, 'package-lock.json');
+        expect(lockfiles).toContain('kits/package-lock.json');
+        const workspaceMembers = new Set(
+            readJson('kits/package.json').workspaces.map(
+                (member: string) => `kits/${member}`
+            )
+        );
 
         for (const kit of matrix) {
-            expect(lockfiles).toContain(`${kit.local_path}/package-lock.json`);
+            expect({
+                kit: kit.local_path,
+                locked:
+                    workspaceMembers.has(kit.local_path) ||
+                    lockfiles.includes(`${kit.local_path}/package-lock.json`),
+            }).toEqual({kit: kit.local_path, locked: true});
         }
 
         for (const lockfilePath of lockfiles) {

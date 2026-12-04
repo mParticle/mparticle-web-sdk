@@ -284,17 +284,15 @@ describe('scripts/bump-version.sh', () => {
             // The Release Please files are gone; the inventory is the list.
             return;
         }
-        const jsonPaths: Record<string, string> = {
-            version: '$.version',
-            'packages..version': "$.packages[''].version",
-        };
+        const jsonPath = (field: string[]) =>
+            field.length === 1
+                ? `$.${field[0]}`
+                : `$.${field[0]}['${field[1]}'].${field[2]}`;
         const covered: string[] = [];
         for (const file of versionFiles() as VersionFile[]) {
             if (file.path !== '.release-please-manifest.json') {
                 for (const field of file.fields) {
-                    covered.push(
-                        `${file.path} ${jsonPaths[field.join('.')]}`
-                    );
+                    covered.push(`${file.path} ${jsonPath(field)}`);
                 }
             }
         }

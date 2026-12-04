@@ -1,7 +1,10 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-const { loadReleaseInventory } = require('../../scripts/prepare-kit-release');
+const {
+    kitsWorkspaceMembers,
+    loadReleaseInventory,
+} = require('../../scripts/prepare-kit-release');
 const releaseConfig = require('../../release.config.js');
 
 const repositoryRoot = path.join(__dirname, '../..');
@@ -28,8 +31,16 @@ function serialize(entry: ExtraFile) {
 
 function expectedExtraFiles(): string[] {
     const expected: string[] = [];
+    const workspaceMembers: Set<string> = kitsWorkspaceMembers();
     for (const manifestPath of loadReleaseInventory().manifestPaths) {
         expected.push(`json ${manifestPath}/package.json $.version`);
+        if (workspaceMembers.has(manifestPath)) {
+            expected.push(
+                `json kits/package-lock.json $.packages['${manifestPath.slice(
+                    'kits/'.length
+                )}'].version`
+            );
+        }
         if (
             fs.existsSync(
                 path.join(repositoryRoot, manifestPath, 'package-lock.json')
@@ -63,11 +74,14 @@ describe('Release Please config', () => {
     it('points every extra file at a version string that exists', () => {
         for (const entry of extraFiles) {
             const json = readJson(entry.path);
+            const packageKey = /^\$\.packages\['([^']*)'\]\.version$/.exec(
+                entry.jsonpath
+            );
             const value =
                 entry.jsonpath === '$.version'
                     ? json.version
-                    : json.packages && json.packages['']
-                    ? json.packages[''].version
+                    : packageKey && json.packages
+                    ? json.packages[packageKey[1]]?.version
                     : undefined;
 
             expect(typeof value).toBe('string');

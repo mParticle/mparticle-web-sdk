@@ -93,7 +93,7 @@ up front:
 | --- | --- |
 | `test/src/` | Karma browser tests, `tests-*.ts` (a few legacy `.js`) |
 | `test/jest/` | Jest unit tests, `*.spec.ts` - a *different* runner, run separately |
-| `kits/` | Vendored forwarder integrations, each with its own build and test setup |
+| `kits/` | Vendored forwarder integrations, each with its own build and test setup. All but the two GA4 packages share one npm workspace and lockfile, `kits/package-lock.json` |
 | `dist/` | **Committed** to the repo, and rebuilt by every build - see the traps below |
 
 Entry point is `src/mparticle-instance-manager.ts`; the SDK instance and its public API live
@@ -110,7 +110,8 @@ ones whose names do not tell you what they cover:
 | Karma browser tests | `npm test` |
 | Jest unit tests (**not** in `npm test`) | `npm run test:jest` |
 | Jest with coverage | `npm run test:jest:coverage` |
-| Rokt kit coverage | `cd kits/rokt && npm run test:coverage` |
+| Install every kit's dependencies | `npm ci --prefix kits --ignore-scripts` |
+| Rokt kit coverage (after the kit install) | `cd kits/rokt && npm run test:coverage` |
 | Bundler smoke tests | `npm run test:integrations` |
 | ESLint + Prettier (**JavaScript only**) | `npm run lint`, `npm run prettier` |
 | Typecheck TypeScript (not run by CI; see trap 6) | `npm run build:ts` |

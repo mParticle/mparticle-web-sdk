@@ -181,8 +181,8 @@ jobs:
               env:
                   KIT_PATH: ${{ matrix.kit.local_path }}
               run: |
+                npm ci --prefix kits --ignore-scripts
                 cd "$KIT_PATH"
-                npm ci
                 npm run build
                 npm test
 
@@ -378,8 +378,8 @@ jobs:
                   node-version: 24.x
 
             - name: Run NPM CI
-              working-directory: kits/rokt
-              run: npm ci
+              working-directory: kits
+              run: npm ci --ignore-scripts
 
             - name: Run Vitest with Coverage
               working-directory: kits/rokt

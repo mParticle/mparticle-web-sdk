@@ -8,7 +8,7 @@
 # the build needs and every file it is about to write. Then it does three things, in this order:
 #
 # 1. writes the version into every file that carries it (scripts/set-release-version.js): package.json and
-#    package-lock.json at the root and in every kit, and the Release Please manifest while it exists;
+#    package-lock.json at the root and in every kit, kits/package-lock.json, and the Release Please manifest while it exists;
 # 2. builds core and every publishable kit at that version (scripts/build-v3-release.sh, the build every V3 release
 #    uses), so the release pull request carries dist/ and kits/**/dist as a build of its own source;
 # 3. writes VERSION, last: it is the file that starts a release, so it changes only once everything else has. In a

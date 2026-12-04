@@ -22,9 +22,6 @@
     },
     "devDependencies": {
         "@mparticle/web-sdk": "^3.0.0",
-        "@semantic-release/changelog": "^5.0.1",
-        "@semantic-release/exec": "^5.0.0",
-        "@semantic-release/git": "^9.0.0",
         "chai": "^4.2.0",
         "karma": "^5.1.0",
         "karma-chai": "^0.1.0",
@@ -37,8 +34,7 @@
         "rollup-plugin-node-resolve": "^5.0.1",
         "shelljs": "^0.8.4",
         "should": "^7.1.0",
-        "terser": "5.22.0",
-        "watchify": "^3.11.1"
+        "terser": "5.22.0"
     },
     "dependencies": {
         "@mparticle/web-kit-wrapper": "^1.0.6"

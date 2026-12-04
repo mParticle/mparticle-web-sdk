@@ -1,0 +1,39 @@
+{
+  "name": "mparticle-web-kits",
+  "private": true,
+  "workspaces": [
+    "adobe",
+    "adobe-target",
+    "adwords",
+    "amplitude/amplitude-8",
+    "bingads",
+    "braze/braze-3",
+    "braze/braze-4",
+    "braze/braze-5",
+    "braze/braze-6",
+    "criteo",
+    "device-match",
+    "doubleclick",
+    "dynamic-yield",
+    "facebook",
+    "google-tag-manager",
+    "heap",
+    "id5/id5-1",
+    "inspectlet",
+    "intercom",
+    "kissmetrics",
+    "leanplum/leanplum-1",
+    "localytics/localytics-4",
+    "mixpanel/mixpanel-2",
+    "onetrust",
+    "optimizely",
+    "rokt",
+    "roktpayplus",
+    "simplereach",
+    "taplytics",
+    "twitter"
+  ],
+  "devDependencies": {
+    "browserify": "^17.0.0"
+  }
+}

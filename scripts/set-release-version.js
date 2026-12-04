@@ -41,7 +41,10 @@ function validateVersion(version) {
 
 // Each file with the JSON paths that hold the core version in it.
 function versionFiles() {
-    const { loadReleaseInventory } = require('./prepare-kit-release');
+    const {
+        kitsWorkspaceMembers,
+        loadReleaseInventory,
+    } = require('./prepare-kit-release');
     const lockFields = [['version'], ['packages', '', 'version']];
     const files = [
         { path: 'package.json', fields: [['version']] },
@@ -59,6 +62,17 @@ function versionFiles() {
         if (fs.existsSync(path.join(repositoryRoot, lockPath))) {
             files.push({ path: lockPath, fields: lockFields });
         }
+    }
+    const workspaceMembers = kitsWorkspaceMembers();
+    const workspaceFields = manifestPaths
+        .filter(manifestPath => workspaceMembers.has(manifestPath))
+        .map(manifestPath => [
+            'packages',
+            manifestPath.slice('kits/'.length),
+            'version',
+        ]);
+    if (workspaceFields.length > 0) {
+        files.push({ path: 'kits/package-lock.json', fields: workspaceFields });
     }
     if (fs.existsSync(path.join(repositoryRoot, releasePleaseManifest))) {
         files.push({ path: releasePleaseManifest, fields: [['.']] });
