@@ -32,7 +32,7 @@ jobs:
           access-key: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
 
       - name: 'BrowserStack Local Tunnel Setup'  # Invokes the setup-local action
-        uses: browserstack/github-actions/setup-local@1fad39ae4755588f7fc6854da6c3efba2bf5d08f # v1.0.6
+        uses: browserstack/github-actions/setup-local@e1ceb209003b8bf050dac07c9038347259fed39c # v1.1.0
         with:
           local-testing: start
           local-identifier: random
@@ -59,6 +59,6 @@ jobs:
 
       - name: 'BrowserStackLocal Stop'  # Terminating the BrowserStackLocal tunnel connection
         if: always()
-        uses: browserstack/github-actions/setup-local@1fad39ae4755588f7fc6854da6c3efba2bf5d08f # v1.0.6
+        uses: browserstack/github-actions/setup-local@e1ceb209003b8bf050dac07c9038347259fed39c # v1.1.0
         with:
           local-testing: stop
