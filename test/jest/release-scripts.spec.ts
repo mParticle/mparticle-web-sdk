@@ -102,9 +102,10 @@ describe('kit release scripts', () => {
             expect(synchronize.env.GITHUB_TOKEN).toBe(
                 '${{ secrets.MP_SEMANTIC_RELEASE_BOT }}'
             );
-            const checkout = synchronize.steps.find(
-                entry => entry.uses === 'actions/checkout@v6'
+            const checkout = synchronize.steps.find(entry =>
+                entry.uses?.startsWith('actions/checkout@')
             );
+            expect(checkout).toBeDefined();
             expect(checkout.with.token).toBe(
                 '${{ secrets.MP_SEMANTIC_RELEASE_BOT }}'
             );
