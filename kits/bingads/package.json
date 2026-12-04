@@ -39,7 +39,7 @@
         "rollup-plugin-commonjs": "^10.0.0",
         "rollup-plugin-node-resolve": "^5.0.1",
         "should": "^7.1.0",
-        "terser": "5.22.0"
+        "terser": "5.51.3"
     },
     "dependencies": {
         "isobject": "^4.0.0",

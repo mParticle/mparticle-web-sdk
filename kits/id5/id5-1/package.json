@@ -32,7 +32,7 @@
         "rollup-plugin-commonjs": "^10.0.0",
         "rollup-plugin-node-resolve": "^5.0.3",
         "should": "13.2.3",
-        "terser": "5.22.0"
+        "terser": "5.51.3"
     },
     "dependencies": {
         "@mparticle/web-sdk": "^3.0.0"
