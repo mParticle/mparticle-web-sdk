@@ -51,7 +51,7 @@
         "karma-safari-launcher": "^1.0.0",
         "mocha": "^5.2.0",
         "prettier": "^1.18.2",
-        "shelljs": "0.8.3",
+        "shelljs": "0.8.5",
         "should": "13.2.3",
         "terser": "5.22.0"
     },

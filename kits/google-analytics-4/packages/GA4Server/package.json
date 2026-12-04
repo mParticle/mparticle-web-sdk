@@ -41,5 +41,18 @@
     },
     "dependencies": {
         "@mparticle/web-sdk": "^3.0.0"
+    },
+    "overrides": {
+        "karma": {
+            "tmp": "0.2.7",
+            "ua-parser-js": "0.7.41"
+        },
+        "mkdirp@0.5.1": {
+            "minimist": "0.2.4"
+        },
+        "mocha@5.2.0": {
+            ".": "$mocha",
+            "minimatch": "3.1.5"
+        }
     }
 }
