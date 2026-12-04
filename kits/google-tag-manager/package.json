@@ -22,7 +22,7 @@
         "@mparticle/web-sdk": "^3.0.0"
     },
     "devDependencies": {
-        "@mparticle/web-kit-wrapper": "^1.0.5",
+        "@mparticle/web-kit-wrapper": "^1.0.6",
         "chai": "^4.3.4",
         "karma": "^5.1.0",
         "karma-chai": "^0.1.0",
