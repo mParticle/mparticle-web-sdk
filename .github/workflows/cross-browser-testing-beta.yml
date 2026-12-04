@@ -7,19 +7,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: 'BrowserStack Env Setup'
-        uses: browserstack/github-actions/setup-env@master
+        uses: browserstack/github-actions/setup-env@897d0f94b5182da92512f9eb5c6d357890354672 # master
         with:
           username:  ${{ secrets.BROWSERSTACK_USERNAME }}
           access-key: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
 
       - name: 'BrowserStack Local Tunnel Setup'
-        uses: browserstack/github-actions/setup-local@master
+        uses: browserstack/github-actions/setup-local@897d0f94b5182da92512f9eb5c6d357890354672 # master
         with:
           local-testing: start
           local-identifier: random
 
       - name: 'Checkout the repository'
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: 'Run NPM CI'
         run: npm ci
@@ -34,7 +34,7 @@ jobs:
         run: npm run test:browserstack-beta
 
       - name: 'BrowserStackLocal Stop'
-        uses: browserstack/github-actions/setup-local@master
+        uses: browserstack/github-actions/setup-local@897d0f94b5182da92512f9eb5c6d357890354672 # master
         with:
           local-testing: stop
 
