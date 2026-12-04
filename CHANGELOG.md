@@ -1,5 +1,24 @@
 # Changelog
 
+## [3.42.1](https://github.com/mParticle/mparticle-web-sdk/compare/v3.42.0...v3.42.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **kits:** update express so the DoubleClick kit locks a patched qs ([#1977](https://github.com/mParticle/mparticle-web-sdk/issues/1977)) ([8751d8b](https://github.com/mParticle/mparticle-web-sdk/commit/8751d8b6ec4763dcbd9eba71e94eddab5094e483))
+
+
+### Miscellaneous
+
+* **deps:** bump actions/setup-java from 6.1.0 to 6.2.0 ([#1843](https://github.com/mParticle/mparticle-web-sdk/issues/1843)) ([3f2a86f](https://github.com/mParticle/mparticle-web-sdk/commit/3f2a86f90b7b816e7db84d4d243dcdc0c9ebe414))
+* **deps:** bump zizmorcore/zizmor-action from 0.6.3 to 0.8.1 ([#1842](https://github.com/mParticle/mparticle-web-sdk/issues/1842)) ([e1ef423](https://github.com/mParticle/mparticle-web-sdk/commit/e1ef423e6ef033501235d06e506973e5a88e2e24))
+* keep the other Jest jobs running when one Node version fails ([#1984](https://github.com/mParticle/mparticle-web-sdk/issues/1984)) ([8d92ddf](https://github.com/mParticle/mparticle-web-sdk/commit/8d92ddf9bb4a398971fb413f41d01d7525395417))
+* pin workflow actions and shared workflows to commit SHAs ([#2039](https://github.com/mParticle/mparticle-web-sdk/issues/2039)) ([2e34cce](https://github.com/mParticle/mparticle-web-sdk/commit/2e34cce7cf5667646a9ad8f0d9ed064f6ccbd929))
+* **release:** set VERSION to 3.42.0, the version now released ([#1976](https://github.com/mParticle/mparticle-web-sdk/issues/1976)) ([e7732c1](https://github.com/mParticle/mparticle-web-sdk/commit/e7732c1213e37af6000d08d27eb19e27cd47576b))
+* require the lean and modular test jobs before merge ([#1966](https://github.com/mParticle/mparticle-web-sdk/issues/1966)) ([c526a6e](https://github.com/mParticle/mparticle-web-sdk/commit/c526a6e961fcd41eeb9aacd561b068534c37dc55))
+* scope workflow permissions to the jobs that use them ([#2018](https://github.com/mParticle/mparticle-web-sdk/issues/2018)) ([d8dcf89](https://github.com/mParticle/mparticle-web-sdk/commit/d8dcf892af1c406bb336b149ae70811de3ab86e7))
+* **web SDK:** check CDN bundles for legacy page encoding ([#2040](https://github.com/mParticle/mparticle-web-sdk/issues/2040)) ([f325d8e](https://github.com/mParticle/mparticle-web-sdk/commit/f325d8ed811fd575b3ad5bfce92b51315d6439a0))
+
 ## [3.42.0](https://github.com/mParticle/mparticle-web-sdk/compare/v3.41.3...v3.42.0) (2026-12-03)
 
 

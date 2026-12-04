@@ -1,5 +1,36 @@
 Object.defineProperty(exports, '__esModule', { value: true });
 
+function getAugmentedNamespace(n) {
+  if (Object.prototype.hasOwnProperty.call(n, '__esModule')) return n;
+  var f = n.default;
+	if (typeof f == "function") {
+		var a = function a () {
+			var isInstance = false;
+      try {
+        isInstance = this instanceof a;
+      } catch (e) {}
+			if (isInstance) {
+        return Reflect.construct(f, arguments, this.constructor);
+			}
+			return f.apply(this, arguments);
+		};
+		a.prototype = f.prototype;
+  } else a = {};
+  Object.defineProperty(a, '__esModule', {value: true});
+	Object.keys(n).forEach(function (k) {
+		var d = Object.getOwnPropertyDescriptor(n, k);
+		Object.defineProperty(a, k, d.get ? d : {
+			enumerable: true,
+			get: function () {
+				return n[k];
+			}
+		});
+	});
+	return a;
+}
+
+var LocalyticsEventForwarder = {};
+
 /*!
  * isobject <https://github.com/jonschlinkert/isobject>
  *
@@ -10,6 +41,13 @@ Object.defineProperty(exports, '__esModule', { value: true });
 function isObject(val) {
   return val != null && typeof val === 'object' && Array.isArray(val) === false;
 }
+
+var isobject$1 = /*#__PURE__*/Object.freeze({
+	__proto__: null,
+	default: isObject
+});
+
+var require$$0 = /*@__PURE__*/getAugmentedNamespace(isobject$1);
 
 //  Copyright 2015 mParticle, Inc.
 //
@@ -25,7 +63,7 @@ function isObject(val) {
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 
-
+var isobject = require$$0;
 
 var name = 'LocalyticsEventForwarder',
     moduleId = 84,
@@ -37,17 +75,7 @@ var name = 'LocalyticsEventForwarder',
         Commerce: 16,
     },
     EventType = {
-        Unknown: 0,
-        Navigation: 1,
-        Location: 2,
-        Search: 3,
-        Transaction: 4,
-        UserContent: 5,
-        UserPreference: 6,
-        Social: 7,
-        Other: 8,
-        Media: 9,
-    };
+        Transaction: 4};
 
 var constructor = function() {
     var self = this,
@@ -379,14 +407,14 @@ function register(config) {
         return;
     }
 
-    if (!isObject(config)) {
+    if (!isobject(config)) {
         console.log(
             "'config' must be an object. You passed in a " + typeof config
         );
         return;
     }
 
-    if (isObject(config.kits)) {
+    if (isobject(config.kits)) {
         config.kits[name] = {
             constructor: constructor,
         };
@@ -411,10 +439,7 @@ if (typeof window !== 'undefined') {
     }
 }
 
-var LocalyticsEventForwarder = {
-    register: register,
-};
-var LocalyticsEventForwarder_1 = LocalyticsEventForwarder.register;
+var register_1 = LocalyticsEventForwarder.register = register;
 
 exports.default = LocalyticsEventForwarder;
-exports.register = LocalyticsEventForwarder_1;
+exports.register = register_1;

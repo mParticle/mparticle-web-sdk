@@ -1,5 +1,7 @@
 Object.defineProperty(exports, '__esModule', { value: true });
 
+var CriteoEventForwarder = {};
+
 /* eslint-disable no-undef */
 
 //
@@ -341,10 +343,7 @@ if (typeof window !== 'undefined') {
     }
 }
 
-var CriteoEventForwarder = {
-    register: register,
-};
-var CriteoEventForwarder_1 = CriteoEventForwarder.register;
+var register_1 = CriteoEventForwarder.register = register;
 
 exports.default = CriteoEventForwarder;
-exports.register = CriteoEventForwarder_1;
+exports.register = register_1;
