@@ -1890,4 +1890,30 @@ describe('Adwords forwarder', function () {
             );
         });
     });
+
+    describe('Module exports', function() {
+        it('should export register from the CommonJS bundle and the IIFE global', function() {
+            (typeof window.mpAdWordsKit.default.register).should.be.equal('function');
+            var commonJsUrl = Object.keys(window.__karma__.files).filter(
+                function(file) {
+                    return /\/dist\/GoogleAdWordsEventForwarder\.common\.js$/.test(file);
+                }
+            )[0];
+            return fetch(commonJsUrl)
+                .then(function(response) {
+                    return response.text();
+                })
+                .then(function(source) {
+                    var kit = { exports: {} };
+                    new Function('module', 'exports', 'window', source)(
+                        kit,
+                        kit.exports,
+                        {}
+                    );
+                    (typeof kit.exports.default.register).should.be.equal(
+                        'function'
+                    );
+                });
+        });
+    });
 });

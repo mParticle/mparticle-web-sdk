@@ -7,6 +7,7 @@ const files = [
     '../node_modules/should/should.js',
     'config.js',
     '../dist/GoogleAdWordsEventForwarder.iife.js',
+    { pattern: '../dist/GoogleAdWordsEventForwarder.common.js', included: false },
     'lib/mockhttprequest.js',
     './test-bundle.js',
 ];
