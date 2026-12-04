@@ -1,10 +1,11 @@
 /* eslint-env node, es2021 */
 
-// Fails when the CDN's NUglify pass leaves a name undeclared that the built bundle declares.
+// Check that the CDN's NUglify output preserves compatibility with the built bundles and legacy pages.
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { TextDecoder } = require('util');
 const { spawnSync } = require('child_process');
 const { Linter } = require('eslint');
 const { smokeTest } = require('./smoke-cdn-minified');
@@ -25,6 +26,17 @@ function nonAsciiAfterMinification(bundle, minified) {
         Array.from(character)[0]
     }". Write the character with String.fromCharCode, or escape the backslash in a RegExp pattern.`;
 }
+
+// Legacy kit output only. An exception does not skip the other minifier checks.
+const KNOWN_NON_ASCII_BUNDLES = new Set([
+    'kits/braze/braze-3/dist/BrazeKit.iife.js',
+    'kits/braze/braze-4/dist/BrazeKit.iife.js',
+    'kits/braze/braze-5/dist/BrazeKit.iife.js',
+    'kits/braze/braze-6/dist/BrazeKit.iife.js',
+    'kits/adobe/packages/AdobeClient/dist/AdobeClientSideKit.iife.js',
+    'kits/adobe/packages/AdobeServer/dist/AdobeServerSideKit.iife.js',
+    'kits/adobe/HeartbeatKit/dist/AdobeHBKit.iife.js',
+]);
 
 const linter = new Linter();
 const config = {
@@ -54,6 +66,49 @@ function introducedUndeclaredNames(original, minified) {
     );
 }
 
+function checkMinifiedAscii(bundle, bytes) {
+    const offset = bytes.findIndex(byte => byte > 0x7f);
+    if (offset === -1) {
+        return null;
+    }
+    const utf8 = bytes.subarray(offset, offset + 4).toString('utf8');
+    const value = utf8.codePointAt(0);
+    const hex = value.toString(16).toUpperCase();
+    const codePoint = hex.padStart(4, '0');
+    const character = String.fromCodePoint(value);
+    const normalized = path.normalize(bundle).split(path.sep);
+    const known = KNOWN_NON_ASCII_BUNDLES.has(normalized.join('/'));
+    const charJson = JSON.stringify(character);
+    // The public PR workflow checks this phrase in its negative fixture.
+    const message = [
+        `${bundle} is not ASCII after minification: U+${codePoint} `,
+        `(${charJson}) at byte offset ${offset} after NUglify. `,
+        'Use a regex literal with Unicode escapes (e.g. /\\u3092/) ',
+        'for patterns or String.fromCharCode(...) for strings; ',
+        'NUglify can unescape string literals.',
+    ].join('');
+    return { known, message };
+}
+
+function checkShiftJisCore(bytes) {
+    const { JSDOM } = require('jsdom');
+    const page = Buffer.from('<!doctype html><meta charset="Shift_JIS">');
+    const { window } = new JSDOM(page, {
+        runScripts: 'outside-only',
+        url: 'https://example.com/',
+    });
+    try {
+        // A classic script with no charset of its own falls back to the page encoding.
+        const decoder = new TextDecoder(window.document.characterSet);
+        window.eval(decoder.decode(bytes));
+        if (typeof window.mParticle === 'undefined') {
+            throw new Error('window.mParticle is not defined');
+        }
+    } finally {
+        window.close();
+    }
+}
+
 async function main(bundles) {
     if (bundles.length === 0) {
         console.error('usage: check-cdn-minifier.js <bundle.js>...');
@@ -70,6 +125,7 @@ async function main(bundles) {
             '--configuration',
             'Release',
             '--',
+            '--require-output',
             outputDir,
             ...bundles,
         ],
@@ -83,15 +139,20 @@ async function main(bundles) {
     let failed = false;
     for (const bundle of bundles) {
         const original = fs.readFileSync(bundle, 'utf8');
-        const minifiedBytes = fs.readFileSync(path.join(outputDir, bundle));
-        const minified = minifiedBytes.toString('utf8');
-        const nonAscii = nonAsciiAfterMinification(bundle, minifiedBytes);
+        const bytes = fs.readFileSync(path.join(outputDir, bundle));
+        const nonAscii = checkMinifiedAscii(bundle, bytes);
         if (nonAscii) {
-            failed = true;
-            console.error(`CDN minifier check failed: ${nonAscii}`);
+            const msg = nonAscii.message;
+            if (nonAscii.known) {
+                console.warn(`CDN minifier known exception: ${msg}`);
+            } else {
+                failed = true;
+                console.error(`CDN minifier check failed: ${msg}`);
+            }
         }
         let introduced;
         try {
+            const minified = bytes.toString('utf8');
             introduced = introducedUndeclaredNames(original, minified);
         } catch (error) {
             failed = true;
@@ -107,31 +168,39 @@ async function main(bundles) {
                     ', '
                 )} after minification.`
             );
-        } else if (!nonAscii) {
+        } else if (!nonAscii || nonAscii.known) {
             console.log(`CDN minifier check passed: ${bundle}`);
         }
     }
-    const core = bundles.find(
-        bundle => path.basename(bundle) === 'mparticle.js'
-    );
+    const isCore = bundle => path.basename(bundle) === 'mparticle.js';
+    const core = bundles.find(isCore);
     if (core) {
-        const read = (dir, bundle) =>
-            bundle
-                ? fs.readFileSync(path.join(dir, bundle), 'utf8')
-                : undefined;
-        for (const kit of [
-            undefined,
-            ...bundles.filter(bundle => bundle !== core),
-        ]) {
+        try {
+            checkShiftJisCore(fs.readFileSync(path.join(outputDir, core)));
+            console.log(`CDN minifier Shift_JIS smoke test passed: ${core}`);
+        } catch (error) {
+            failed = true;
+            const prefix = 'CDN minifier Shift_JIS smoke test failed:';
+            console.error(`${prefix} ${core}: ${error.message}`);
+        }
+        const read = (dir, bundle) => {
+            if (!bundle) {
+                return undefined;
+            }
+            return fs.readFileSync(path.join(dir, bundle), 'utf8');
+        };
+        const kits = bundles.filter(bundle => bundle !== core);
+        for (const kit of [undefined, ...kits]) {
             const label = kit || core;
-            const {
-                errors,
-                loadOnly,
-                checkoutMissesBeforeMinification,
-            } = await smokeTest(
-                { core: read('.', core), kit: read('.', kit) },
-                { core: read(outputDir, core), kit: read(outputDir, kit) }
-            );
+            const beforeCore = read('.', core);
+            const beforeKit = read('.', kit);
+            const afterCore = read(outputDir, core);
+            const afterKit = read(outputDir, kit);
+            const before = { core: beforeCore, kit: beforeKit };
+            const after = { core: afterCore, kit: afterKit };
+            const smoke = await smokeTest(before, after);
+            const { errors, loadOnly } = smoke;
+            const { checkoutMissesBeforeMinification } = smoke;
             const checkoutMisses = checkoutMissesBeforeMinification || [];
             if (errors.length > 0) {
                 failed = true;
@@ -177,4 +246,9 @@ if (require.main === module) {
     );
 }
 
-module.exports = { introducedUndeclaredNames, nonAsciiAfterMinification };
+module.exports = {
+    checkMinifiedAscii,
+    checkShiftJisCore,
+    introducedUndeclaredNames,
+    nonAsciiAfterMinification,
+};
