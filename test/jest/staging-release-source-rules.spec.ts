@@ -465,4 +465,13 @@ describe('V2 release app token', () => {
             expect(workflow).not.toMatch(/GPG|gpg/);
         }
     );
+
+    it.each([['staging-step-1.yml'], ['staging-step-2.yml'], ['staging-step-3.yml']])(
+        '%s pins every action and shared workflow to a commit SHA',
+        file => {
+            const refs = readWorkflow(file).match(/^\s*(?:- )?uses:\s*\S+/gm) || [];
+            expect(refs.length).toBeGreaterThan(0);
+            expect(refs.filter(ref => !/@[0-9a-f]{40}$/.test(ref))).toEqual([]);
+        }
+    );
 });
