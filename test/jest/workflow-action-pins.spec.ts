@@ -15,7 +15,7 @@ describe('GitHub Actions workflow pins', () => {
         '%s pins every action and shared workflow to a commit SHA',
         file => {
             const workflow = fs.readFileSync(path.join(workflowsDir, file), 'utf8');
-            const refs = workflow.match(/^\s*(?:- )?uses:\s*\S+/gm) || [];
+            const refs = workflow.match(/^\s*(?:-\s+)?uses:\s*\S+/gm) || [];
             const unpinned = refs.filter(
                 ref => !/uses:\s*\.\//.test(ref) && !/@[0-9a-f]{40}$/.test(ref)
             );
