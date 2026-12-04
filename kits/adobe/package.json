@@ -34,6 +34,7 @@
         "@babel/preset-env": "^7.5.5",
         "@mparticle/web-sdk": "^3.0.0",
         "babel-jest": "^24.9.0",
+        "browserify": "^16.5.0",
         "jest": "^24.9.0",
         "rollup": "^1.20.3",
         "rollup-plugin-commonjs": "^10.1.0",
@@ -54,8 +55,5 @@
         "shelljs": "0.8.5",
         "should": "13.2.3",
         "terser": "5.22.0"
-    },
-    "dependencies": {
-        "browserify": "^16.5.0"
     }
 }
