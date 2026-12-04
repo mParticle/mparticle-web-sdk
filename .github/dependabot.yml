@@ -21,7 +21,7 @@ updates:
               patterns: ['@babel/*']
 
     - package-ecosystem: npm
-      directory: 'kits/amplitude/amplitude-8'
+      directory: '/kits'
       schedule:
           interval: weekly
           day: 'sunday'

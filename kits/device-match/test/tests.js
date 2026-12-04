@@ -45,4 +45,12 @@ describe('Device Match Forwarder', function() {
             done();
         });
     });
+
+    describe('Module exports', function() {
+        it('should export register as a named and a default member', function() {
+            var kit = require('../dist/DeviceMatchEventForwarder.common.js');
+            (typeof kit.register).should.be.equal('function');
+            (typeof kit.default.register).should.be.equal('function');
+        });
+    });
 });
