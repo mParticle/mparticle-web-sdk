@@ -1,3 +1,34 @@
+function getAugmentedNamespace(n) {
+  if (Object.prototype.hasOwnProperty.call(n, '__esModule')) return n;
+  var f = n.default;
+	if (typeof f == "function") {
+		var a = function a () {
+			var isInstance = false;
+      try {
+        isInstance = this instanceof a;
+      } catch (e) {}
+			if (isInstance) {
+        return Reflect.construct(f, arguments, this.constructor);
+			}
+			return f.apply(this, arguments);
+		};
+		a.prototype = f.prototype;
+  } else a = {};
+  Object.defineProperty(a, '__esModule', {value: true});
+	Object.keys(n).forEach(function (k) {
+		var d = Object.getOwnPropertyDescriptor(n, k);
+		Object.defineProperty(a, k, d.get ? d : {
+			enumerable: true,
+			get: function () {
+				return n[k];
+			}
+		});
+	});
+	return a;
+}
+
+var FacebookEventForwarder = {};
+
 /*!
  * isobject <https://github.com/jonschlinkert/isobject>
  *
@@ -9,7 +40,15 @@ function isObject(val) {
   return val != null && typeof val === 'object' && Array.isArray(val) === false;
 }
 
+var isobject$1 = /*#__PURE__*/Object.freeze({
+	__proto__: null,
+	default: isObject
+});
+
+var require$$0 = /*@__PURE__*/getAugmentedNamespace(isobject$1);
+
 /* eslint-disable no-undef */
+
 //  Copyright 2015 mParticle, Inc.
 //
 //  Licensed under the Apache License, Version 2.0 (the "License");
@@ -23,7 +62,7 @@ function isObject(val) {
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
-
+var isobject = require$$0;
 
 var name = 'Facebook',
     moduleId = 45,
@@ -481,7 +520,7 @@ var name = 'Facebook',
                     // Apply configured mappings to custom attributes
                     productAttributeMapping.forEach(function(productMapping) {
                         if (
-                            !isObject(productMapping) ||
+                            !isobject(productMapping) ||
                             !productMapping.map ||
                             !productMapping.value
                         ) {
@@ -554,14 +593,14 @@ function register(config) {
         return;
     }
 
-    if (!isObject(config)) {
+    if (!isobject(config)) {
         console.log(
             "'config' must be an object. You passed in a " + typeof config
         );
         return;
     }
 
-    if (isObject(config.kits)) {
+    if (isobject(config.kits)) {
         config.kits[name] = {
             constructor: constructor,
         };
@@ -586,10 +625,6 @@ if (typeof window !== 'undefined') {
     }
 }
 
-var FacebookEventForwarder = {
-    register: register,
-};
-var FacebookEventForwarder_1 = FacebookEventForwarder.register;
+var register_1 = FacebookEventForwarder.register = register;
 
-export default FacebookEventForwarder;
-export { FacebookEventForwarder_1 as register };
+export { FacebookEventForwarder as default, register_1 as register };

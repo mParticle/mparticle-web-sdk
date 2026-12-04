@@ -1,5 +1,36 @@
 Object.defineProperty(exports, '__esModule', { value: true });
 
+function getAugmentedNamespace(n) {
+  if (Object.prototype.hasOwnProperty.call(n, '__esModule')) return n;
+  var f = n.default;
+	if (typeof f == "function") {
+		var a = function a () {
+			var isInstance = false;
+      try {
+        isInstance = this instanceof a;
+      } catch (e) {}
+			if (isInstance) {
+        return Reflect.construct(f, arguments, this.constructor);
+			}
+			return f.apply(this, arguments);
+		};
+		a.prototype = f.prototype;
+  } else a = {};
+  Object.defineProperty(a, '__esModule', {value: true});
+	Object.keys(n).forEach(function (k) {
+		var d = Object.getOwnPropertyDescriptor(n, k);
+		Object.defineProperty(a, k, d.get ? d : {
+			enumerable: true,
+			get: function () {
+				return n[k];
+			}
+		});
+	});
+	return a;
+}
+
+var BingAdsEventForwarder = {};
+
 /*!
  * isobject <https://github.com/jonschlinkert/isobject>
  *
@@ -10,6 +41,13 @@ Object.defineProperty(exports, '__esModule', { value: true });
 function isObject(val) {
   return val != null && typeof val === 'object' && Array.isArray(val) === false;
 }
+
+var isobject$1 = /*#__PURE__*/Object.freeze({
+	__proto__: null,
+	default: isObject
+});
+
+var require$$0 = /*@__PURE__*/getAugmentedNamespace(isobject$1);
 
 //  Copyright 2016 mParticle, Inc.
 //
@@ -25,7 +63,7 @@ function isObject(val) {
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 
-
+var isobject = require$$0;
 
 var name = 'Bing';
 var moduleId = 107;
@@ -354,14 +392,14 @@ function register(config) {
         return;
     }
 
-    if (!isObject(config)) {
+    if (!isobject(config)) {
         console.log(
             "'config' must be an object. You passed in a " + typeof config
         );
         return;
     }
 
-    if (isObject(config.kits)) {
+    if (isobject(config.kits)) {
         config.kits[name] = {
             constructor: constructor,
         };
@@ -394,10 +432,7 @@ function cloneObject(obj) {
     return JSON.parse(JSON.stringify(obj));
 }
 
-var BingAdsEventForwarder = {
-    register: register,
-};
-var BingAdsEventForwarder_1 = BingAdsEventForwarder.register;
+var register_1 = BingAdsEventForwarder.register = register;
 
 exports.default = BingAdsEventForwarder;
-exports.register = BingAdsEventForwarder_1;
+exports.register = register_1;

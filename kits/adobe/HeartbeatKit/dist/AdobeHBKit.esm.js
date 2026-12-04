@@ -1,4 +1,6 @@
-function Common() {
+var src = {};
+
+function Common$1() {
     this.playheadPosition = 0;
     this.startupTime = 0;
     this.droppedFrames = 0;
@@ -6,7 +8,7 @@ function Common() {
     this.fps = 0;
 }
 
-var common = Common;
+var common = Common$1;
 
 var MediaEventType = {
     Play: 23,
@@ -32,7 +34,6 @@ var MediaEventType = {
 };
 
 var ContentType = {
-    Audio: 'Audio',
     Video: 'Video',
 };
 
@@ -44,10 +45,10 @@ var StreamType = {
     Audiobook: 'Audiobook',
 };
 
-function EventHandler(common) {
+function EventHandler$1(common) {
     this.common = common || {};
 }
-EventHandler.prototype.logEvent = function(event) {
+EventHandler$1.prototype.logEvent = function(event) {
     var customAttributes = {};
     if (event && event.EventAttributes) {
         customAttributes = event.EventAttributes;
@@ -302,9 +303,9 @@ var getStreamType = function(streamType, contentType, types) {
     }
 };
 
-var eventHandler = EventHandler;
+var eventHandler = EventHandler$1;
 
-var Initialization = {
+var Initialization$1 = {
     name: 'AdobeHeartbeat',
     moduleId: 124,
     initForwarder: function(
@@ -428,7 +429,7 @@ var Initialization = {
     },
 };
 
-var initialization = Initialization;
+var initialization = Initialization$1;
 
 // =============== REACH OUT TO MPARTICLE IF YOU HAVE ANY QUESTIONS ===============
 //
@@ -446,9 +447,9 @@ var initialization = Initialization;
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 
-
-
-
+var Common = common;
+var EventHandler = eventHandler;
+var Initialization = initialization;
 
 var MessageType = {
     SessionStart: 1,
@@ -468,8 +469,8 @@ function constructor() {
         eventQueue = [],
         name = 'AdobeHeartbeatKit';
 
-    self.moduleId = initialization.moduleId;
-    self.common = new common();
+    self.moduleId = Initialization.moduleId;
+    self.common = new Common();
 
     var initForwarderCallback = function() {
         isAdobeMediaSDKInitialized = true;
@@ -490,7 +491,7 @@ function constructor() {
         }
 
         try {
-            initialization.initForwarder(
+            Initialization.initForwarder(
                 settings,
                 testMode,
                 userAttributes,
@@ -500,7 +501,7 @@ function constructor() {
                 self.common,
                 initForwarderCallback
             );
-            self.eventHandler = new eventHandler(self.common);
+            self.eventHandler = new EventHandler(self.common);
         } catch (e) {
             console.error('Failed to initialize ' + name, e);
         }
@@ -555,10 +556,6 @@ if (window.mParticle && window.mParticle.registerHBK) {
     window.mParticle.registerHBK({ constructor: constructor });
 }
 
-var src = {
-    AdobeHbkConstructor: constructor,
-};
-var src_1 = src.AdobeHbkConstructor;
+var AdobeHbkConstructor = src.AdobeHbkConstructor = constructor;
 
-export default src;
-export { src_1 as AdobeHbkConstructor };
+export { AdobeHbkConstructor, src as default };
