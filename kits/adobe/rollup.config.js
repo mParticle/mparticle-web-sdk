@@ -1,4 +1,4 @@
-import commonjs from 'rollup-plugin-commonjs';
+import commonjs from '@rollup/plugin-commonjs';
 import terserPlugin from '../../scripts/rollup/terserPlugin';
 
 const { BUILD } = process.env;
@@ -64,7 +64,7 @@ const builds = {
             file: './HeartbeatKit/dist/AdobeHBKit.esm.js',
             format: 'esm',
         },
-        plugins: [commonjs()],
+        plugins: [commonjs({ strictRequires: false })],
     },
     heartbeat_iife: {
         output: {
@@ -73,7 +73,7 @@ const builds = {
             file: './HeartbeatKit/dist/AdobeHBKit.iife.js',
             format: 'iife',
         },
-        plugins: [commonjs(), terserPlugin],
+        plugins: [commonjs({ strictRequires: false }), terserPlugin],
     },
 };
 

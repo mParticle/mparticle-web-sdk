@@ -123,6 +123,4 @@ if (window.mParticle && window.mParticle.registerHBK) {
     window.mParticle.registerHBK({ constructor: constructor });
 }
 
-module.exports = {
-    AdobeHbkConstructor: constructor,
-};
+exports.AdobeHbkConstructor = constructor;
