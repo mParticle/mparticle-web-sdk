@@ -40,7 +40,7 @@ jobs:
                   persist-credentials: false
                   fetch-depth: 1 # zizmor only needs the tree at HEAD
             - name: Run zizmor
-              uses: zizmorcore/zizmor-action@45d7276c9ca790aabd705e31ca99c6185c3e76dd # v0.8.1
+              uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
               # Permanent advisory mode — zizmor is rolled out across Rokt repos as a
               # reporter, not a gate. Findings surface as PR annotations so owners
               # can triage incrementally without blocking unrelated changes.
