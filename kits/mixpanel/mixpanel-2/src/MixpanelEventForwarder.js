@@ -473,6 +473,4 @@ if (typeof window !== 'undefined') {
 }
 
 // eslint-disable-next-line no-undef
-module.exports = {
-    register: register,
-};
+exports.register = register;

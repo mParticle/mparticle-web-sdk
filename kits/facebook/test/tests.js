@@ -1586,4 +1586,13 @@ describe('Facebook Forwarder', function () {
             done();
         }); 
     });
+
+    describe('Module exports', function() {
+        it('should export register from the CommonJS bundle and the IIFE global', function() {
+            var kit = require('../dist/FacebookEventForwarder.common.js');
+            (typeof kit.register).should.be.equal('function');
+            (typeof kit.default.register).should.be.equal('function');
+            (typeof window.mpFacebookKit.register).should.be.equal('function');
+        });
+    });
 });

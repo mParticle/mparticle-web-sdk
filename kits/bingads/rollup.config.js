@@ -1,8 +1,11 @@
-import resolve from 'rollup-plugin-node-resolve';
-import commonjs from 'rollup-plugin-commonjs';
+import resolve from '@rollup/plugin-node-resolve';
+import commonjs from '@rollup/plugin-commonjs';
 import terserPlugin from '../../scripts/rollup/terserPlugin';
 
-const plugins = [resolve({ browser: true }), commonjs()];
+const plugins = [
+    resolve({ browser: true }),
+    commonjs({ strictRequires: false }),
+];
 
 export default [
     {
