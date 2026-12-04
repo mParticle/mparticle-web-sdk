@@ -67,8 +67,7 @@ const BARE_GITHUB_SHORTHAND_PATTERN =
     /^(?!\.\.?(?:\/|$))[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:#.*)?$/;
 // Lockfile resolved entries must point to tarballs on registry.npmjs.org.
 // Allow http://registry.npmjs.org/ alongside https://registry.npmjs.org/ because
-// kits/adobe/HeartbeatKit/package-lock.json (33 entries) and
-// kits/optimizely/package-lock.json (7 entries) on main record legacy http://
+// kits/optimizely/package-lock.json (7 entries) on main records legacy http://
 // registry tarball URLs.
 const NPM_REGISTRY_RESOLVED_URL_PATTERN =
     /^https?:\/\/registry\.npmjs\.org\/[^?#\s]+\.tgz(?:[#?].*)?$/i;
@@ -787,7 +786,6 @@ describe('Kit manifests and lockfiles avoid git, tarball URL, and non-registry d
 
     it('keeps every kit in kits/matrix.json and every nested kit package-lock.json under kits/ free of disallowed dependency entries', () => {
         const lockfiles = walkKitFiles(kitsDir, 'package-lock.json');
-        expect(lockfiles).toContain('kits/adobe/HeartbeatKit/package-lock.json');
 
         for (const kit of matrix) {
             expect(lockfiles).toContain(`${kit.local_path}/package-lock.json`);
