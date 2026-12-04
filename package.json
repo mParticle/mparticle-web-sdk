@@ -152,7 +152,7 @@
         "karma-should": "^1.0.0",
         "magic-string": "^0.30.21",
         "mocha": "^9.0.0",
-        "pre-commit": "^1.2.2",
+        "pre-commit": "^2.0.0",
         "prettier": "1.18.2",
         "rollup": "^2.75.7",
         "semantic-release": "^24.2.0",
