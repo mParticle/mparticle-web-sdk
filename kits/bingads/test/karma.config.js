@@ -7,6 +7,7 @@ const files = [
     '../node_modules/should/should.js',
     'config.js',
     '../dist/BingAdsEventForwarder.iife.js',
+    { pattern: '../dist/BingAdsEventForwarder.common.js', included: false },
     'lib/mockhttprequest.js',
     './test-bundle.js',
 ];
