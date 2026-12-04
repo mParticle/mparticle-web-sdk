@@ -38,6 +38,6 @@
         "rollup-plugin-node-resolve": "^5.0.3",
         "shelljs": "0.8.5",
         "should": "13.2.3",
-        "terser": "5.22.0"
+        "terser": "5.51.3"
     }
 }
