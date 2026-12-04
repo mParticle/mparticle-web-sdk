@@ -40,7 +40,7 @@
     },
     "dependencies": {
         "@braze/web-sdk": "^5.5.0",
-        "@mparticle/web-sdk": "^3.0.0"
+        "@mparticle/web-sdk": "^3.41.2"
     },
     "license": "Apache-2.0",
     "homepage": "https://github.com/mParticle/mparticle-web-sdk/tree/main/kits/braze/braze-5#readme",

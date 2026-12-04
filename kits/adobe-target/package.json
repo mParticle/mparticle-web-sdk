@@ -33,7 +33,7 @@
         "terser": "5.22.0"
     },
     "dependencies": {
-        "@mparticle/web-sdk": "^3.0.0"
+        "@mparticle/web-sdk": "^3.41.2"
     },
     "repository": {
         "type": "git",

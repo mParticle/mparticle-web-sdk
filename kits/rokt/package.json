@@ -37,12 +37,12 @@
         "registry": "https://registry.npmjs.org"
     },
     "peerDependencies": {
-        "@mparticle/web-sdk": "^3.0.0"
+        "@mparticle/web-sdk": "^3.41.2"
     },
     "devDependencies": {
         "@eslint/js": "^9.23.0",
         "@mparticle/event-models": "^1.1.9",
-        "@mparticle/web-sdk": "^3.0.0",
+        "@mparticle/web-sdk": "^3.41.2",
         "@typescript-eslint/eslint-plugin": "^8.28.0",
         "@typescript-eslint/parser": "^8.28.0",
         "@types/node": "^20.11.5",
