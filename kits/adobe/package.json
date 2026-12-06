@@ -32,7 +32,7 @@
     "devDependencies": {
         "@babel/core": "^7.5.5",
         "@babel/preset-env": "^7.5.5",
-        "@mparticle/web-sdk": "^3.0.0",
+        "@mparticle/web-sdk": "^3.42.0",
         "babel-jest": "^24.9.0",
         "browserify": "^16.5.0",
         "jest": "^24.9.0",

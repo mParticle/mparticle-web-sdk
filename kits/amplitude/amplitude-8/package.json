@@ -25,10 +25,10 @@
         "lint": "eslint src/"
     },
     "peerDependencies": {
-        "@mparticle/web-sdk": "^3.0.0"
+        "@mparticle/web-sdk": "^3.42.0"
     },
     "devDependencies": {
-        "@mparticle/web-sdk": "^3.0.0",
+        "@mparticle/web-sdk": "^3.42.0",
         "chai": "^4.2.0",
         "cross-env": "^7.0.3",
         "eslint": "^8.36.0",

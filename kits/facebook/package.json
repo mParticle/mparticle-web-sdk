@@ -26,7 +26,7 @@
         "test": "node test/boilerplate/test-karma.js"
     },
     "devDependencies": {
-        "@mparticle/web-sdk": "^3.0.0",
+        "@mparticle/web-sdk": "^3.42.0",
         "@rollup/plugin-commonjs": "^29.0.3",
         "@rollup/plugin-node-resolve": "^16.0.3",
         "chai": "^4.2.0",
