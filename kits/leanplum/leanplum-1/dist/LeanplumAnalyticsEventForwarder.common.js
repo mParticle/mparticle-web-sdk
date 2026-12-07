@@ -1,5 +1,7 @@
 Object.defineProperty(exports, '__esModule', { value: true });
 
+var LeanplumAnalyticsEventForwarder = {};
+
 /*!
  * isobject <https://github.com/jonschlinkert/isobject>
  *
@@ -28,7 +30,7 @@ function isObject(val) {
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 
-
+var isobject = isObject;
 
 var name = 'Leanplum',
     moduleId = 98,
@@ -42,7 +44,6 @@ var name = 'Leanplum',
         Commerce: 16,
     },
     Environment = {
-        Production: 'production',
         Development: 'development',
     };
 
@@ -375,14 +376,14 @@ function register(config) {
         return;
     }
 
-    if (!isObject(config)) {
+    if (!isobject(config)) {
         window.console.log(
             "'config' must be an object. You passed in a " + typeof config
         );
         return;
     }
 
-    if (isObject(config.kits)) {
+    if (isobject(config.kits)) {
         config.kits[name] = {
             constructor: constructor,
         };
@@ -407,10 +408,7 @@ if (typeof window !== 'undefined') {
     }
 }
 
-var LeanplumAnalyticsEventForwarder = {
-    register: register,
-};
-var LeanplumAnalyticsEventForwarder_1 = LeanplumAnalyticsEventForwarder.register;
+var register_1 = LeanplumAnalyticsEventForwarder.register = register;
 
 exports.default = LeanplumAnalyticsEventForwarder;
-exports.register = LeanplumAnalyticsEventForwarder_1;
+exports.register = register_1;

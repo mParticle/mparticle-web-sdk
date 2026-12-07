@@ -2,6 +2,10 @@
 
 Object.defineProperty(exports, '__esModule', { value: true });
 
+function getDefaultExportFromCjs (x) {
+	return x && x.__esModule && Object.prototype.hasOwnProperty.call(x, 'default') ? x['default'] : x;
+}
+
 var googleConsentValues = {
     // Server Integration uses 'Unspecified' as a value when the setting is 'not set'.
     // However, this is not used by Google's Web SDK. We are referencing it here as a comment
@@ -25,11 +29,11 @@ var googleConsentProperties = [
     'analytics_storage',
 ];
 
-function ConsentHandler(common) {
+function ConsentHandler$1(common) {
     this.common = common || {};
 }
 
-ConsentHandler.prototype.getUserConsentState = function() {
+ConsentHandler$1.prototype.getUserConsentState = function() {
     var userConsentState = {};
 
     if (mParticle.Identity && mParticle.Identity.getCurrentUser) {
@@ -49,7 +53,7 @@ ConsentHandler.prototype.getUserConsentState = function() {
     return userConsentState;
 };
 
-ConsentHandler.prototype.getConsentSettings = function() {
+ConsentHandler$1.prototype.getConsentSettings = function() {
     var consentSettings = {};
 
     var googleToMpConsentSettingsMapping = {
@@ -77,7 +81,7 @@ ConsentHandler.prototype.getConsentSettings = function() {
     return consentSettings;
 };
 
-ConsentHandler.prototype.generateConsentStatePayloadFromMappings = function(
+ConsentHandler$1.prototype.generateConsentStatePayloadFromMappings = function(
     consentState,
     mappings
 ) {
@@ -107,21 +111,22 @@ ConsentHandler.prototype.generateConsentStatePayloadFromMappings = function(
     return payload;
 };
 
-var consent = ConsentHandler;
+var consent = ConsentHandler$1;
 
-function Common() {
+var ConsentHandler = consent;
+function Common$1() {
     this.consentMappings = [];
     this.consentPayloadDefaults = {};
     this.consentPayloadAsString = '';
 
-    this.consentHandler = new consent(this);
+    this.consentHandler = new ConsentHandler(this);
 }
 
-Common.prototype.eventMapping = {};
-Common.prototype.customVariablesMappings = {};
-Common.prototype.customFieldMappings = {};
-Common.prototype.settings = {};
-Common.prototype.setCustomVariables = function(event, gtagProperties) {
+Common$1.prototype.eventMapping = {};
+Common$1.prototype.customVariablesMappings = {};
+Common$1.prototype.customFieldMappings = {};
+Common$1.prototype.settings = {};
+Common$1.prototype.setCustomVariables = function(event, gtagProperties) {
     for (var attribute in event.EventAttributes) {
         if (this.customVariablesMappings[attribute]) {
             gtagProperties[this.customVariablesMappings[attribute]] =
@@ -129,7 +134,7 @@ Common.prototype.setCustomVariables = function(event, gtagProperties) {
         }
     }
 };
-Common.prototype.setCustomFields = function(event, gtagProperties) {
+Common$1.prototype.setCustomFields = function(event, gtagProperties) {
     var dc_custom_params = {};
     var hasMappings = false;
     for (var attribute in event.EventAttributes) {
@@ -143,14 +148,14 @@ Common.prototype.setCustomFields = function(event, gtagProperties) {
         gtagProperties['dc_custom_params'] = dc_custom_params;
     }
 };
-Common.prototype.setSendTo = function(mapping, customFlags, gtagProperties) {
+Common$1.prototype.setSendTo = function(mapping, customFlags, gtagProperties) {
     var tags = mapping.value.split(';');
     var groupTag = tags[0];
     var activityTag = tags[1];
     gtagProperties.send_to =
         'DC-' + this.settings.advertiserId + '/' + groupTag + '/' + activityTag;
 };
-Common.prototype.getEventMapping = function(event) {
+Common$1.prototype.getEventMapping = function(event) {
     var jsHash = calculateJSHash(
         event.EventDataType,
         event.EventCategory,
@@ -158,7 +163,7 @@ Common.prototype.getEventMapping = function(event) {
     );
     return findValueInMapping(jsHash, this.eventMapping);
 };
-Common.prototype.sendGtag = function(type, properties, isInitialization) {
+Common$1.prototype.sendGtag = function(type, properties, isInitialization) {
     function gtag() {
         window.dataLayer.push(arguments);
     }
@@ -171,20 +176,20 @@ Common.prototype.sendGtag = function(type, properties, isInitialization) {
     }
 };
 
-Common.prototype.sendGtagConsent = function(type, payload) {
+Common$1.prototype.sendGtagConsent = function(type, payload) {
     function gtag() {
         window.dataLayer.push(arguments);
     }
     gtag('consent', type, payload);
 };
 
-Common.prototype.getEventConsentState = function(eventConsentState) {
+Common$1.prototype.getEventConsentState = function(eventConsentState) {
     return eventConsentState && eventConsentState.getGDPRConsentState
         ? eventConsentState.getGDPRConsentState()
         : {};
 };
 
-Common.prototype.maybeSendConsentUpdateToGoogle = function(consentState) {
+Common$1.prototype.maybeSendConsentUpdateToGoogle = function(consentState) {
     // If consent payload is empty,
     // we never sent an initial default consent state
     // so we shouldn't send an update.
@@ -207,21 +212,21 @@ Common.prototype.maybeSendConsentUpdateToGoogle = function(consentState) {
     }
 };
 
-Common.prototype.sendDefaultConsentPayloadToGoogle = function(consentPayload) {
+Common$1.prototype.sendDefaultConsentPayloadToGoogle = function(consentPayload) {
     this.consentPayloadAsString = JSON.stringify(consentPayload);
 
     this.sendGtagConsent('default', consentPayload);
 };
 
-Common.prototype.cloneObject = function(obj) {
+Common$1.prototype.cloneObject = function(obj) {
     return JSON.parse(JSON.stringify(obj));
 };
 
-Common.prototype.isEmpty = function isEmpty(value) {
+Common$1.prototype.isEmpty = function isEmpty(value) {
     return value == null || !(Object.keys(value) || value).length;
 };
 
-var common = Common;
+var common = Common$1;
 
 function findValueInMapping(jsHash, mapping) {
     if (mapping) {
@@ -261,11 +266,11 @@ var salesCounterTypes = {
 };
 var ITEMS_SOLD = 'items_sold';
 
-function CommerceHandler(common) {
+function CommerceHandler$1(common) {
     this.common = common || {};
 }
 
-CommerceHandler.prototype.logCommerceEvent = function(event) {
+CommerceHandler$1.prototype.logCommerceEvent = function(event) {
     if (event.EventDataType === mParticle.CommerceEventType.ProductPurchase) {
         var counter =
             event.CustomFlags && event.CustomFlags['DoubleClick.Counter']
@@ -313,7 +318,7 @@ CommerceHandler.prototype.logCommerceEvent = function(event) {
     }
 };
 
-var commerceHandler = CommerceHandler;
+var commerceHandler = CommerceHandler$1;
 
 var eventCounterTypes = {
     standard: 1,
@@ -321,11 +326,11 @@ var eventCounterTypes = {
     per_session: 1,
 };
 
-function EventHandler(common) {
+function EventHandler$1(common) {
     this.common = common || {};
 }
 
-EventHandler.prototype.logEvent = function(event) {
+EventHandler$1.prototype.logEvent = function(event) {
     var eventConsentState = this.common.getEventConsentState(
         event.ConsentState
     );
@@ -369,10 +374,10 @@ EventHandler.prototype.logEvent = function(event) {
     }
     return true;
 };
-EventHandler.prototype.logError = function() {};
-EventHandler.prototype.logPageView = function() {};
+EventHandler$1.prototype.logError = function() {};
+EventHandler$1.prototype.logPageView = function() {};
 
-var eventHandler = EventHandler;
+var eventHandler = EventHandler$1;
 
 /*
 The 'mParticleUser' is an object with methods get user Identities and set/get user attributes
@@ -394,24 +399,24 @@ identityApiRequest has the schema:
 For more userIdentity types, see http://docs.mparticle.com/developers/sdk/javascript/identity#allowed-identity-types
 */
 
-function IdentityHandler(common) {
+function IdentityHandler$1(common) {
     this.common = common || {};
 }
 
-IdentityHandler.prototype.onUserIdentified = function(mParticleUser) {};
-IdentityHandler.prototype.onIdentifyComplete = function(
+IdentityHandler$1.prototype.onUserIdentified = function(mParticleUser) {};
+IdentityHandler$1.prototype.onIdentifyComplete = function(
     mParticleUser,
     identityApiRequest
 ) {};
-IdentityHandler.prototype.onLoginComplete = function(
+IdentityHandler$1.prototype.onLoginComplete = function(
     mParticleUser,
     identityApiRequest
 ) {};
-IdentityHandler.prototype.onLogoutComplete = function(
+IdentityHandler$1.prototype.onLogoutComplete = function(
     mParticleUser,
     identityApiRequest
 ) {};
-IdentityHandler.prototype.onModifyComplete = function(
+IdentityHandler$1.prototype.onModifyComplete = function(
     mParticleUser,
     identityApiRequest
 ) {};
@@ -420,13 +425,13 @@ IdentityHandler.prototype.onModifyComplete = function(
     kits is only reachable via the onSetUserIdentity method below. We recommend
     filling out `onSetUserIdentity` for maximum compatibility
 */
-IdentityHandler.prototype.onSetUserIdentity = function(
+IdentityHandler$1.prototype.onSetUserIdentity = function(
     forwarderSettings,
     id,
     type
 ) {};
 
-var identityHandler = IdentityHandler;
+var identityHandler = IdentityHandler$1;
 
 var initialization = {
     name: 'DoubleclickDFP',
@@ -561,26 +566,26 @@ Call mParticleUser.getMPID() to get mParticle ID
 For any additional methods, see http://docs.mparticle.com/developers/sdk/javascript/apidocs/classes/mParticle.Identity.getCurrentUser().html
 */
 
-function UserAttributeHandler(common) {
-    this.common = common = {};
+function UserAttributeHandler$1(common) {
+    this.common = {};
 }
 
-UserAttributeHandler.prototype.onRemoveUserAttribute = function(
+UserAttributeHandler$1.prototype.onRemoveUserAttribute = function(
     key,
     mParticleUser
 ) {};
-UserAttributeHandler.prototype.onSetUserAttribute = function(
+UserAttributeHandler$1.prototype.onSetUserAttribute = function(
     key,
     value,
     mParticleUser
 ) {};
-UserAttributeHandler.prototype.onConsentStateUpdated = function(
+UserAttributeHandler$1.prototype.onConsentStateUpdated = function(
     oldState,
     newState,
     mParticleUser
 ) {};
 
-var userAttributeHandler = UserAttributeHandler;
+var userAttributeHandler = UserAttributeHandler$1;
 
 // =============== REACH OUT TO MPARTICLE IF YOU HAVE ANY QUESTIONS ===============
 //
@@ -598,16 +603,16 @@ var userAttributeHandler = UserAttributeHandler;
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 
+var Common = common;
+var CommerceHandler = commerceHandler;
+var EventHandler = eventHandler;
+var IdentityHandler = identityHandler;
+var Initialization = initialization_1;
+var SessionHandler = sessionHandler_1;
+var UserAttributeHandler = userAttributeHandler;
 
-
-
-
-
-
-
-
-var name = initialization_1.name,
-    moduleId = initialization_1.moduleId,
+var name = Initialization.name,
+    moduleId = Initialization.moduleId,
     MessageType = {
         SessionStart: 1,
         SessionEnd: 2,
@@ -626,9 +631,9 @@ var constructor = function() {
         reportingService,
         eventQueue = [];
 
-    self.name = initialization_1.name;
-    self.moduleId = initialization_1.moduleId;
-    self.common = new common();
+    self.name = Initialization.name;
+    self.moduleId = Initialization.moduleId;
+    self.common = new Common();
 
     function initForwarder(
         settings,
@@ -654,7 +659,7 @@ var constructor = function() {
         }
 
         try {
-            initialization_1.initForwarder(
+            Initialization.initForwarder(
                 settings,
                 testMode,
                 userAttributes,
@@ -668,10 +673,10 @@ var constructor = function() {
                 customFlags,
                 clientId
             );
-            self.eventHandler = new eventHandler(self.common);
-            self.identityHandler = new identityHandler(self.common);
-            self.userAttributeHandler = new userAttributeHandler(self.common);
-            self.commerceHandler = new commerceHandler(self.common);
+            self.eventHandler = new EventHandler(self.common);
+            self.identityHandler = new IdentityHandler(self.common);
+            self.userAttributeHandler = new UserAttributeHandler(self.common);
+            self.commerceHandler = new CommerceHandler(self.common);
 
             isInitialized = true;
         } catch (e) {
@@ -723,7 +728,7 @@ var constructor = function() {
 
     function logSessionStart(event) {
         try {
-            return sessionHandler_1.onSessionStart(event);
+            return SessionHandler.onSessionStart(event);
         } catch (e) {
             return {
                 error: 'Error starting session on forwarder ' + name + '; ' + e,
@@ -733,7 +738,7 @@ var constructor = function() {
 
     function logSessionEnd(event) {
         try {
-            return sessionHandler_1.onSessionEnd(event);
+            return SessionHandler.onSessionEnd(event);
         } catch (e) {
             return {
                 error: 'Error ending session on forwarder ' + name + '; ' + e,
@@ -1055,7 +1060,7 @@ function isObject(val) {
     );
 }
 
-function register(config) {
+function register$1(config) {
     if (!config) {
         console.log(
             'You must pass a config object to register the kit ' + name
@@ -1096,9 +1101,12 @@ if (typeof window !== 'undefined') {
 }
 
 var webKitWrapper = {
-    register: register,
+    register: register$1,
 };
-var webKitWrapper_1 = webKitWrapper.register;
 
-exports.default = webKitWrapper;
-exports.register = webKitWrapper_1;
+var kit = /*@__PURE__*/getDefaultExportFromCjs(webKitWrapper);
+
+var register = kit.register;
+
+exports.default = kit;
+exports.register = register;

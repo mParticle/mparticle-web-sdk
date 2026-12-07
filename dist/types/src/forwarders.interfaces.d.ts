@@ -33,10 +33,15 @@ export interface ConfiguredKit extends Omit<IKitConfigs, 'isDebugString' | 'hasD
     onModifyComplete(user: IFilteredMparticleUser, filteredIdentityRequest: IdentityApiData): string;
     onUserIdentified(user: IFilteredMparticleUser): string;
     process(event: SDKEvent): string;
-    setOptOut(isOptingOut: boolean): string;
+    setOptOut(isOptingOut: boolean, user?: Pick<IMParticleUser, 'getConsentState'> | null): string | {
+        error: string;
+    } | void;
     removeUserAttribute(key: string): string;
     setUserAttribute(key: string, value: string): string;
     setUserIdentity(id: UserIdentityId, type: UserIdentityType): string | void;
+    onConsentChanged?(user: Pick<IMParticleUser, 'getConsentState'> | null, isActive: boolean): string | {
+        error: string;
+    } | void;
     logOut?(evt: SDKEvent): void;
     isSandbox: boolean;
     hasSandbox: boolean;
@@ -54,7 +59,12 @@ export interface KitInterface {
     onUserIdentified?(user: IMParticleUser): string;
     process?(event: SDKEvent): string;
     processBatch?(batch: Batch): string;
-    setOptOut?(isOptingOut: boolean): string;
+    setOptOut?(isOptingOut: boolean, user?: Pick<IMParticleUser, 'getConsentState'> | null): string | {
+        error: string;
+    } | void;
+    onConsentChanged?(user: Pick<IMParticleUser, 'getConsentState'> | null, isActive: boolean): string | {
+        error: string;
+    } | void;
     removeUserAttribute?(key: string): string;
     setUserAttribute?(key: string, value: string): string;
     setUserIdentity?(id: UserIdentityId, type: UserIdentityType): void;

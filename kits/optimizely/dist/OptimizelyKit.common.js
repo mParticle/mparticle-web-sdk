@@ -2,9 +2,13 @@
 
 Object.defineProperty(exports, '__esModule', { value: true });
 
-function Common() {}
+function getDefaultExportFromCjs (x) {
+	return x && x.__esModule && Object.prototype.hasOwnProperty.call(x, 'default') ? x['default'] : x;
+}
 
-var common = Common;
+function Common$1() {}
+
+var common = Common$1;
 
 var optimizelyXDefinedEvents = {
     pages: {},
@@ -15,7 +19,7 @@ var optimizelyFsDefinedEvents = {
     events: {},
 };
 
-var helpers = {
+var helpers$3 = {
     arrayToObject: function(array, keyField) {
         var newObj = array.reduce(function(obj, item) {
             obj[item[keyField]] = item;
@@ -78,13 +82,17 @@ var helpers = {
     },
 };
 
-var helpers_1 = helpers;
+var helpers_1 = helpers$3;
 
-function CommerceHandler(common) {
+var optimizelyWebXEvents$2 = optimizelyXDefinedEvents;
+var optimizelyFullStackEvents$2 = optimizelyFsDefinedEvents;
+var helpers$2 = helpers_1;
+
+function CommerceHandler$1(common) {
     this.common = common || {};
 }
 
-CommerceHandler.prototype.logCommerceEvent = function(event) {
+CommerceHandler$1.prototype.logCommerceEvent = function(event) {
     var self = this;
 
     var expandedEcommerceEvents = mParticle.eCommerce.expandCommerceEvent(
@@ -94,7 +102,7 @@ CommerceHandler.prototype.logCommerceEvent = function(event) {
     expandedEcommerceEvents.forEach(function(expandedEvent) {
         if (
             !self.common.useFullStack &&
-            optimizelyXDefinedEvents.events[expandedEvent.EventName]
+            optimizelyWebXEvents$2.events[expandedEvent.EventName]
         ) {
             var optimizelyWebXEvent = {
                 type: 'event',
@@ -150,7 +158,7 @@ CommerceHandler.prototype.logCommerceEvent = function(event) {
 
             // Events that are added to the OptimizelyUI will be available on optimizelyWebXEvents.events
             // Ignore events not included in the Optimizely UI
-            if (optimizelyXDefinedEvents.events[optimizelyWebXEvent.eventName]) {
+            if (optimizelyWebXEvents$2.events[optimizelyWebXEvent.eventName]) {
                 var eventCopy = {};
                 for (var key in optimizelyWebXEvent) {
                     eventCopy[key] = optimizelyWebXEvent[key];
@@ -162,8 +170,8 @@ CommerceHandler.prototype.logCommerceEvent = function(event) {
         // if optimizely full stack is being used
         if (self.common.useFullStack && window.optimizelyClientInstance) {
             if (
-                optimizelyFsDefinedEvents.events[expandedEvent.EventName] ||
-                optimizelyFsDefinedEvents.events[
+                optimizelyFullStackEvents$2.events[expandedEvent.EventName] ||
+                optimizelyFullStackEvents$2.events[
                     event.CustomFlags['OptimizelyFullStack.EventName']
                 ]
             ) {
@@ -175,7 +183,7 @@ CommerceHandler.prototype.logCommerceEvent = function(event) {
                 eventTags = expandedEvent.EventAttributes || {};
 
                 if (window.mParticle && window.mParticle.Identity) {
-                    userId = helpers_1.getUserId(self.common.userIdField);
+                    userId = helpers$2.getUserId(self.common.userIdField);
                 }
 
                 if (
@@ -243,16 +251,20 @@ CommerceHandler.prototype.logCommerceEvent = function(event) {
     });
 };
 
-var commerceHandler = CommerceHandler;
+var commerceHandler = CommerceHandler$1;
 
-function EventHandler(common) {
+var optimizelyWebXEvents$1 = optimizelyXDefinedEvents;
+var optimizelyFullStackEvents$1 = optimizelyFsDefinedEvents;
+var helpers$1 = helpers_1;
+
+function EventHandler$1(common) {
     this.common = common || {};
 }
 
-EventHandler.prototype.logEvent = function(event) {
+EventHandler$1.prototype.logEvent = function(event) {
     if (
         !this.common.useFullStack &&
-        optimizelyXDefinedEvents.events[event.EventName]
+        optimizelyWebXEvents$1.events[event.EventName]
     ) {
         var optimizelyWebXEvent = {
             type: 'event',
@@ -274,7 +286,7 @@ EventHandler.prototype.logEvent = function(event) {
     if (
         this.common.useFullStack &&
         window.optimizelyClientInstance &&
-        optimizelyFsDefinedEvents.events[event.EventName]
+        optimizelyFullStackEvents$1.events[event.EventName]
     ) {
         var eventKey = event.EventName,
             userId,
@@ -282,7 +294,7 @@ EventHandler.prototype.logEvent = function(event) {
             eventTags = {};
 
         if (window.mParticle && window.mParticle.Identity) {
-            userId = helpers_1.getUserId(this.common.userIdField);
+            userId = helpers$1.getUserId(this.common.userIdField);
         }
 
         if (event.EventAttributes) {
@@ -305,12 +317,12 @@ EventHandler.prototype.logEvent = function(event) {
     }
 };
 
-EventHandler.prototype.logPageView = function(event) {
+EventHandler$1.prototype.logPageView = function(event) {
     var self = this;
 
     if (
         !self.common.useFullStack &&
-        optimizelyXDefinedEvents.pages[event.EventName]
+        optimizelyWebXEvents$1.pages[event.EventName]
     ) {
         var optimizelyWebXEvent = {
             type: 'page',
@@ -324,7 +336,7 @@ EventHandler.prototype.logPageView = function(event) {
     }
 };
 
-var eventHandler = EventHandler;
+var eventHandler = EventHandler$1;
 
 /*
 The 'mParticleUser' is an object with methods get user Identities and set/get user attributes
@@ -346,26 +358,26 @@ identityApiRequest has the schema:
 For more userIdentity types, see http://docs.mparticle.com/developers/sdk/javascript/identity#allowed-identity-types
 */
 
-function IdentityHandler(common) {
+function IdentityHandler$1(common) {
     this.common = common || {};
 }
-IdentityHandler.prototype.onIdentifyComplete = function(
+IdentityHandler$1.prototype.onIdentifyComplete = function(
     mParticleUser,
     identityApiRequest
 ) {};
-IdentityHandler.prototype.onLoginComplete = function(
+IdentityHandler$1.prototype.onLoginComplete = function(
     mParticleUser,
     identityApiRequest
 ) {};
-IdentityHandler.prototype.onLogoutComplete = function(
+IdentityHandler$1.prototype.onLogoutComplete = function(
     mParticleUser,
     identityApiRequest
 ) {};
-IdentityHandler.prototype.onModifyComplete = function(
+IdentityHandler$1.prototype.onModifyComplete = function(
     mParticleUser,
     identityApiRequest
 ) {};
-IdentityHandler.prototype.onUserIdentified = function(
+IdentityHandler$1.prototype.onUserIdentified = function(
     mParticleUser,
     identityApiRequest
 ) {};
@@ -374,13 +386,17 @@ IdentityHandler.prototype.onUserIdentified = function(
     kits is only reachable via the onSetUserIdentity method below. We recommend
     filling out `onSetUserIdentity` for maximum compatibility
 */
-IdentityHandler.prototype.onSetUserIdentity = function(
+IdentityHandler$1.prototype.onSetUserIdentity = function(
     forwarderSettings,
     id,
     type
 ) {};
 
-var identityHandler = IdentityHandler;
+var identityHandler = IdentityHandler$1;
+
+var optimizelyWebXEvents = optimizelyXDefinedEvents;
+var optimizelyFullStackEvents = optimizelyFsDefinedEvents;
+var helpers = helpers_1;
 
 var optimizelyFsSdkUrl =
         'https://unpkg.com/@optimizely/optimizely-sdk@3.5.0/dist/optimizely.browser.umd.min.js',
@@ -464,13 +480,13 @@ var initialization = {
                 };
 
                 var loadDatafile = function() {
-                    helpers_1.loadScript(
+                    helpers.loadScript(
                         dataFilePrefix + settings.projectId + dataFileURLending,
                         instantiateFSClient
                     );
                 };
 
-                helpers_1.loadScript(
+                helpers.loadScript(
                     optimizelyFsSdkUrl,
                     loadDatafile,
                     optimizelyFsSdkIntegrity
@@ -509,8 +525,8 @@ function loadWebXEventsAndPages() {
             pages[data.pages[page].apiName] = 1;
         }
 
-        optimizelyXDefinedEvents.events = events;
-        optimizelyXDefinedEvents.pages = pages;
+        optimizelyWebXEvents.events = events;
+        optimizelyWebXEvents.pages = pages;
     }
 }
 
@@ -519,7 +535,7 @@ function loadFullStackEvents() {
         fullStackEvents = {};
 
     if (window.optimizelyDatafile) {
-        fullStackData = helpers_1.arrayToObject(
+        fullStackData = helpers.arrayToObject(
             window.optimizelyDatafile.events,
             'id'
         );
@@ -528,7 +544,7 @@ function loadFullStackEvents() {
             fullStackEvents[fullStackData[event].key] = 1;
         }
 
-        optimizelyFsDefinedEvents.events = fullStackEvents;
+        optimizelyFullStackEvents.events = fullStackEvents;
     }
 }
 
@@ -541,11 +557,11 @@ var sessionHandler = {
 
 var sessionHandler_1 = sessionHandler;
 
-function UserAttributeHandler(common) {
+function UserAttributeHandler$1(common) {
     this.common = common || {};
 }
 
-UserAttributeHandler.prototype.onRemoveUserAttribute = function(key) {
+UserAttributeHandler$1.prototype.onRemoveUserAttribute = function(key) {
     if (!this.common.useFullStack && window.optimizely) {
         var attribute = {};
         attribute[key] = null;
@@ -560,7 +576,7 @@ UserAttributeHandler.prototype.onRemoveUserAttribute = function(key) {
         }
     }
 };
-UserAttributeHandler.prototype.onSetUserAttribute = function(key, value) {
+UserAttributeHandler$1.prototype.onSetUserAttribute = function(key, value) {
     if (!this.common.useFullStack && window.optimizely) {
         var attribute = {};
         attribute[key] = value;
@@ -575,7 +591,7 @@ UserAttributeHandler.prototype.onSetUserAttribute = function(key, value) {
     }
 };
 
-var userAttributeHandler = UserAttributeHandler;
+var userAttributeHandler = UserAttributeHandler$1;
 
 // =============== REACH OUT TO MPARTICLE IF YOU HAVE ANY QUESTIONS ===============
 //
@@ -593,16 +609,16 @@ var userAttributeHandler = UserAttributeHandler;
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 
+var Common = common;
+var CommerceHandler = commerceHandler;
+var EventHandler = eventHandler;
+var IdentityHandler = identityHandler;
+var Initialization = initialization_1;
+var SessionHandler = sessionHandler_1;
+var UserAttributeHandler = userAttributeHandler;
 
-
-
-
-
-
-
-
-var name = initialization_1.name,
-    moduleId = initialization_1.moduleId,
+var name = Initialization.name,
+    moduleId = Initialization.moduleId,
     MessageType = {
         SessionStart: 1,
         SessionEnd: 2,
@@ -621,9 +637,9 @@ var constructor = function() {
         reportingService,
         eventQueue = [];
 
-    self.name = initialization_1.name;
-    self.moduleId = initialization_1.moduleId;
-    self.common = new common();
+    self.name = Initialization.name;
+    self.moduleId = Initialization.moduleId;
+    self.common = new Common();
 
     function initForwarder(
         settings,
@@ -649,7 +665,7 @@ var constructor = function() {
         }
 
         try {
-            initialization_1.initForwarder(
+            Initialization.initForwarder(
                 settings,
                 testMode,
                 userAttributes,
@@ -663,10 +679,10 @@ var constructor = function() {
                 customFlags,
                 clientId
             );
-            self.eventHandler = new eventHandler(self.common);
-            self.identityHandler = new identityHandler(self.common);
-            self.userAttributeHandler = new userAttributeHandler(self.common);
-            self.commerceHandler = new commerceHandler(self.common);
+            self.eventHandler = new EventHandler(self.common);
+            self.identityHandler = new IdentityHandler(self.common);
+            self.userAttributeHandler = new UserAttributeHandler(self.common);
+            self.commerceHandler = new CommerceHandler(self.common);
 
             isInitialized = true;
         } catch (e) {
@@ -718,7 +734,7 @@ var constructor = function() {
 
     function logSessionStart(event) {
         try {
-            sessionHandler_1.onSessionStart(event);
+            SessionHandler.onSessionStart(event);
             return true;
         } catch (e) {
             return {
@@ -729,7 +745,7 @@ var constructor = function() {
 
     function logSessionEnd(event) {
         try {
-            sessionHandler_1.onSessionEnd(event);
+            SessionHandler.onSessionEnd(event);
             return true;
         } catch (e) {
             return {
@@ -1056,7 +1072,7 @@ function isObject(val) {
     );
 }
 
-function register(config) {
+function register$1(config) {
     if (!config) {
         console.log(
             'You must pass a config object to register the kit ' + name
@@ -1097,9 +1113,12 @@ if (typeof window !== 'undefined') {
 }
 
 var webKitWrapper = {
-    register: register,
+    register: register$1,
 };
-var webKitWrapper_1 = webKitWrapper.register;
 
-exports.default = webKitWrapper;
-exports.register = webKitWrapper_1;
+var kit = /*@__PURE__*/getDefaultExportFromCjs(webKitWrapper);
+
+var register = kit.register;
+
+exports.default = kit;
+exports.register = register;

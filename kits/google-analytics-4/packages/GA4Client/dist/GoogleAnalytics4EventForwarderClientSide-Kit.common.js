@@ -2,6 +2,8 @@
 
 Object.defineProperty(exports, '__esModule', { value: true });
 
+var src = {};
+
 var googleConsentValues = {
     // Server Integration uses 'Unspecified' as a value when the setting is 'not set'.
     // However, this is not used by Google's Web SDK. We are referencing it here as a comment
@@ -28,31 +30,105 @@ var googleConsentProperties = [
     'security_storage',
 ];
 
-function ConsentHandler(common) {
+function ConsentHandler$1(common) {
     this.common = common || {};
 }
 
-ConsentHandler.prototype.getUserConsentState = function() {
+ConsentHandler$1.prototype.getUserConsentState = function(user) {
     var userConsentState = {};
+    var currentUser = user;
 
-    if (mParticle.Identity && mParticle.Identity.getCurrentUser) {
-        var currentUser = mParticle.Identity.getCurrentUser();
+    if (
+        typeof user === 'undefined' &&
+        typeof mParticle !== 'undefined' &&
+        mParticle.Identity &&
+        mParticle.Identity.getCurrentUser
+    ) {
+        currentUser = mParticle.Identity.getCurrentUser();
+    }
 
-        if (!currentUser) {
-            return {};
-        }
+    if (!currentUser || !currentUser.getConsentState) {
+        return {};
+    }
 
-        var consentState = mParticle.Identity.getCurrentUser().getConsentState();
+    var consentState = currentUser.getConsentState();
 
-        if (consentState && consentState.getGDPRConsentState) {
-            userConsentState = consentState.getGDPRConsentState();
-        }
+    if (consentState && consentState.getGDPRConsentState) {
+        userConsentState = consentState.getGDPRConsentState();
     }
 
     return userConsentState;
 };
 
-ConsentHandler.prototype.getConsentSettings = function() {
+ConsentHandler$1.prototype.getRevokedConsentPayload = function(user) {
+    var payload = {};
+    var i;
+    var key;
+
+    if (this.common.consentPayloadDefaults) {
+        var defaultKeys = Object.keys(this.common.consentPayloadDefaults);
+        for (i = 0; i < defaultKeys.length; i++) {
+            key = defaultKeys[i];
+            if (googleConsentProperties.indexOf(key) !== -1) {
+                payload[key] = googleConsentValues.Denied;
+            }
+        }
+    }
+
+    if (this.common.sentConsentProperties) {
+        var sentKeys = Object.keys(this.common.sentConsentProperties);
+        for (i = 0; i < sentKeys.length; i++) {
+            key = sentKeys[i];
+            if (googleConsentProperties.indexOf(key) !== -1) {
+                payload[key] = googleConsentValues.Denied;
+            }
+        }
+    }
+
+    if (this.common.consentPayloadAsString) {
+        try {
+            var previousPayload = JSON.parse(
+                this.common.consentPayloadAsString
+            );
+            if (previousPayload && typeof previousPayload === 'object') {
+                var previousKeys = Object.keys(previousPayload);
+                for (i = 0; i < previousKeys.length; i++) {
+                    key = previousKeys[i];
+                    if (googleConsentProperties.indexOf(key) !== -1) {
+                        payload[key] = googleConsentValues.Denied;
+                    }
+                }
+            }
+        } catch (e) {
+            // Ignore malformed prior consent payload string
+        }
+    }
+
+    var mappings = this.common.consentMappings;
+    if (mappings && mappings.length > 0) {
+        var consentState =
+            arguments.length > 0
+                ? this.getUserConsentState(user)
+                : this.getUserConsentState();
+
+        for (i = 0; i < mappings.length; i++) {
+            var mappingEntry = mappings[i];
+            var mpMappedConsentName = mappingEntry.map.toLowerCase();
+            var googleMappedConsentName = mappingEntry.value;
+
+            if (
+                consentState[mpMappedConsentName] &&
+                googleConsentProperties.indexOf(googleMappedConsentName) !== -1
+            ) {
+                payload[googleMappedConsentName] = googleConsentValues.Denied;
+            }
+        }
+    }
+
+    return payload;
+};
+
+ConsentHandler$1.prototype.getConsentSettings = function() {
     var consentSettings = {};
 
     var googleToMpConsentSettingsMapping = {
@@ -83,7 +159,7 @@ ConsentHandler.prototype.getConsentSettings = function() {
     return consentSettings;
 };
 
-ConsentHandler.prototype.generateConsentStatePayloadFromMappings = function(
+ConsentHandler$1.prototype.generateConsentStatePayloadFromMappings = function(
     consentState,
     mappings
 ) {
@@ -114,13 +190,13 @@ ConsentHandler.prototype.generateConsentStatePayloadFromMappings = function(
     return payload;
 };
 
-var consent = ConsentHandler;
+var consent = ConsentHandler$1;
 
 // Google requires event and user attribute strings to have specific limits
 // in place when sending to data layer.
 // https://support.google.com/analytics/answer/11202874?sjid=7958830619827381593-NA
 
-
+var ConsentHandler = consent;
 
 var EVENT_NAME_MAX_LENGTH = 40;
 var EVENT_ATTRIBUTE_KEY_MAX_LENGTH = 40;
@@ -149,6 +225,234 @@ var RESERVED_PRODUCT_KEYS = [
 
 var FORBIDDEN_PREFIXES = ['google_', 'firebase_', 'ga_'];
 var FORBIDDEN_CHARACTERS_REGEX = /[^a-zA-Z0-9_]/g;
+var GA_DISABLE_COORDINATOR_KEY = '__mpGaDisableCoordinator';
+var PAGE_CONSENT_DENIALS_KEY = '__mpGa4DeniedConsentOwners';
+
+function getPageDeniedConsentOwners() {
+    if (typeof window === 'undefined') {
+        return null;
+    }
+
+    window.GoogleAnalytics4Kit = window.GoogleAnalytics4Kit || {};
+    if (!Array.isArray(window.GoogleAnalytics4Kit[PAGE_CONSENT_DENIALS_KEY])) {
+        window.GoogleAnalytics4Kit[PAGE_CONSENT_DENIALS_KEY] = [];
+    }
+
+    return window.GoogleAnalytics4Kit[PAGE_CONSENT_DENIALS_KEY];
+}
+
+function setOwnerDeniedConsentProperties(
+    owner,
+    deniedPayload,
+    instanceName,
+    measurementId,
+    generation
+) {
+    var entries = getPageDeniedConsentOwners();
+    if (!entries) {
+        return false;
+    }
+
+    var index = -1;
+    for (var i = 0; i < entries.length; i++) {
+        if (entries[i].owner === owner) {
+            index = i;
+            break;
+        }
+    }
+
+    var keys = deniedPayload ? Object.keys(deniedPayload) : [];
+    if (keys.length === 0) {
+        if (index !== -1) {
+            entries.splice(index, 1);
+            return true;
+        }
+        return false;
+    }
+
+    var properties = {};
+    for (var j = 0; j < keys.length; j++) {
+        properties[keys[j]] = true;
+    }
+
+    if (index !== -1) {
+        entries[index].instanceName = instanceName;
+        entries[index].measurementId = measurementId;
+        entries[index].generation = generation;
+        entries[index].properties = properties;
+    } else {
+        entries.push({
+            owner: owner,
+            instanceName: instanceName,
+            measurementId: measurementId,
+            generation: generation,
+            properties: properties,
+        });
+    }
+    return true;
+}
+
+function retireObsoleteDeniedConsentOwners(instanceName, currentGeneration) {
+    if (typeof currentGeneration !== 'number') {
+        return false;
+    }
+
+    var entries = getPageDeniedConsentOwners();
+    if (!entries) {
+        return false;
+    }
+
+    var removed = false;
+    for (var i = entries.length - 1; i >= 0; i--) {
+        var entry = entries[i];
+        if (
+            entry.instanceName === instanceName &&
+            entry.generation !== currentGeneration
+        ) {
+            entries.splice(i, 1);
+            removed = true;
+        }
+    }
+
+    return removed;
+}
+
+function applyOtherOwnersDeniedConsent(owner, payload) {
+    var entries = getPageDeniedConsentOwners();
+    if (!entries || !payload) {
+        return payload;
+    }
+
+    var keys = Object.keys(payload);
+    for (var i = 0; i < entries.length; i++) {
+        if (entries[i].owner === owner) {
+            continue;
+        }
+        var deniedProps = entries[i].properties;
+        for (var j = 0; j < keys.length; j++) {
+            if (deniedProps[keys[j]]) {
+                payload[keys[j]] = 'denied';
+            }
+        }
+    }
+
+    return payload;
+}
+
+function getGaDisableCoordinator(measurementId, createIfMissing) {
+    if (
+        !measurementId ||
+        typeof window === 'undefined' ||
+        typeof Object.getOwnPropertyDescriptor !== 'function' ||
+        typeof Object.defineProperty !== 'function'
+    ) {
+        return null;
+    }
+
+    var key = 'ga-disable-' + measurementId;
+    var descriptor = Object.getOwnPropertyDescriptor(window, key);
+
+    if (
+        descriptor &&
+        descriptor.get &&
+        descriptor.get[GA_DISABLE_COORDINATOR_KEY]
+    ) {
+        return descriptor.get[GA_DISABLE_COORDINATOR_KEY];
+    }
+
+    if (!createIfMissing) {
+        return null;
+    }
+
+    if (descriptor && !descriptor.configurable) {
+        return null;
+    }
+
+    var hasExternalAccessor = Boolean(
+        descriptor && (descriptor.get || descriptor.set)
+    );
+    var externalGet = hasExternalAccessor ? descriptor.get : null;
+    var externalSet = hasExternalAccessor ? descriptor.set : null;
+    var externalDisabled = hasExternalAccessor ? false : Boolean(window[key]);
+    var disablingOwners = [];
+
+    var coordinator = {
+        setOwnerDisabled: function(
+            owner,
+            isDisabled,
+            instanceName,
+            generation
+        ) {
+            var index = -1;
+            for (var i = 0; i < disablingOwners.length; i++) {
+                if (disablingOwners[i].owner === owner) {
+                    index = i;
+                    break;
+                }
+            }
+            if (isDisabled) {
+                if (index === -1) {
+                    disablingOwners.push({
+                        owner: owner,
+                        instanceName: instanceName,
+                        generation: generation,
+                    });
+                } else {
+                    disablingOwners[index].instanceName = instanceName;
+                    disablingOwners[index].generation = generation;
+                }
+            } else if (index !== -1) {
+                disablingOwners.splice(index, 1);
+            }
+        },
+        retireObsoleteOwners: function(instanceName, currentGeneration) {
+            if (typeof currentGeneration !== 'number') {
+                return false;
+            }
+            var removed = false;
+            for (var i = disablingOwners.length - 1; i >= 0; i--) {
+                var entry = disablingOwners[i];
+                if (
+                    entry.instanceName === instanceName &&
+                    entry.generation !== currentGeneration
+                ) {
+                    disablingOwners.splice(i, 1);
+                    removed = true;
+                }
+            }
+            return removed;
+        },
+    };
+
+    var getter = function() {
+        var isExternallyDisabled = externalGet
+            ? Boolean(externalGet.call(window))
+            : externalDisabled;
+        return Boolean(isExternallyDisabled || disablingOwners.length > 0);
+    };
+    getter[GA_DISABLE_COORDINATOR_KEY] = coordinator;
+
+    var setter = function(value) {
+        if (externalSet) {
+            externalSet.call(window, value);
+        }
+        if (!externalGet) {
+            externalDisabled = Boolean(value);
+        }
+    };
+
+    try {
+        Object.defineProperty(window, key, {
+            configurable: true,
+            enumerable: true,
+            get: getter,
+            set: setter,
+        });
+        return coordinator;
+    } catch (e) {
+        return null;
+    }
+}
 
 function truncateString(string, limit) {
     return !!string && string.length > limit
@@ -164,11 +468,31 @@ function Common() {
     this.consentMappings = [];
     this.consentPayloadDefaults = {};
     this.consentPayloadAsString = '';
+    this.sentConsentProperties = {};
+    this.isConsentRevoked = false;
+    this.ownerId = {};
+    this.ownerInstanceName = null;
+    this.ownerInitGeneration = null;
+    this.isInitialOptOut = false;
+    this.initConsentUser = undefined;
+    this.registeredGaDisableOwnerKey = null;
+    this.registeredGaDisableMeasurementId = null;
+    this.registeredDeniedConsentOwnerKey = null;
 
-    this.consentHandler = new consent(this);
+    this.consentHandler = new ConsentHandler(this);
 }
 
 Common.prototype.forwarderSettings = null;
+
+Common.prototype.getOwnerInstanceName = function() {
+    return typeof this.ownerInstanceName === 'string' && this.ownerInstanceName
+        ? this.ownerInstanceName
+        : 'default_instance';
+};
+
+Common.prototype.getOwnerKey = function() {
+    return this.ownerId;
+};
 
 Common.prototype.mergeObjects = function() {
     var resObj = {};
@@ -263,6 +587,17 @@ Common.prototype.getEventConsentState = function(eventConsentState) {
         : {};
 };
 
+Common.prototype.recordSentConsentProperties = function(consentPayload) {
+    if (!consentPayload || typeof consentPayload !== 'object') {
+        return;
+    }
+
+    var keys = Object.keys(consentPayload);
+    for (var i = 0; i < keys.length; i++) {
+        this.sentConsentProperties[keys[i]] = true;
+    }
+};
+
 Common.prototype.maybeSendConsentUpdateToGoogle = function(consentState) {
     // If consent payload is empty,
     // we never sent an initial default consent state
@@ -276,20 +611,266 @@ Common.prototype.maybeSendConsentUpdateToGoogle = function(consentState) {
             consentState,
             this.consentMappings
         );
+        applyOtherOwnersDeniedConsent(
+            this.getOwnerKey(),
+            updatedConsentPayload
+        );
 
         var eventConsentAsString = JSON.stringify(updatedConsentPayload);
 
         if (eventConsentAsString !== this.consentPayloadAsString) {
             gtag('consent', 'update', updatedConsentPayload);
             this.consentPayloadAsString = eventConsentAsString;
+            this.recordSentConsentProperties(updatedConsentPayload);
+            return true;
+        }
+    }
+    return false;
+};
+
+Common.prototype.sendRestoredConsentUpdate = function(consentState) {
+    if (typeof window === 'undefined' || typeof window.gtag !== 'function') {
+        return;
+    }
+
+    var hasMappings = this.consentMappings && this.consentMappings.length > 0;
+    var hasDefaults = !this.isEmpty(this.consentPayloadDefaults);
+
+    if (hasMappings || hasDefaults) {
+        var updatedConsentPayload = this.consentHandler.generateConsentStatePayloadFromMappings(
+            consentState,
+            this.consentMappings
+        );
+        applyOtherOwnersDeniedConsent(
+            this.getOwnerKey(),
+            updatedConsentPayload
+        );
+
+        if (!this.isEmpty(updatedConsentPayload)) {
+            window.gtag('consent', 'update', updatedConsentPayload);
+            this.consentPayloadAsString = JSON.stringify(updatedConsentPayload);
+            this.recordSentConsentProperties(updatedConsentPayload);
         }
     }
 };
 
 Common.prototype.sendDefaultConsentPayloadToGoogle = function(consentPayload) {
     this.consentPayloadAsString = JSON.stringify(consentPayload);
+    this.recordSentConsentProperties(consentPayload);
 
     gtag('consent', 'default', consentPayload);
+};
+
+Common.prototype.clearDeniedConsentOwnership = function() {
+    var ownerKey = this.getOwnerKey();
+    var removed = setOwnerDeniedConsentProperties(ownerKey, null);
+    if (
+        this.registeredDeniedConsentOwnerKey !== null &&
+        this.registeredDeniedConsentOwnerKey !== ownerKey
+    ) {
+        if (
+            setOwnerDeniedConsentProperties(
+                this.registeredDeniedConsentOwnerKey,
+                null
+            )
+        ) {
+            removed = true;
+        }
+    }
+    this.registeredDeniedConsentOwnerKey = null;
+    return removed;
+};
+
+Common.prototype.retireObsoleteOwners = function() {
+    var currentGeneration = this.ownerInitGeneration;
+    var measurementId =
+        this.forwarderSettings && this.forwarderSettings.measurementId;
+    if (typeof currentGeneration !== 'number' || !measurementId) {
+        return false;
+    }
+
+    var instanceName = this.getOwnerInstanceName();
+    var coordinator = getGaDisableCoordinator(measurementId, false);
+    if (coordinator && typeof coordinator.retireObsoleteOwners === 'function') {
+        coordinator.retireObsoleteOwners(instanceName, currentGeneration);
+    }
+
+    return retireObsoleteDeniedConsentOwners(instanceName, currentGeneration);
+};
+
+Common.prototype.disableGaCollection = function(throwOnFailure) {
+    var measurementId =
+        this.forwarderSettings && this.forwarderSettings.measurementId;
+    var ownerKey = this.getOwnerKey();
+    this.registeredGaDisableOwnerKey = ownerKey;
+    this.registeredGaDisableMeasurementId = measurementId || null;
+    var coordinator = getGaDisableCoordinator(measurementId, true);
+    if (coordinator) {
+        coordinator.setOwnerDisabled(
+            ownerKey,
+            true,
+            this.getOwnerInstanceName(),
+            this.ownerInitGeneration
+        );
+    } else if (measurementId && typeof window !== 'undefined') {
+        var windowKey = 'ga-disable-' + measurementId;
+        if (!window[windowKey]) {
+            try {
+                window[windowKey] = true;
+            } catch (e) {
+                if (throwOnFailure) {
+                    throw e;
+                }
+            }
+            if (!window[windowKey] && throwOnFailure) {
+                throw new Error('Unable to set ' + windowKey);
+            }
+        }
+    }
+};
+
+Common.prototype.clearGaDisableOwnership = function() {
+    var currentMeasurementId =
+        this.forwarderSettings && this.forwarderSettings.measurementId;
+    var ownerKey = this.getOwnerKey();
+    var targets = [];
+    if (currentMeasurementId) {
+        targets.push({
+            ownerKey: ownerKey,
+            measurementId: currentMeasurementId,
+        });
+    }
+    if (
+        this.registeredGaDisableOwnerKey !== null &&
+        this.registeredGaDisableMeasurementId &&
+        (this.registeredGaDisableOwnerKey !== ownerKey ||
+            this.registeredGaDisableMeasurementId !== currentMeasurementId)
+    ) {
+        targets.push({
+            ownerKey: this.registeredGaDisableOwnerKey,
+            measurementId: this.registeredGaDisableMeasurementId,
+        });
+    }
+
+    for (var i = 0; i < targets.length; i++) {
+        var keyToClear = targets[i].ownerKey;
+        var measurementId = targets[i].measurementId;
+        var coordinator = getGaDisableCoordinator(measurementId, false);
+        if (coordinator) {
+            coordinator.setOwnerDisabled(keyToClear, false);
+        }
+        // When no coordinator can be installed (for example, a non-configurable
+        // disable property), preserve disablement conservatively because
+        // external writes cannot be distinguished from the kit's own writes.
+    }
+
+    this.registeredGaDisableOwnerKey = null;
+    this.registeredGaDisableMeasurementId = null;
+};
+
+Common.prototype.revokeConsent = function(user) {
+    var ownerKey = this.getOwnerKey();
+    var measurementId =
+        this.forwarderSettings && this.forwarderSettings.measurementId;
+    this.registeredDeniedConsentOwnerKey = ownerKey;
+    var disableError = null;
+    try {
+        this.disableGaCollection(true);
+    } catch (e) {
+        disableError = e;
+    }
+
+    var deniedPayload =
+        arguments.length > 0
+            ? this.consentHandler.getRevokedConsentPayload(user)
+            : this.consentHandler.getRevokedConsentPayload();
+
+    setOwnerDeniedConsentProperties(
+        ownerKey,
+        deniedPayload,
+        this.getOwnerInstanceName(),
+        measurementId || null,
+        this.ownerInitGeneration
+    );
+
+    if (
+        !this.isEmpty(deniedPayload) &&
+        typeof window !== 'undefined' &&
+        typeof window.gtag === 'function'
+    ) {
+        var deniedPayloadAsString = JSON.stringify(deniedPayload);
+
+        if (
+            !this.isConsentRevoked ||
+            deniedPayloadAsString !== this.consentPayloadAsString
+        ) {
+            window.gtag('consent', 'update', deniedPayload);
+            this.consentPayloadAsString = deniedPayloadAsString;
+            this.recordSentConsentProperties(deniedPayload);
+        }
+    }
+
+    if (disableError) {
+        throw disableError;
+    }
+
+    this.isConsentRevoked = true;
+};
+
+Common.prototype.restoreConsent = function(user) {
+    var wasRevoked = this.isConsentRevoked;
+    this.clearGaDisableOwnership();
+
+    var hasMappings = this.consentMappings && this.consentMappings.length > 0;
+    var hasDefaults = !this.isEmpty(this.consentPayloadDefaults);
+
+    if (typeof window === 'undefined') {
+        this.isConsentRevoked = false;
+        this.clearDeniedConsentOwnership();
+        return;
+    }
+
+    if (typeof window.gtag !== 'function') {
+        if (hasMappings || hasDefaults) {
+            throw new Error('window.gtag is not available to restore consent');
+        }
+        this.isConsentRevoked = false;
+        this.clearDeniedConsentOwnership();
+        return;
+    }
+
+    this.isConsentRevoked = false;
+    var hadDeniedConsent = this.clearDeniedConsentOwnership();
+
+    var consentState =
+        arguments.length > 0
+            ? this.consentHandler.getUserConsentState(user)
+            : this.consentHandler.getUserConsentState();
+
+    if (hasMappings || hasDefaults) {
+        var updatedConsentPayload = this.consentHandler.generateConsentStatePayloadFromMappings(
+            consentState,
+            this.consentMappings
+        );
+        applyOtherOwnersDeniedConsent(
+            this.getOwnerKey(),
+            updatedConsentPayload
+        );
+
+        if (!this.isEmpty(updatedConsentPayload)) {
+            var updatedAsString = JSON.stringify(updatedConsentPayload);
+
+            if (
+                wasRevoked ||
+                hadDeniedConsent ||
+                updatedAsString !== this.consentPayloadAsString
+            ) {
+                window.gtag('consent', 'update', updatedConsentPayload);
+                this.consentPayloadAsString = updatedAsString;
+                this.recordSentConsentProperties(updatedConsentPayload);
+            }
+        }
+    }
 };
 
 Common.prototype.truncateEventName = function(eventName) {
@@ -418,7 +999,6 @@ Common.prototype.getUserId = function(
 
     var externalUserIdentityTypes = {
         none: 'None',
-        customerId: 'CustomerId',
         other: 'Other',
         other2: 'Other2',
         other3: 'Other3',
@@ -500,13 +1080,11 @@ Common.prototype.cloneObject = function(obj) {
 
 Common.prototype.isEmpty = isEmpty;
 
-var common = Common;
+var common$1 = Common;
 
-var commonjsGlobal = typeof globalThis !== 'undefined' ? globalThis : typeof window !== 'undefined' ? window : typeof global !== 'undefined' ? global : typeof self !== 'undefined' ? self : {};
-
-var self$1 = commonjsGlobal;
+var self = {};
 function CommerceHandler(common) {
-    self$1.common = this.common = common || {};
+    self.common = this.common = common || {};
 }
 
 var ProductActionTypes = {
@@ -920,9 +1498,9 @@ function parseProduct(product, affiliation) {
         productWithAllAttributes.affiliation = affiliation;
     }
 
-    productWithAllAttributes = self$1.common.mergeObjects(
+    productWithAllAttributes = self.common.mergeObjects(
         productWithAllAttributes,
-        self$1.common.limitProductAttributes(product.Attributes)
+        self.common.limitProductAttributes(product.Attributes)
     );
 
     // 2. Copy key/value pairs in product
@@ -957,8 +1535,8 @@ function parseProduct(product, affiliation) {
     }
 
     // TODO: https://mparticle-eng.atlassian.net/browse/SQDSDKS-5716
-    if (self$1.common.forwarderSettings.enableDataCleansing) {
-        return self$1.common.standardizeParameters(productWithAllAttributes);
+    if (self.common.forwarderSettings.enableDataCleansing) {
+        return self.common.standardizeParameters(productWithAllAttributes);
     } else {
         return productWithAllAttributes;
     }
@@ -986,8 +1564,8 @@ function parsePromotion(_promotion) {
         }
     }
 
-    if (self$1.common.forwarderSettings.enableDataCleansing) {
-        return self$1.common.standardizeParameters(promotion);
+    if (self.common.forwarderSettings.enableDataCleansing) {
+        return self.common.standardizeParameters(promotion);
     } else {
         return promotion;
     }
@@ -1060,13 +1638,13 @@ function buildViewCart(event, affiliation) {
     };
 }
 
-var commerceHandler = CommerceHandler;
+var commerceHandler$1 = CommerceHandler;
 
 // Cleans a URL with the core SDK's rule, so GA4 receives the same page URL as
 // mParticle events. A core without mParticle._cleanUrl predates that rule; the
 // kit then sends a 'full' URL unchanged, as it did before, and cuts a 'path' URL
 // at the first ? or #.
-function cleanUrl(href, mode) {
+function cleanUrl$1(href, mode) {
     if (window.mParticle && typeof window.mParticle._cleanUrl === 'function') {
         return window.mParticle._cleanUrl(href, mode);
     }
@@ -1076,7 +1654,9 @@ function cleanUrl(href, mode) {
     return mode === 'path' ? href.split(/[?#]/)[0] : href;
 }
 
-var pageUrl = cleanUrl;
+var pageUrl = cleanUrl$1;
+
+var cleanUrl = pageUrl;
 
 function EventHandler(common) {
     this.common = common || {};
@@ -1133,9 +1713,9 @@ EventHandler.prototype.logPageView = function(event) {
     var LEGACY_GA_LOCATION = 'Google.Location';
     var LEGACY_GA_REFERRER = 'Google.DocumentReferrer';
 
-    var pageLocation = pageUrl(location.href, 'full');
+    var pageLocation = cleanUrl(location.href, 'full');
     var pageTitle = document.title;
-    var pageReferrer = pageUrl(document.referrer, 'path');
+    var pageReferrer = cleanUrl(document.referrer, 'path');
 
     if (event.CustomFlags) {
         if (event.CustomFlags.hasOwnProperty(TITLE)) {
@@ -1175,7 +1755,7 @@ EventHandler.prototype.logPageView = function(event) {
     return true;
 };
 
-var eventHandler = EventHandler;
+var eventHandler$1 = EventHandler;
 
 /*
 The 'mParticleUser' is an object with methods get user Identities and set/get user attributes
@@ -1239,9 +1819,9 @@ IdentityHandler.prototype.onSetUserIdentity = function(
     type
 ) {};
 
-var identityHandler = IdentityHandler;
+var identityHandler$1 = IdentityHandler;
 
-var initialization = {
+var initialization$1 = {
     // This name matches the mParticle database. This should not be changed unless the database name is being changed
     // Changing this will also break the API for the cleansing data callback that a customer uses.
     name: 'GoogleAnalytics4',
@@ -1274,6 +1854,19 @@ var initialization = {
         window.GoogleAnalytics4Kit = window.GoogleAnalytics4Kit || {};
 
         common.forwarderSettings = forwarderSettings;
+        var hadStaleDeniedConsent = false;
+        if (common.isInitialOptOut) {
+            common.disableGaCollection();
+            common.retireObsoleteOwners();
+        } else {
+            common.clearGaDisableOwnership();
+            hadStaleDeniedConsent = common.clearDeniedConsentOwnership();
+            if (common.retireObsoleteOwners()) {
+                hadStaleDeniedConsent = true;
+            }
+        }
+        common.isConsentRevoked = false;
+        common.sentConsentProperties = {};
         common.forwarderSettings.enableDataCleansing =
             common.forwarderSettings.enableDataCleansing === 'True';
         var measurementId = forwarderSettings.measurementId;
@@ -1318,7 +1911,7 @@ var initialization = {
         gtag('config', measurementId, configSettings);
 
         gtag('get', measurementId, 'client_id', function(clientId) {
-            setClientId(clientId, initialization.moduleId);
+            setClientId(clientId, initialization$1.moduleId);
         });
 
         if (!testMode) {
@@ -1350,7 +1943,12 @@ var initialization = {
         var defaultConsentPayload = common.cloneObject(
             common.consentPayloadDefaults
         );
-        var updatedConsentState = common.consentHandler.getUserConsentState();
+        var updatedConsentState =
+            typeof common.initConsentUser !== 'undefined'
+                ? common.consentHandler.getUserConsentState(
+                      common.initConsentUser
+                  )
+                : common.consentHandler.getUserConsentState();
         var updatedDefaultConsentPayload = common.consentHandler.generateConsentStatePayloadFromMappings(
             updatedConsentState,
             common.consentMappings
@@ -1367,9 +1965,48 @@ var initialization = {
             );
         }
 
-        common.maybeSendConsentUpdateToGoogle(updatedConsentState);
+        if (!common.isInitialOptOut) {
+            var sentConsentUpdate = common.maybeSendConsentUpdateToGoogle(
+                updatedConsentState
+            );
+            if (hadStaleDeniedConsent && !sentConsentUpdate) {
+                common.sendRestoredConsentUpdate(updatedConsentState);
+            }
+        }
 
         return isInitialized;
+    },
+
+    setOptOut: function(isOptingOut, common, user) {
+        if (!common) {
+            return;
+        }
+
+        if (isOptingOut) {
+            if (arguments.length >= 3) {
+                common.revokeConsent(user);
+            } else {
+                common.revokeConsent();
+            }
+        } else {
+            if (arguments.length >= 3) {
+                common.restoreConsent(user);
+            } else {
+                common.restoreConsent();
+            }
+        }
+    },
+
+    onConsentChanged: function(user, isActive, common) {
+        if (!common) {
+            return;
+        }
+
+        if (isActive) {
+            common.restoreConsent(user);
+        } else {
+            common.revokeConsent(user);
+        }
     },
 };
 
@@ -1388,14 +2025,14 @@ function parseSettingsString(settingsString) {
     return JSON.parse(settingsString.replace(/&quot;/g, '"'));
 }
 
-var initialization_1 = initialization;
+var initialization_1 = initialization$1;
 
-var sessionHandler = {
+var sessionHandler$1 = {
     onSessionStart: function(event) {},
     onSessionEnd: function(event) {},
 };
 
-var sessionHandler_1 = sessionHandler;
+var sessionHandler_1 = sessionHandler$1;
 
 function UserAttributeHandler(common) {
     this.common = common || {};
@@ -1433,54 +2070,38 @@ UserAttributeHandler.prototype.onSetUserAttribute = function(key, value) {
 // mParticleUser
 // {};
 
-var userAttributeHandler = UserAttributeHandler;
+var userAttributeHandler$1 = UserAttributeHandler;
 
-// =============== REACH OUT TO MPARTICLE IF YOU HAVE ANY QUESTIONS ===============
-//
-//  Copyright 2018 mParticle, Inc.
-//
-//  Licensed under the Apache License, Version 2.0 (the "License");
-//  you may not use this file except in compliance with the License.
-//  You may obtain a copy of the License at
-//
-//      http://www.apache.org/licenses/LICENSE-2.0
-//
-//  Unless required by applicable law or agreed to in writing, software
-//  distributed under the License is distributed on an "AS IS" BASIS,
-//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-//  See the License for the specific language governing permissions and
-//  limitations under the License.
+var common = common$1;
+var commerceHandler = commerceHandler$1;
+var eventHandler = eventHandler$1;
+var identityHandler = identityHandler$1;
+var initialization = initialization_1;
+var sessionHandler = sessionHandler_1;
+var userAttributeHandler = userAttributeHandler$1;
 
-
-
-
-
-
-
-
-
-var name = initialization_1.name,
-    moduleId = initialization_1.moduleId,
-    MessageType = {
-        SessionStart: 1,
-        SessionEnd: 2,
-        PageView: 3,
-        PageEvent: 4,
-        CrashReport: 5,
-        OptOut: 6,
-        Commerce: 16,
-        Media: 20,
-    };
+var name = initialization.name;
+var moduleId = initialization.moduleId;
+var MessageType = {
+    SessionStart: 1,
+    SessionEnd: 2,
+    PageView: 3,
+    PageEvent: 4,
+    CrashReport: 5,
+    OptOut: 6,
+    Commerce: 16,
+    Media: 20,
+};
 
 var constructor = function() {
-    var self = this,
-        isInitialized = false,
-        forwarderSettings,
-        reportingService,
-        eventQueue = [];
+    var self = this;
+    var isInitialized = false;
+    var forwarderSettings;
+    var reportingService;
+    var eventQueue = [];
 
-    self.name = initialization_1.name;
-    self.moduleId = initialization_1.moduleId;
+    self.name = initialization.name;
+    self.moduleId = initialization.moduleId;
     self.common = new common();
 
     function initForwarder(
@@ -1506,8 +2127,19 @@ var constructor = function() {
             reportingService = service;
         }
 
+        self.common.ownerInstanceName = self._instanceName || null;
+        self.common.ownerInitGeneration =
+            typeof self._initGeneration === 'number'
+                ? self._initGeneration
+                : null;
+        self.common.isInitialOptOut = Boolean(self._isInitialOptOut);
+        self.common.initConsentUser =
+            typeof self._initConsentUser !== 'undefined'
+                ? self._initConsentUser
+                : undefined;
+
         try {
-            initialization_1.initForwarder(
+            initialization.initForwarder(
                 settings,
                 testMode,
                 userAttributes,
@@ -1529,6 +2161,9 @@ var constructor = function() {
             isInitialized = true;
         } catch (e) {
             console.log('Failed to initialize ' + name + ' - ' + e);
+        } finally {
+            self.common.isInitialOptOut = false;
+            self.common.initConsentUser = undefined;
         }
     }
 
@@ -1576,7 +2211,7 @@ var constructor = function() {
 
     function logSessionStart(event) {
         try {
-            sessionHandler_1.onSessionStart(event);
+            sessionHandler.onSessionStart(event);
             return true;
         } catch (e) {
             return {
@@ -1587,7 +2222,7 @@ var constructor = function() {
 
     function logSessionEnd(event) {
         try {
-            sessionHandler_1.onSessionEnd(event);
+            sessionHandler.onSessionEnd(event);
             return true;
         } catch (e) {
             return {
@@ -1632,8 +2267,7 @@ var constructor = function() {
 
     function logEcommerceEvent(event) {
         try {
-            self.commerceHandler.logCommerceEvent(event);
-            return true;
+            return self.commerceHandler.logCommerceEvent(event) !== false;
         } catch (e) {
             return {
                 error:
@@ -1743,7 +2377,7 @@ var constructor = function() {
             }
         } else {
             return (
-                "Can't set new user identities on forwader  " +
+                "Can't set new user identities on forwarder " +
                 name +
                 ', not initialized'
             );
@@ -1773,7 +2407,7 @@ var constructor = function() {
             }
         } else {
             return (
-                "Can't call onIdentifyCompleted on forwader  " +
+                "Can't call onIdentifyCompleted on forwarder " +
                 name +
                 ', not initialized'
             );
@@ -1802,7 +2436,7 @@ var constructor = function() {
             }
         } else {
             return (
-                "Can't call onLoginComplete on forwader  " +
+                "Can't call onLoginComplete on forwarder " +
                 name +
                 ', not initialized'
             );
@@ -1831,7 +2465,7 @@ var constructor = function() {
             }
         } else {
             return (
-                "Can't call onLogoutComplete on forwader  " +
+                "Can't call onLogoutComplete on forwarder " +
                 name +
                 ', not initialized'
             );
@@ -1860,17 +2494,25 @@ var constructor = function() {
             }
         } else {
             return (
-                "Can't call onModifyComplete on forwader  " +
+                "Can't call onModifyComplete on forwarder " +
                 name +
                 ', not initialized'
             );
         }
     }
 
-    function setOptOut(isOptingOutBoolean) {
+    function setOptOut(isOptingOutBoolean, user) {
         if (isInitialized) {
             try {
-                self.initialization.setOptOut(isOptingOutBoolean);
+                if (arguments.length >= 2) {
+                    initialization.setOptOut(
+                        isOptingOutBoolean,
+                        self.common,
+                        user
+                    );
+                } else {
+                    initialization.setOptOut(isOptingOutBoolean, self.common);
+                }
 
                 return 'Successfully called setOptOut on forwarder ' + name;
             } catch (e) {
@@ -1883,11 +2525,39 @@ var constructor = function() {
                 };
             }
         } else {
-            return (
-                "Can't call setOptOut on forwader  " +
-                name +
-                ', not initialized'
-            );
+            return {
+                error:
+                    "Can't call setOptOut on forwarder " +
+                    name +
+                    ', not initialized',
+            };
+        }
+    }
+
+    function onConsentChanged(user, isActive) {
+        if (isInitialized) {
+            try {
+                initialization.onConsentChanged(user, isActive, self.common);
+
+                return (
+                    'Successfully called onConsentChanged on forwarder ' + name
+                );
+            } catch (e) {
+                return {
+                    error:
+                        'Error calling onConsentChanged on forwarder ' +
+                        name +
+                        '; ' +
+                        e,
+                };
+            }
+        } else {
+            return {
+                error:
+                    "Can't call onConsentChanged on forwarder " +
+                    name +
+                    ', not initialized',
+            };
         }
     }
 
@@ -1902,6 +2572,7 @@ var constructor = function() {
     this.onLogoutComplete = onLogoutComplete;
     this.onModifyComplete = onModifyComplete;
     this.setOptOut = setOptOut;
+    this.onConsentChanged = onConsentChanged;
 };
 
 function getId() {
@@ -1954,10 +2625,7 @@ if (typeof window !== 'undefined') {
     }
 }
 
-var webKitWrapper = {
-    register: register,
-};
-var webKitWrapper_1 = webKitWrapper.register;
+var register_1 = src.register = register;
 
-exports.default = webKitWrapper;
-exports.register = webKitWrapper_1;
+exports.default = src;
+exports.register = register_1;
