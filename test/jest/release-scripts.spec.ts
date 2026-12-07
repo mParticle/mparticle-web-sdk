@@ -583,7 +583,7 @@ describe('kit release scripts', () => {
         visitSourceDirectory(path.join(__dirname, '../../kits'));
 
         const versionSurfacePattern =
-            /(?:getVersion\s*:\s*function|const kitVersion\s*=)/;
+            /(?:getVersion\s*[:=]\s*function|const kitVersion\s*=)/;
         const runtimeVersionFiles = sourceFiles
             .filter((filePath) =>
                 versionSurfacePattern.test(fs.readFileSync(filePath, 'utf8'))

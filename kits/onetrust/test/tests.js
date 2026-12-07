@@ -426,4 +426,13 @@ describe('OneTrust re-initialization tests', function() {
                 consentTimestampBefore.should.equal(consentTimestampAfter);
             });
     });
+
+    describe('Module exports', function() {
+        it('should export register from the CommonJS bundle and the IIFE global', function() {
+            var kit = require('../dist/OneTrustKit.common.js');
+            (typeof kit.register).should.be.equal('function');
+            (typeof kit.default.register).should.be.equal('function');
+            (typeof window.mpOneTrustKit.register).should.be.equal('function');
+        });
+    });
 });

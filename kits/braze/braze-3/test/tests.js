@@ -2076,4 +2076,35 @@ USD,
             impressionEvent.should.eql(expectedImpressionEvent);
         });
     });
+
+    describe('Module exports', function() {
+        function loadDistFile(pattern) {
+            var url = Object.keys(window.__karma__.files).filter(function(file) {
+                return pattern.test(file);
+            })[0];
+            return fetch(url).then(function(response) {
+                return response.text();
+            });
+        }
+
+        it('should export register and getVersion from the CommonJS bundle and the IIFE global', function() {
+            var kit = require('../dist/BrazeKit.common.js');
+            (typeof kit.register).should.be.equal('function');
+            (typeof kit.getVersion).should.be.equal('function');
+            (typeof kit.default.register).should.be.equal('function');
+            return loadDistFile(/\/dist\/BrazeKit\.iife\.js$/).then(function(source) {
+                var forwarder = window.mParticle.forwarder;
+                var appboy = window.appboy;
+                var global;
+                try {
+                    global = new Function(source + '\nreturn mpBrazeKitV3;')();
+                } finally {
+                    window.mParticle.forwarder = forwarder;
+                    window.appboy = appboy;
+                }
+                (typeof global.register).should.be.equal('function');
+                (typeof global.getVersion).should.be.equal('function');
+            });
+        });
+    });
 });
