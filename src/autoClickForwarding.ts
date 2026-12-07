@@ -32,6 +32,7 @@ const CLICK_ATTRIBUTES = [
     'link_domain',
     'link_path',
     'file_extension',
+    'product_id',
     'checked',
 ];
 

@@ -1,4 +1,4 @@
-import { isFunction } from '../utils';
+import { isFunction, queryStringParser } from '../utils';
 import {
     CONTROL_SELECTOR,
     hasComposedAncestor,
@@ -53,6 +53,7 @@ export interface IButtonClick {
     linkDomain?: string;
     linkPath?: string;
     fileExtension?: string;
+    productId?: string;
     checked?: boolean;
 }
 
@@ -508,6 +509,70 @@ interface ILinkDetails {
     domain?: string;
     path?: string;
     fileExtension?: string;
+    productId?: string;
+}
+
+// A catalog key: 1-64 of `[A-Za-z0-9_.:-]`, never a card-length run of digits, separators or not.
+const PRODUCT_ID = /^[A-Za-z0-9_.:-]{1,64}$/;
+const CARD_LIKE = /^[0-9]{13,}$/;
+const ID_SEPARATORS = /[_.:-]/g;
+
+function catalogKey(value: string | null | undefined): string | undefined {
+    const id = value ? value.trim() : '';
+    return PRODUCT_ID.test(id) && !CARD_LIKE.test(id.replace(ID_SEPARATORS, ''))
+        ? id
+        : undefined;
+}
+
+// Product attributes on a control or its container; never a bare data-id or data-pid, which can hold user ids.
+const PRODUCT_ID_ATTRIBUTES = [
+    'data-product-id',
+    'data-productid',
+    'data-sku',
+    'data-product-sku',
+];
+
+// The product params page views keep, read from a clicked link; never `cid`, a customer id on many sites.
+const PRODUCT_ID_QUERY_PARAMS = ['pid', 'productId', 'sku', 'skuId', 'variant'];
+
+// Ancestors above the control searched for a product container.
+const MAX_PRODUCT_ANCESTORS = 8;
+
+// The catalog key on the nearest element with a product attribute; none further up is read.
+function productIdAttribute(control: Element): string | undefined {
+    let container: Element | undefined;
+    let depth = 0;
+    someComposedAncestor(control, node => {
+        if (PRODUCT_ID_ATTRIBUTES.some(name => node.hasAttribute(name))) {
+            container = node;
+            return true;
+        }
+        depth++;
+        return depth > MAX_PRODUCT_ANCESTORS;
+    });
+    return container ? productIdOn(container) : undefined;
+}
+
+function productIdOn(element: Element): string | undefined {
+    for (const name of PRODUCT_ID_ATTRIBUTES) {
+        const id = catalogKey(element.getAttribute(name));
+        if (id) {
+            return id;
+        }
+    }
+    return undefined;
+}
+
+// The first catalog key among a link's product query params.
+function linkProductId(link: HTMLAnchorElement): string | undefined {
+    const found = queryStringParser(link.href, PRODUCT_ID_QUERY_PARAMS);
+    for (const name of PRODUCT_ID_QUERY_PARAMS) {
+        const id = catalogKey(found[name]);
+        if (id) {
+            return id;
+        }
+    }
+    return undefined;
 }
 
 // The first visible segment that names the last as a product id, when only
@@ -571,9 +636,9 @@ function linkPath(link: HTMLAnchorElement): string | undefined {
 }
 
 // Reads the link's own resolved URL parts, never its full href: only the hostname of
-// a link that leaves the site, the path of one to another page of the site and the
-// extension of a file it downloads travel. mailto:, tel: and other schemes give
-// undefined.
+// a link that leaves the site, the path and product query param of one to another
+// page of the site and the extension of a file it downloads travel. mailto:, tel:
+// and other schemes give undefined.
 function describeLink(link: Element): ILinkDetails | undefined {
     const href = (link.getAttribute('href') || '').trim();
     if (!href || href.charAt(0) === '#') {
@@ -607,7 +672,11 @@ function describeLink(link: Element): ILinkDetails | undefined {
     return link.pathname === window.location.pathname &&
         link.search === window.location.search
         ? { type: 'same_page' }
-        : { type: 'internal', path: linkPath(link) };
+        : {
+              type: 'internal',
+              path: linkPath(link),
+              productId: linkProductId(link),
+          };
 }
 
 // Whether a described click is on a link that leaves the page, logged as a link
@@ -738,6 +807,10 @@ export function describeButtonClick(
         linkDomain: link ? link.domain : undefined,
         linkPath: link ? link.path : undefined,
         fileExtension: link ? link.fileExtension : undefined,
+        productId:
+            productIdOn(control) ||
+            (link ? link.productId : undefined) ||
+            productIdAttribute(control),
         // The box as the click left it: the browser toggles it before the click
         // reaches listeners, and puts it back if the click is cancelled.
         checked: box ? box.checked : undefined,

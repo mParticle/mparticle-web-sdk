@@ -670,6 +670,106 @@ describe('describeButtonClick', () => {
         expect(describe1(`<a href="${href}">Go</a>`).linkPath).toBe(expected);
     });
 
+    describe('product id', () => {
+        const describeButtonIn = (html: string) => {
+            document.body.innerHTML = html;
+            return describeClick([document.querySelector('button, a')]);
+        };
+        const nested = (depth: number, inner: string) =>
+            '<div>'.repeat(depth) + inner + '</div>'.repeat(depth);
+
+        it.each([
+            ['data-product-id on the control', '<button data-product-id="8812345">Add to cart</button>', '8812345'],
+            ['data-productid on the control', '<button data-productid="8812345">Add to cart</button>', '8812345'],
+            ['data-sku on the control', '<button data-sku="TS-1042-BLU-M">Add to cart</button>', 'TS-1042-BLU-M'],
+            ['data-product-id on a product tile', '<div class="tile" data-product-id="25591234"><div><button>Add to cart</button></div></div>', '25591234'],
+            ['data-product-sku on a cart row', '<div role="row" data-product-sku="WB12-L"><div><button aria-label="Remove">x</button></div></div>', 'WB12-L'],
+            ['the nearest container', '<div data-product-id="outer-1"><div data-sku="inner-2"><button>Add</button></div></div>', 'inner-2'],
+            ['an id with every allowed character', '<button data-sku="gid:shopify.Variant_4021-a">Add</button>', 'gid:shopify.Variant_4021-a'],
+            ['an id of 64 characters', `<button data-sku="${'a'.repeat(64)}">Add</button>`, 'a'.repeat(64)],
+            ['an id with spaces around it', '<button data-sku=" 8812345 ">Add</button>', '8812345'],
+            ['a 12-digit id', '<button data-sku="123456789012">Add</button>', '123456789012'],
+            ['a long id with letters', '<button data-sku="SKU4111111111111111">Add</button>', 'SKU4111111111111111'],
+            ['a container eight levels up', `<div data-product-id="25591234">${nested(7, '<button>Add</button>')}</div>`, '25591234'],
+        ])('reads a product id from %s', (_name, html, expected) => {
+            expect(describeButtonIn(html).productId).toBe(expected);
+        });
+
+        it.each([
+            ['a control with no product attribute', '<button>Add to cart</button>'],
+            ['a bare data-id', '<div data-id="8812345"><button>Add to cart</button></div>'],
+            ['a data-pid', '<div data-pid="48213377"><button>Edit profile</button></div>'],
+            ['an id with an @', '<button data-product-id="jane@example.com">Add</button>'],
+            ['an id with a space inside', '<button data-product-id="jane smith">Add</button>'],
+            ['an id with markup', '<button data-product-id="&lt;b&gt;1&lt;/b&gt;">Add</button>'],
+            ['an empty id', '<button data-product-id="">Add</button>'],
+            ['an id over 64 characters', `<button data-sku="${'a'.repeat(65)}">Add</button>`],
+            ['a card-length run of digits', '<button data-sku="4111111111111111">Add</button>'],
+            ['a 13-digit run', '<button data-sku="1234567890123">Add</button>'],
+            ['a card number with dashes', '<button data-sku="4111-1111-1111-1111">Add</button>'],
+            ['a card number with dots', '<button data-sku="4111.1111.1111.1111">Add</button>'],
+            ['a container nine levels up', `<div data-product-id="25591234">${nested(8, '<button>Add</button>')}</div>`],
+            [
+                'a container further up when the nearest one has no valid id',
+                '<div data-product-id="25591234"><div data-sku="not an id"><button>Add</button></div></div>',
+            ],
+        ])('sends no product id for %s', (_name, html) => {
+            expect(describeButtonIn(html).productId).toBeUndefined();
+        });
+
+        it.each([
+            ['pid', '/p/trail-shoe?pid=25591234&utm_source=mail', '25591234'],
+            ['productId', '/product?productId=TS-1042', 'TS-1042'],
+            ['sku', '/item?sku=TS-1042-BLU-M', 'TS-1042-BLU-M'],
+            ['skuId', '/item?skuId=8812345', '8812345'],
+            ['variant', '/products/tee?variant=40211234', '40211234'],
+            ['a param name in another case', '/product?PID=25591234', '25591234'],
+            ['the first valid param in allowlist order', '/product?sku=not%20an%20id&variant=40211234&pid=25591234', '25591234'],
+        ])('reads a product id from the link query param %s', (_name, href, expected) => {
+            expect(describe1(`<a href="${href}">Trail shoe</a>`).productId).toBe(expected);
+        });
+
+        it.each([
+            ['a param off the allowlist', '/product?ID=25591234'],
+            ['a customer id param', '/product?cid=25591234'],
+            ['a variation param', '/product?dwvar_25591234_color=navy'],
+            ['an invalid value', '/product?pid=jane%40example.com'],
+            ['a link to another site', 'https://example.org/product?pid=25591234'],
+            ['a same-page link', '#reviews?pid=25591234'],
+        ])('sends no product id for a link with %s', (_name, href) => {
+            expect(describe1(`<a href="${href}">Trail shoe</a>`).productId).toBeUndefined();
+        });
+
+        it('reads a container outside the shadow root the control is in', () => {
+            document.body.innerHTML = '<div data-product-id="25591234"><div id="host"></div></div>';
+            const root = document.getElementById('host')!.attachShadow({ mode: 'open' });
+            root.innerHTML = '<button>Add to cart</button>';
+            const button = root.querySelector('button')!;
+
+            expect(describeClick([button, root, document.getElementById('host')]).productId).toBe('25591234');
+        });
+
+        it('prefers the product attribute to the link query param', () => {
+            expect(describe1('<a href="/product?pid=111" data-product-id="222">Shoe</a>').productId).toBe('222');
+        });
+
+        it("prefers the link's own query param to a container's product attribute", () => {
+            expect(
+                describeButtonIn('<div data-product-id="TS-1042"><div><a href="/p/belt?pid=BELT-9">Belt</a></div></div>').productId
+            ).toBe('BELT-9');
+        });
+
+        it("falls back to a container's product attribute when the link has no product param", () => {
+            expect(
+                describeButtonIn('<div data-product-id="TS-1042"><div><a href="/p/belt">Belt</a></div></div>').productId
+            ).toBe('TS-1042');
+        });
+
+        it('falls back to the link query param when the product attribute is not a valid id', () => {
+            expect(describe1('<a href="/product?pid=111" data-product-id="not an id">Shoe</a>').productId).toBe('111');
+        });
+    });
+
     it.each([
         ['an outbound link', '<a href="https://example.org/orders/1">Help</a>'],
         ['a download', '<a href="/invoices/jane.pdf">Invoice</a>'],
