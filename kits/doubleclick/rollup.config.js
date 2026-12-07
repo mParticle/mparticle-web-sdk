@@ -1,5 +1,20 @@
-import { production } from './node_modules/@mparticle/web-kit-wrapper/rollup.base';
+import resolve from '@rollup/plugin-node-resolve';
+import commonjs from '@rollup/plugin-commonjs';
 import terserPlugin from '../../scripts/rollup/terserPlugin';
+
+const plugins = [
+    resolve({ browser: true }),
+    commonjs({ strictRequires: false }),
+];
+
+const production = {
+    input: 'src/index.js',
+    output: {
+        exports: 'named',
+        strict: true,
+    },
+    plugins,
+};
 
 export default [
     {

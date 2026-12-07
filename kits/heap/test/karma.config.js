@@ -5,6 +5,7 @@ const files = [
     '../node_modules/@mparticle/web-sdk/dist/mparticle.js',
     'config.js',
     '../dist/HeapKit.iife.js',
+    { pattern: '../dist/HeapKit.common.js', included: false },
     'lib/mockhttprequest.js',
     'test-bundle.js',
 ];

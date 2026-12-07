@@ -1,10 +1,32 @@
 // This file is all boilerplate. Do not edit unless you know what you're doing.
 
-import {
-    production,
-    testEndToEnd,
-} from './node_modules/@mparticle/web-kit-wrapper/rollup.base';
+import resolve from '@rollup/plugin-node-resolve';
+import commonjs from '@rollup/plugin-commonjs';
 import terserPlugin from '../../scripts/rollup/terserPlugin';
+
+const plugins = [
+    resolve({ browser: true }),
+    commonjs({ strictRequires: false }),
+];
+
+const production = {
+    input: 'src/index.js',
+    output: {
+        exports: 'named',
+        strict: true,
+    },
+    plugins,
+};
+
+const testEndToEnd = {
+    input:
+        './node_modules/@mparticle/web-kit-wrapper/end-to-end-testapp/index.js',
+    output: {
+        exports: 'named',
+        strict: true,
+    },
+    plugins,
+};
 
 const { ENVIRONMENT } = process.env;
 const initialization = require('./src/initialization');

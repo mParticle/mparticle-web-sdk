@@ -597,4 +597,29 @@ describe('Heap Forwarder', function () {
 
         done();
     });
+
+    describe('Module exports', function() {
+        function loadDistFile(pattern) {
+            var url = Object.keys(window.__karma__.files).filter(function(file) {
+                return pattern.test(file);
+            })[0];
+            return fetch(url).then(function(response) {
+                return response.text();
+            });
+        }
+
+        it('should export register from the CommonJS bundle and the IIFE global', function() {
+            (typeof window.HeapKit.register).should.be.equal('function');
+            return loadDistFile(/\/dist\/HeapKit\.common\.js$/).then(function(source) {
+                var kit = { exports: {} };
+                new Function('module', 'exports', 'window', source)(
+                    kit,
+                    kit.exports,
+                    {}
+                );
+                (typeof kit.exports.register).should.be.equal('function');
+                (typeof kit.exports.default.register).should.be.equal('function');
+            });
+        });
+    });
 });
