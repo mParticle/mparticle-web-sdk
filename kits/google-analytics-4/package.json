@@ -9,7 +9,7 @@
         "directory": "kits/google-analytics-4"
     },
     "scripts": {
-        "build": "npm ci --prefix packages/GA4Client && npm run build --prefix packages/GA4Client && npm ci --prefix packages/GA4Server && npm run build --prefix packages/GA4Server",
+        "build": "npm ci --prefix packages/GA4Client --ignore-scripts && npm run build --prefix packages/GA4Client && npm ci --prefix packages/GA4Server --ignore-scripts && npm run build --prefix packages/GA4Server",
         "test": "npm test --prefix packages/GA4Client && npm test --prefix packages/GA4Server"
     },
     "author": "mParticle Developers <developers@mparticle.com> (https://www.mparticle.com)",
