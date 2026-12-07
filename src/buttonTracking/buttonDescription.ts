@@ -578,7 +578,7 @@ function linkProductId(link: HTMLAnchorElement): string | undefined {
 // The first visible segment that names the last as a product id, when only
 // words without numbers or hidden parts sit between them.
 const PRODUCT_WORD = /^(?:p|product|products|dp|pd|item)$/i;
-const PRODUCT_ID = /^[0-9]+(?:_[0-9]+)*$/;
+const LINK_PATH_PRODUCT_ID = /^[0-9]+(?:_[0-9]+)*$/;
 
 // The page a link to another page of the site opens: its decoded path alone,
 // since an id in a path can point at one shopper. A segment holding a token,
@@ -626,7 +626,7 @@ function linkPath(link: HTMLAnchorElement): string | undefined {
     }
     const keepsId =
         word < last &&
-        PRODUCT_ID.test(masked[last]) &&
+        LINK_PATH_PRODUCT_ID.test(masked[last]) &&
         shownSegments
             .slice(word + 1, last)
             .every(segment => !/[#*]/.test(segment));
