@@ -31,6 +31,234 @@ var RESERVED_PRODUCT_KEYS = [
 
 var FORBIDDEN_PREFIXES = ['google_', 'firebase_', 'ga_'];
 var FORBIDDEN_CHARACTERS_REGEX = /[^a-zA-Z0-9_]/g;
+var GA_DISABLE_COORDINATOR_KEY = '__mpGaDisableCoordinator';
+var PAGE_CONSENT_DENIALS_KEY = '__mpGa4DeniedConsentOwners';
+
+function getPageDeniedConsentOwners() {
+    if (typeof window === 'undefined') {
+        return null;
+    }
+
+    window.GoogleAnalytics4Kit = window.GoogleAnalytics4Kit || {};
+    if (!Array.isArray(window.GoogleAnalytics4Kit[PAGE_CONSENT_DENIALS_KEY])) {
+        window.GoogleAnalytics4Kit[PAGE_CONSENT_DENIALS_KEY] = [];
+    }
+
+    return window.GoogleAnalytics4Kit[PAGE_CONSENT_DENIALS_KEY];
+}
+
+function setOwnerDeniedConsentProperties(
+    owner,
+    deniedPayload,
+    instanceName,
+    measurementId,
+    generation
+) {
+    var entries = getPageDeniedConsentOwners();
+    if (!entries) {
+        return false;
+    }
+
+    var index = -1;
+    for (var i = 0; i < entries.length; i++) {
+        if (entries[i].owner === owner) {
+            index = i;
+            break;
+        }
+    }
+
+    var keys = deniedPayload ? Object.keys(deniedPayload) : [];
+    if (keys.length === 0) {
+        if (index !== -1) {
+            entries.splice(index, 1);
+            return true;
+        }
+        return false;
+    }
+
+    var properties = {};
+    for (var j = 0; j < keys.length; j++) {
+        properties[keys[j]] = true;
+    }
+
+    if (index !== -1) {
+        entries[index].instanceName = instanceName;
+        entries[index].measurementId = measurementId;
+        entries[index].generation = generation;
+        entries[index].properties = properties;
+    } else {
+        entries.push({
+            owner: owner,
+            instanceName: instanceName,
+            measurementId: measurementId,
+            generation: generation,
+            properties: properties,
+        });
+    }
+    return true;
+}
+
+function retireObsoleteDeniedConsentOwners(instanceName, currentGeneration) {
+    if (typeof currentGeneration !== 'number') {
+        return false;
+    }
+
+    var entries = getPageDeniedConsentOwners();
+    if (!entries) {
+        return false;
+    }
+
+    var removed = false;
+    for (var i = entries.length - 1; i >= 0; i--) {
+        var entry = entries[i];
+        if (
+            entry.instanceName === instanceName &&
+            entry.generation !== currentGeneration
+        ) {
+            entries.splice(i, 1);
+            removed = true;
+        }
+    }
+
+    return removed;
+}
+
+function applyOtherOwnersDeniedConsent(owner, payload) {
+    var entries = getPageDeniedConsentOwners();
+    if (!entries || !payload) {
+        return payload;
+    }
+
+    var keys = Object.keys(payload);
+    for (var i = 0; i < entries.length; i++) {
+        if (entries[i].owner === owner) {
+            continue;
+        }
+        var deniedProps = entries[i].properties;
+        for (var j = 0; j < keys.length; j++) {
+            if (deniedProps[keys[j]]) {
+                payload[keys[j]] = 'denied';
+            }
+        }
+    }
+
+    return payload;
+}
+
+function getGaDisableCoordinator(measurementId, createIfMissing) {
+    if (
+        !measurementId ||
+        typeof window === 'undefined' ||
+        typeof Object.getOwnPropertyDescriptor !== 'function' ||
+        typeof Object.defineProperty !== 'function'
+    ) {
+        return null;
+    }
+
+    var key = 'ga-disable-' + measurementId;
+    var descriptor = Object.getOwnPropertyDescriptor(window, key);
+
+    if (
+        descriptor &&
+        descriptor.get &&
+        descriptor.get[GA_DISABLE_COORDINATOR_KEY]
+    ) {
+        return descriptor.get[GA_DISABLE_COORDINATOR_KEY];
+    }
+
+    if (!createIfMissing) {
+        return null;
+    }
+
+    if (descriptor && !descriptor.configurable) {
+        return null;
+    }
+
+    var hasExternalAccessor = Boolean(
+        descriptor && (descriptor.get || descriptor.set)
+    );
+    var externalGet = hasExternalAccessor ? descriptor.get : null;
+    var externalSet = hasExternalAccessor ? descriptor.set : null;
+    var externalDisabled = hasExternalAccessor ? false : Boolean(window[key]);
+    var disablingOwners = [];
+
+    var coordinator = {
+        setOwnerDisabled: function(
+            owner,
+            isDisabled,
+            instanceName,
+            generation
+        ) {
+            var index = -1;
+            for (var i = 0; i < disablingOwners.length; i++) {
+                if (disablingOwners[i].owner === owner) {
+                    index = i;
+                    break;
+                }
+            }
+            if (isDisabled) {
+                if (index === -1) {
+                    disablingOwners.push({
+                        owner: owner,
+                        instanceName: instanceName,
+                        generation: generation,
+                    });
+                } else {
+                    disablingOwners[index].instanceName = instanceName;
+                    disablingOwners[index].generation = generation;
+                }
+            } else if (index !== -1) {
+                disablingOwners.splice(index, 1);
+            }
+        },
+        retireObsoleteOwners: function(instanceName, currentGeneration) {
+            if (typeof currentGeneration !== 'number') {
+                return false;
+            }
+            var removed = false;
+            for (var i = disablingOwners.length - 1; i >= 0; i--) {
+                var entry = disablingOwners[i];
+                if (
+                    entry.instanceName === instanceName &&
+                    entry.generation !== currentGeneration
+                ) {
+                    disablingOwners.splice(i, 1);
+                    removed = true;
+                }
+            }
+            return removed;
+        },
+    };
+
+    var getter = function() {
+        var isExternallyDisabled = externalGet
+            ? Boolean(externalGet.call(window))
+            : externalDisabled;
+        return Boolean(isExternallyDisabled || disablingOwners.length > 0);
+    };
+    getter[GA_DISABLE_COORDINATOR_KEY] = coordinator;
+
+    var setter = function(value) {
+        if (externalSet) {
+            externalSet.call(window, value);
+        }
+        if (!externalGet) {
+            externalDisabled = Boolean(value);
+        }
+    };
+
+    try {
+        Object.defineProperty(window, key, {
+            configurable: true,
+            enumerable: true,
+            get: getter,
+            set: setter,
+        });
+        return coordinator;
+    } catch (e) {
+        return null;
+    }
+}
 
 function truncateString(string, limit) {
     return !!string && string.length > limit
@@ -46,11 +274,31 @@ function Common() {
     this.consentMappings = [];
     this.consentPayloadDefaults = {};
     this.consentPayloadAsString = '';
+    this.sentConsentProperties = {};
+    this.isConsentRevoked = false;
+    this.ownerId = {};
+    this.ownerInstanceName = null;
+    this.ownerInitGeneration = null;
+    this.isInitialOptOut = false;
+    this.initConsentUser = undefined;
+    this.registeredGaDisableOwnerKey = null;
+    this.registeredGaDisableMeasurementId = null;
+    this.registeredDeniedConsentOwnerKey = null;
 
     this.consentHandler = new ConsentHandler(this);
 }
 
 Common.prototype.forwarderSettings = null;
+
+Common.prototype.getOwnerInstanceName = function() {
+    return typeof this.ownerInstanceName === 'string' && this.ownerInstanceName
+        ? this.ownerInstanceName
+        : 'default_instance';
+};
+
+Common.prototype.getOwnerKey = function() {
+    return this.ownerId;
+};
 
 Common.prototype.mergeObjects = function() {
     var resObj = {};
@@ -145,6 +393,17 @@ Common.prototype.getEventConsentState = function(eventConsentState) {
         : {};
 };
 
+Common.prototype.recordSentConsentProperties = function(consentPayload) {
+    if (!consentPayload || typeof consentPayload !== 'object') {
+        return;
+    }
+
+    var keys = Object.keys(consentPayload);
+    for (var i = 0; i < keys.length; i++) {
+        this.sentConsentProperties[keys[i]] = true;
+    }
+};
+
 Common.prototype.maybeSendConsentUpdateToGoogle = function(consentState) {
     // If consent payload is empty,
     // we never sent an initial default consent state
@@ -158,20 +417,266 @@ Common.prototype.maybeSendConsentUpdateToGoogle = function(consentState) {
             consentState,
             this.consentMappings
         );
+        applyOtherOwnersDeniedConsent(
+            this.getOwnerKey(),
+            updatedConsentPayload
+        );
 
         var eventConsentAsString = JSON.stringify(updatedConsentPayload);
 
         if (eventConsentAsString !== this.consentPayloadAsString) {
             gtag('consent', 'update', updatedConsentPayload);
             this.consentPayloadAsString = eventConsentAsString;
+            this.recordSentConsentProperties(updatedConsentPayload);
+            return true;
+        }
+    }
+    return false;
+};
+
+Common.prototype.sendRestoredConsentUpdate = function(consentState) {
+    if (typeof window === 'undefined' || typeof window.gtag !== 'function') {
+        return;
+    }
+
+    var hasMappings = this.consentMappings && this.consentMappings.length > 0;
+    var hasDefaults = !this.isEmpty(this.consentPayloadDefaults);
+
+    if (hasMappings || hasDefaults) {
+        var updatedConsentPayload = this.consentHandler.generateConsentStatePayloadFromMappings(
+            consentState,
+            this.consentMappings
+        );
+        applyOtherOwnersDeniedConsent(
+            this.getOwnerKey(),
+            updatedConsentPayload
+        );
+
+        if (!this.isEmpty(updatedConsentPayload)) {
+            window.gtag('consent', 'update', updatedConsentPayload);
+            this.consentPayloadAsString = JSON.stringify(updatedConsentPayload);
+            this.recordSentConsentProperties(updatedConsentPayload);
         }
     }
 };
 
 Common.prototype.sendDefaultConsentPayloadToGoogle = function(consentPayload) {
     this.consentPayloadAsString = JSON.stringify(consentPayload);
+    this.recordSentConsentProperties(consentPayload);
 
     gtag('consent', 'default', consentPayload);
+};
+
+Common.prototype.clearDeniedConsentOwnership = function() {
+    var ownerKey = this.getOwnerKey();
+    var removed = setOwnerDeniedConsentProperties(ownerKey, null);
+    if (
+        this.registeredDeniedConsentOwnerKey !== null &&
+        this.registeredDeniedConsentOwnerKey !== ownerKey
+    ) {
+        if (
+            setOwnerDeniedConsentProperties(
+                this.registeredDeniedConsentOwnerKey,
+                null
+            )
+        ) {
+            removed = true;
+        }
+    }
+    this.registeredDeniedConsentOwnerKey = null;
+    return removed;
+};
+
+Common.prototype.retireObsoleteOwners = function() {
+    var currentGeneration = this.ownerInitGeneration;
+    var measurementId =
+        this.forwarderSettings && this.forwarderSettings.measurementId;
+    if (typeof currentGeneration !== 'number' || !measurementId) {
+        return false;
+    }
+
+    var instanceName = this.getOwnerInstanceName();
+    var coordinator = getGaDisableCoordinator(measurementId, false);
+    if (coordinator && typeof coordinator.retireObsoleteOwners === 'function') {
+        coordinator.retireObsoleteOwners(instanceName, currentGeneration);
+    }
+
+    return retireObsoleteDeniedConsentOwners(instanceName, currentGeneration);
+};
+
+Common.prototype.disableGaCollection = function(throwOnFailure) {
+    var measurementId =
+        this.forwarderSettings && this.forwarderSettings.measurementId;
+    var ownerKey = this.getOwnerKey();
+    this.registeredGaDisableOwnerKey = ownerKey;
+    this.registeredGaDisableMeasurementId = measurementId || null;
+    var coordinator = getGaDisableCoordinator(measurementId, true);
+    if (coordinator) {
+        coordinator.setOwnerDisabled(
+            ownerKey,
+            true,
+            this.getOwnerInstanceName(),
+            this.ownerInitGeneration
+        );
+    } else if (measurementId && typeof window !== 'undefined') {
+        var windowKey = 'ga-disable-' + measurementId;
+        if (!window[windowKey]) {
+            try {
+                window[windowKey] = true;
+            } catch (e) {
+                if (throwOnFailure) {
+                    throw e;
+                }
+            }
+            if (!window[windowKey] && throwOnFailure) {
+                throw new Error('Unable to set ' + windowKey);
+            }
+        }
+    }
+};
+
+Common.prototype.clearGaDisableOwnership = function() {
+    var currentMeasurementId =
+        this.forwarderSettings && this.forwarderSettings.measurementId;
+    var ownerKey = this.getOwnerKey();
+    var targets = [];
+    if (currentMeasurementId) {
+        targets.push({
+            ownerKey: ownerKey,
+            measurementId: currentMeasurementId,
+        });
+    }
+    if (
+        this.registeredGaDisableOwnerKey !== null &&
+        this.registeredGaDisableMeasurementId &&
+        (this.registeredGaDisableOwnerKey !== ownerKey ||
+            this.registeredGaDisableMeasurementId !== currentMeasurementId)
+    ) {
+        targets.push({
+            ownerKey: this.registeredGaDisableOwnerKey,
+            measurementId: this.registeredGaDisableMeasurementId,
+        });
+    }
+
+    for (var i = 0; i < targets.length; i++) {
+        var keyToClear = targets[i].ownerKey;
+        var measurementId = targets[i].measurementId;
+        var coordinator = getGaDisableCoordinator(measurementId, false);
+        if (coordinator) {
+            coordinator.setOwnerDisabled(keyToClear, false);
+        }
+        // When no coordinator can be installed (for example, a non-configurable
+        // disable property), preserve disablement conservatively because
+        // external writes cannot be distinguished from the kit's own writes.
+    }
+
+    this.registeredGaDisableOwnerKey = null;
+    this.registeredGaDisableMeasurementId = null;
+};
+
+Common.prototype.revokeConsent = function(user) {
+    var ownerKey = this.getOwnerKey();
+    var measurementId =
+        this.forwarderSettings && this.forwarderSettings.measurementId;
+    this.registeredDeniedConsentOwnerKey = ownerKey;
+    var disableError = null;
+    try {
+        this.disableGaCollection(true);
+    } catch (e) {
+        disableError = e;
+    }
+
+    var deniedPayload =
+        arguments.length > 0
+            ? this.consentHandler.getRevokedConsentPayload(user)
+            : this.consentHandler.getRevokedConsentPayload();
+
+    setOwnerDeniedConsentProperties(
+        ownerKey,
+        deniedPayload,
+        this.getOwnerInstanceName(),
+        measurementId || null,
+        this.ownerInitGeneration
+    );
+
+    if (
+        !this.isEmpty(deniedPayload) &&
+        typeof window !== 'undefined' &&
+        typeof window.gtag === 'function'
+    ) {
+        var deniedPayloadAsString = JSON.stringify(deniedPayload);
+
+        if (
+            !this.isConsentRevoked ||
+            deniedPayloadAsString !== this.consentPayloadAsString
+        ) {
+            window.gtag('consent', 'update', deniedPayload);
+            this.consentPayloadAsString = deniedPayloadAsString;
+            this.recordSentConsentProperties(deniedPayload);
+        }
+    }
+
+    if (disableError) {
+        throw disableError;
+    }
+
+    this.isConsentRevoked = true;
+};
+
+Common.prototype.restoreConsent = function(user) {
+    var wasRevoked = this.isConsentRevoked;
+    this.clearGaDisableOwnership();
+
+    var hasMappings = this.consentMappings && this.consentMappings.length > 0;
+    var hasDefaults = !this.isEmpty(this.consentPayloadDefaults);
+
+    if (typeof window === 'undefined') {
+        this.isConsentRevoked = false;
+        this.clearDeniedConsentOwnership();
+        return;
+    }
+
+    if (typeof window.gtag !== 'function') {
+        if (hasMappings || hasDefaults) {
+            throw new Error('window.gtag is not available to restore consent');
+        }
+        this.isConsentRevoked = false;
+        this.clearDeniedConsentOwnership();
+        return;
+    }
+
+    this.isConsentRevoked = false;
+    var hadDeniedConsent = this.clearDeniedConsentOwnership();
+
+    var consentState =
+        arguments.length > 0
+            ? this.consentHandler.getUserConsentState(user)
+            : this.consentHandler.getUserConsentState();
+
+    if (hasMappings || hasDefaults) {
+        var updatedConsentPayload = this.consentHandler.generateConsentStatePayloadFromMappings(
+            consentState,
+            this.consentMappings
+        );
+        applyOtherOwnersDeniedConsent(
+            this.getOwnerKey(),
+            updatedConsentPayload
+        );
+
+        if (!this.isEmpty(updatedConsentPayload)) {
+            var updatedAsString = JSON.stringify(updatedConsentPayload);
+
+            if (
+                wasRevoked ||
+                hadDeniedConsent ||
+                updatedAsString !== this.consentPayloadAsString
+            ) {
+                window.gtag('consent', 'update', updatedConsentPayload);
+                this.consentPayloadAsString = updatedAsString;
+                this.recordSentConsentProperties(updatedConsentPayload);
+            }
+        }
+    }
 };
 
 Common.prototype.truncateEventName = function(eventName) {

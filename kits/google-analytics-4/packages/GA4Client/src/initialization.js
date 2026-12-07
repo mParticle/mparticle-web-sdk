@@ -31,6 +31,19 @@ var initialization = {
         window.GoogleAnalytics4Kit = window.GoogleAnalytics4Kit || {};
 
         common.forwarderSettings = forwarderSettings;
+        var hadStaleDeniedConsent = false;
+        if (common.isInitialOptOut) {
+            common.disableGaCollection();
+            common.retireObsoleteOwners();
+        } else {
+            common.clearGaDisableOwnership();
+            hadStaleDeniedConsent = common.clearDeniedConsentOwnership();
+            if (common.retireObsoleteOwners()) {
+                hadStaleDeniedConsent = true;
+            }
+        }
+        common.isConsentRevoked = false;
+        common.sentConsentProperties = {};
         common.forwarderSettings.enableDataCleansing =
             common.forwarderSettings.enableDataCleansing === 'True';
         var measurementId = forwarderSettings.measurementId;
@@ -107,7 +120,12 @@ var initialization = {
         var defaultConsentPayload = common.cloneObject(
             common.consentPayloadDefaults
         );
-        var updatedConsentState = common.consentHandler.getUserConsentState();
+        var updatedConsentState =
+            typeof common.initConsentUser !== 'undefined'
+                ? common.consentHandler.getUserConsentState(
+                      common.initConsentUser
+                  )
+                : common.consentHandler.getUserConsentState();
         var updatedDefaultConsentPayload = common.consentHandler.generateConsentStatePayloadFromMappings(
             updatedConsentState,
             common.consentMappings
@@ -124,9 +142,48 @@ var initialization = {
             );
         }
 
-        common.maybeSendConsentUpdateToGoogle(updatedConsentState);
+        if (!common.isInitialOptOut) {
+            var sentConsentUpdate = common.maybeSendConsentUpdateToGoogle(
+                updatedConsentState
+            );
+            if (hadStaleDeniedConsent && !sentConsentUpdate) {
+                common.sendRestoredConsentUpdate(updatedConsentState);
+            }
+        }
 
         return isInitialized;
+    },
+
+    setOptOut: function(isOptingOut, common, user) {
+        if (!common) {
+            return;
+        }
+
+        if (isOptingOut) {
+            if (arguments.length >= 3) {
+                common.revokeConsent(user);
+            } else {
+                common.revokeConsent();
+            }
+        } else {
+            if (arguments.length >= 3) {
+                common.restoreConsent(user);
+            } else {
+                common.restoreConsent();
+            }
+        }
+    },
+
+    onConsentChanged: function(user, isActive, common) {
+        if (!common) {
+            return;
+        }
+
+        if (isActive) {
+            common.restoreConsent(user);
+        } else {
+            common.revokeConsent(user);
+        }
     },
 };
 

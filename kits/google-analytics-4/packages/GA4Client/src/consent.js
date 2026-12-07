@@ -28,24 +28,98 @@ function ConsentHandler(common) {
     this.common = common || {};
 }
 
-ConsentHandler.prototype.getUserConsentState = function() {
+ConsentHandler.prototype.getUserConsentState = function(user) {
     var userConsentState = {};
+    var currentUser = user;
 
-    if (mParticle.Identity && mParticle.Identity.getCurrentUser) {
-        var currentUser = mParticle.Identity.getCurrentUser();
+    if (
+        typeof user === 'undefined' &&
+        typeof mParticle !== 'undefined' &&
+        mParticle.Identity &&
+        mParticle.Identity.getCurrentUser
+    ) {
+        currentUser = mParticle.Identity.getCurrentUser();
+    }
 
-        if (!currentUser) {
-            return {};
-        }
+    if (!currentUser || !currentUser.getConsentState) {
+        return {};
+    }
 
-        var consentState = mParticle.Identity.getCurrentUser().getConsentState();
+    var consentState = currentUser.getConsentState();
 
-        if (consentState && consentState.getGDPRConsentState) {
-            userConsentState = consentState.getGDPRConsentState();
-        }
+    if (consentState && consentState.getGDPRConsentState) {
+        userConsentState = consentState.getGDPRConsentState();
     }
 
     return userConsentState;
+};
+
+ConsentHandler.prototype.getRevokedConsentPayload = function(user) {
+    var payload = {};
+    var i;
+    var key;
+
+    if (this.common.consentPayloadDefaults) {
+        var defaultKeys = Object.keys(this.common.consentPayloadDefaults);
+        for (i = 0; i < defaultKeys.length; i++) {
+            key = defaultKeys[i];
+            if (googleConsentProperties.indexOf(key) !== -1) {
+                payload[key] = googleConsentValues.Denied;
+            }
+        }
+    }
+
+    if (this.common.sentConsentProperties) {
+        var sentKeys = Object.keys(this.common.sentConsentProperties);
+        for (i = 0; i < sentKeys.length; i++) {
+            key = sentKeys[i];
+            if (googleConsentProperties.indexOf(key) !== -1) {
+                payload[key] = googleConsentValues.Denied;
+            }
+        }
+    }
+
+    if (this.common.consentPayloadAsString) {
+        try {
+            var previousPayload = JSON.parse(
+                this.common.consentPayloadAsString
+            );
+            if (previousPayload && typeof previousPayload === 'object') {
+                var previousKeys = Object.keys(previousPayload);
+                for (i = 0; i < previousKeys.length; i++) {
+                    key = previousKeys[i];
+                    if (googleConsentProperties.indexOf(key) !== -1) {
+                        payload[key] = googleConsentValues.Denied;
+                    }
+                }
+            }
+        } catch (e) {
+            // Ignore malformed prior consent payload string
+        }
+    }
+
+    var mappings = this.common.consentMappings;
+    if (mappings && mappings.length > 0) {
+        var consentState =
+            arguments.length > 0
+                ? this.getUserConsentState(user)
+                : this.getUserConsentState();
+
+        for (i = 0; i < mappings.length; i++) {
+            var mappingEntry = mappings[i];
+            var mpMappedConsentName = mappingEntry.map.toLowerCase();
+            var googleMappedConsentName = mappingEntry.value;
+
+            if (
+                consentState[mpMappedConsentName] &&
+                googleConsentProperties.indexOf(googleMappedConsentName) !== -1
+            ) {
+                payload[googleMappedConsentName] = googleConsentValues.Denied;
+            }
+        }
+    }
+
+    return payload;
 };
 
 ConsentHandler.prototype.getConsentSettings = function() {
