@@ -28,8 +28,8 @@ import Store, { IStore } from './store';
 import { Logger } from './logger';
 import Persistence from './persistence';
 import Events from './events';
-import Forwarders from './forwarders';
-import { IForwarders } from './forwarders.interfaces';
+import Forwarders, { applyForwarderOptOut } from './forwarders';
+import { ConfiguredKit, IForwarders } from './forwarders.interfaces';
 import ServerModel, { IServerModel } from './serverModel';
 import ForwardingStatsUploader, {
     IForwardingStatsUploader,
@@ -1159,26 +1159,41 @@ export default function mParticleInstance(this: IMParticleWebSDKInstance, instan
             self._RoktManager.discardCheckoutIntents();
         } else if (self._Helpers.canLog()) {
             const currentUser = self.Identity.getCurrentUser();
-            self._Forwarders.initForwarders(
-                currentUser
-                    ? currentUser.getUserIdentities().userIdentities
-                    : {},
-                self._APIClient.prepareForwardingStats
-            );
+            (self._Store as any)._inSetOptOut = true;
+            try {
+                self._Forwarders.initForwarders(
+                    currentUser
+                        ? currentUser.getUserIdentities().userIdentities
+                        : {},
+                    self._APIClient.prepareForwardingStats
+                );
+            } finally {
+                delete (self._Store as any)._inSetOptOut;
+            }
         }
 
         self._Events.logOptOut();
         self._Persistence.update();
 
-        if (self._Store.activeForwarders.length) {
-            self._Store.activeForwarders.forEach(function(forwarder) {
-                if (forwarder.setOptOut) {
-                    const result = forwarder.setOptOut(isOptingOut);
-
-                    if (result) {
-                        self.Logger.verbose(result);
-                    }
+        const targetForwarders: ConfiguredKit[] = [];
+        const activeForwarders = self._Store.activeForwarders || [];
+        activeForwarders.forEach(function(forwarder) {
+            targetForwarders.push(forwarder);
+        });
+        if (isOptingOut && self._Store.configuredForwarders) {
+            self._Store.configuredForwarders.forEach(function(forwarder) {
+                if (
+                    forwarder.initialized &&
+                    targetForwarders.indexOf(forwarder) === -1
+                ) {
+                    targetForwarders.push(forwarder);
                 }
+            });
+        }
+        if (targetForwarders.length) {
+            const currentUser = self.Identity.getCurrentUser();
+            targetForwarders.forEach(function(forwarder) {
+                applyForwarderOptOut(self, forwarder, currentUser, isOptingOut);
             });
         }
     };

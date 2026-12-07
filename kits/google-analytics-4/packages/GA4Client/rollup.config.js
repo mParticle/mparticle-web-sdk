@@ -19,8 +19,7 @@ const production = {
 };
 
 const testEndToEnd = {
-    input:
-        './node_modules/@mparticle/web-kit-wrapper/end-to-end-testapp/index.js',
+    input: 'test/end-to-end-testapp/index.js',
     output: {
         exports: 'named',
         strict: true,

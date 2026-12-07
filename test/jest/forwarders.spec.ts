@@ -4,7 +4,9 @@ import KitBlocker from '../../src/kitBlocking';
 import KitFilterHelper from '../../src/kitFilterHelper';
 import { IMParticleUser } from '../../src/identity-user-interfaces';
 import { IdentityType } from '../../src/types';
-import { IMParticleWebSDKInstance } from '../../src/mp-instance';
+import mParticleInstance, {
+    IMParticleWebSDKInstance,
+} from '../../src/mp-instance';
 import { ConfiguredKit, IForwarders } from '../../src/forwarders.interfaces';
 import { KitBlockerDataPlan } from '../../src/sdkRuntimeModels';
 import { Dictionary } from '../../src/utils';
@@ -297,6 +299,1305 @@ describe('Forwarders kit blocking', () => {
                     userWithAttributes(attributes)
                 )
             ).toBe(true);
+        });
+    });
+
+    describe('onConsentChanged', () => {
+        it('should call onConsentChanged(user, false) when an initialized forwarder is filtered out by consent', () => {
+            const kit = createRecordingKit();
+            kit.onConsentChanged = jest.fn();
+            const mpInstance = createMpInstance(kit);
+            mpInstance._Store.activeForwarders = [];
+            const forwarders = createForwarders(mpInstance);
+
+            // First pass initializes the kit while consent is granted.
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(kit.initialized).toBe(true);
+            expect(mpInstance._Store.activeForwarders).toEqual([kit]);
+            expect(kit.onConsentChanged).not.toHaveBeenCalled();
+
+            // Withdraw consent: kit is dropped from activeForwarders and notified.
+            mpInstance._Consent.isEnabledForUserConsent = () => false;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+            expect(kit.onConsentChanged).toHaveBeenCalledTimes(1);
+            expect(kit.onConsentChanged).toHaveBeenCalledWith(null, false);
+        });
+
+        it('should not call onConsentChanged for a forwarder that was never initialized', () => {
+            const kit = createRecordingKit();
+            kit.onConsentChanged = jest.fn();
+            const mpInstance = createMpInstance(kit);
+            mpInstance._Store.activeForwarders = [];
+            mpInstance._Consent.isEnabledForUserConsent = () => false;
+
+            createForwarders(mpInstance).initForwarders(
+                userIdentitiesByName,
+                jest.fn()
+            );
+
+            expect(kit.initialized).toBe(false);
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+            expect(kit.onConsentChanged).not.toHaveBeenCalled();
+        });
+
+        it('should call onConsentChanged(user, true) when consent is granted again for an initialized forwarder', () => {
+            const kit = createRecordingKit();
+            kit.onConsentChanged = jest.fn();
+            const mpInstance = createMpInstance(kit);
+            mpInstance._Store.activeForwarders = [];
+            const forwarders = createForwarders(mpInstance);
+
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+
+            mpInstance._Consent.isEnabledForUserConsent = () => false;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+
+            mpInstance._Consent.isEnabledForUserConsent = () => true;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+
+            expect(mpInstance._Store.activeForwarders).toEqual([kit]);
+            expect(kit.onConsentChanged).toHaveBeenCalledTimes(2);
+            expect(kit.onConsentChanged).toHaveBeenNthCalledWith(1, null, false);
+            expect(kit.onConsentChanged).toHaveBeenNthCalledWith(2, null, true);
+        });
+
+        it('should not call onConsentChanged on a second pass when consent is unchanged', () => {
+            const kit = createRecordingKit();
+            kit.onConsentChanged = jest.fn();
+            const mpInstance = createMpInstance(kit);
+            mpInstance._Store.activeForwarders = [];
+            const forwarders = createForwarders(mpInstance);
+
+            // First pass initializes the kit while consent is granted.
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(kit.onConsentChanged).not.toHaveBeenCalled();
+
+            // Second pass with unchanged granted consent makes no call.
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([kit]);
+            expect(kit.onConsentChanged).not.toHaveBeenCalled();
+
+            // Withdraw consent: fires once on active -> inactive transition.
+            mpInstance._Consent.isEnabledForUserConsent = () => false;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(kit.onConsentChanged).toHaveBeenCalledTimes(1);
+
+            // Second pass while consent stays withdrawn makes no additional call.
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+            expect(kit.onConsentChanged).toHaveBeenCalledTimes(1);
+
+            // Re-grant consent: fires once on inactive -> active transition.
+            mpInstance._Consent.isEnabledForUserConsent = () => true;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(kit.onConsentChanged).toHaveBeenCalledTimes(2);
+
+            // Another pass with unchanged granted consent makes no additional call.
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([kit]);
+            expect(kit.onConsentChanged).toHaveBeenCalledTimes(2);
+        });
+
+        it('should not call onConsentChanged(user, true) on consent re-grant while SDK opt-out is active', () => {
+            const kit = createRecordingKit();
+            kit.onConsentChanged = jest.fn();
+            const mpInstance = createMpInstance(kit);
+            mpInstance._Store.activeForwarders = [];
+            const forwarders = createForwarders(mpInstance);
+
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+
+            mpInstance._Consent.isEnabledForUserConsent = () => false;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(kit.onConsentChanged).toHaveBeenCalledTimes(1);
+
+            // Opt-out active: re-granting consent should not re-enable kit collection.
+            mpInstance._Store.isEnabled = false;
+            mpInstance._Consent.isEnabledForUserConsent = () => true;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(kit.onConsentChanged).toHaveBeenCalledTimes(1);
+        });
+
+        it('should isolate exceptions thrown by onConsentChanged, log an error, and retry on the next pass', () => {
+            let shouldThrow = true;
+            const throwingKit = createRecordingKit();
+            throwingKit.id = 1;
+            throwingKit.initialized = true;
+            throwingKit.onConsentChanged = jest.fn(() => {
+                if (shouldThrow) {
+                    throw new Error('consent hook failure');
+                }
+            });
+
+            const healthyKit = createRecordingKit();
+            healthyKit.id = 2;
+            healthyKit.initialized = true;
+            healthyKit.onConsentChanged = jest.fn();
+
+            const mpInstance = createMpInstance(throwingKit);
+            mpInstance._Store.configuredForwarders = [throwingKit, healthyKit];
+            mpInstance._Store.activeForwarders = [throwingKit, healthyKit];
+            mpInstance._Consent.isEnabledForUserConsent = () => false;
+
+            const forwarders = createForwarders(mpInstance);
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+            expect(throwingKit.onConsentChanged).toHaveBeenCalledTimes(1);
+            expect(healthyKit.onConsentChanged).toHaveBeenCalledTimes(1);
+            expect(mpInstance.Logger.error).toHaveBeenCalled();
+
+            // Next pass with unchanged withdrawn consent retries only the failed kit.
+            shouldThrow = false;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(throwingKit.onConsentChanged).toHaveBeenCalledTimes(2);
+            expect(healthyKit.onConsentChanged).toHaveBeenCalledTimes(1);
+
+            // Once the retry succeeds, subsequent unchanged passes make no call.
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(throwingKit.onConsentChanged).toHaveBeenCalledTimes(2);
+        });
+
+        it('should treat an error object returned by onConsentChanged as a retryable failure', () => {
+            let shouldFail = true;
+            const kit = createRecordingKit();
+            kit.initialized = true;
+            kit.onConsentChanged = jest.fn(() => {
+                if (shouldFail) {
+                    return { error: 'Error calling onConsentChanged on forwarder GA4' };
+                }
+                return 'Successfully called onConsentChanged on forwarder GA4';
+            });
+
+            const mpInstance = createMpInstance(kit);
+            mpInstance._Store.configuredForwarders = [kit];
+            mpInstance._Store.activeForwarders = [kit];
+            mpInstance._Consent.isEnabledForUserConsent = () => false;
+
+            const forwarders = createForwarders(mpInstance);
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(kit.onConsentChanged).toHaveBeenCalledTimes(1);
+            expect(mpInstance.Logger.error).toHaveBeenCalled();
+
+            // Next pass with unchanged withdrawn consent retries the error-object failure.
+            shouldFail = false;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(kit.onConsentChanged).toHaveBeenCalledTimes(2);
+
+            // Once succeeded, subsequent unchanged passes make no call.
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(kit.onConsentChanged).toHaveBeenCalledTimes(2);
+        });
+
+        it('should still notify onConsentChanged(user, false) when consent is withdrawn after excludeAnonymousUser dropped the kit', () => {
+            let isLoggedIn = true;
+            const kit = createRecordingKit();
+            kit.excludeAnonymousUser = true;
+            kit.onConsentChanged = jest.fn();
+
+            const mpInstance = createMpInstance(kit);
+            mpInstance._Store.activeForwarders = [];
+            const currentUser = mpInstance.Identity.getCurrentUser();
+            currentUser.isLoggedIn = () => isLoggedIn;
+
+            const forwarders = createForwarders(mpInstance);
+
+            // Pass 1: logged-in, consented -> kit initializes and is active.
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(kit.initialized).toBe(true);
+            expect(mpInstance._Store.activeForwarders).toEqual([kit]);
+            expect(kit.onConsentChanged).not.toHaveBeenCalled();
+
+            // Pass 2: user logs out -> kit dropped by excludeAnonymousUser while consent stays granted.
+            isLoggedIn = false;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+            expect(kit.onConsentChanged).not.toHaveBeenCalled();
+
+            // Pass 3: consent is withdrawn while kit is already absent from activeForwarders.
+            mpInstance._Consent.isEnabledForUserConsent = () => false;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+            expect(kit.onConsentChanged).toHaveBeenCalledTimes(1);
+            expect(kit.onConsentChanged).toHaveBeenCalledWith(null, false);
+
+            // Pass 4: consent re-granted while user is still anonymous does not re-enable kit yet.
+            mpInstance._Consent.isEnabledForUserConsent = () => true;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+            expect(kit.onConsentChanged).toHaveBeenCalledTimes(1);
+
+            // Pass 5: user logs back in with consent granted -> kit re-enabled once.
+            isLoggedIn = true;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([kit]);
+            expect(kit.onConsentChanged).toHaveBeenCalledTimes(2);
+            expect(kit.onConsentChanged).toHaveBeenNthCalledWith(2, null, true);
+        });
+
+        it('should still notify onConsentChanged(user, false) when consent is withdrawn after a user-attribute filter dropped the kit', () => {
+            let currentAttributes: Dictionary = { plan: 'pro' };
+            const kit = createRecordingKit();
+            kit.filteringUserAttributeValue = {
+                userAttributeName: KitFilterHelper.hashAttributeConditionalForwarding(
+                    'plan'
+                ),
+                userAttributeValue: KitFilterHelper.hashAttributeConditionalForwarding(
+                    'pro'
+                ),
+                includeOnMatch: true,
+            };
+            kit.onConsentChanged = jest.fn();
+
+            const mpInstance = createMpInstance(kit);
+            mpInstance._Store.activeForwarders = [];
+            const currentUser = mpInstance.Identity.getCurrentUser();
+            currentUser.getAllUserAttributes = () => ({ ...currentAttributes });
+
+            const forwarders = createForwarders(mpInstance);
+
+            // Pass 1: attribute matches and consent granted -> kit initializes.
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(kit.initialized).toBe(true);
+            expect(mpInstance._Store.activeForwarders).toEqual([kit]);
+
+            // Pass 2: attribute no longer matches -> dropped from activeForwarders without consent change.
+            currentAttributes = { plan: 'free' };
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+            expect(kit.onConsentChanged).not.toHaveBeenCalled();
+
+            // Pass 3: consent withdrawn while filtered out by user attributes -> still notifies withdrawal.
+            mpInstance._Consent.isEnabledForUserConsent = () => false;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(kit.onConsentChanged).toHaveBeenCalledTimes(1);
+            expect(kit.onConsentChanged).toHaveBeenCalledWith(null, false);
+
+            // Pass 4: repeated pass with consent still withdrawn makes no duplicate call.
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(kit.onConsentChanged).toHaveBeenCalledTimes(1);
+
+            // Pass 5: attribute matches again and consent is restored -> kit re-enabled.
+            currentAttributes = { plan: 'pro' };
+            mpInstance._Consent.isEnabledForUserConsent = () => true;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([kit]);
+            expect(kit.onConsentChanged).toHaveBeenCalledTimes(2);
+            expect(kit.onConsentChanged).toHaveBeenNthCalledWith(2, null, true);
+        });
+
+        it('should not fire spurious onConsentChanged calls when another filter drops and restores a kit without consent changing', () => {
+            let isLoggedIn = true;
+            const kit = createRecordingKit();
+            kit.excludeAnonymousUser = true;
+            kit.onConsentChanged = jest.fn();
+
+            const mpInstance = createMpInstance(kit);
+            mpInstance._Store.activeForwarders = [];
+            mpInstance.Identity.getCurrentUser().isLoggedIn = () => isLoggedIn;
+
+            const forwarders = createForwarders(mpInstance);
+
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            isLoggedIn = false;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            isLoggedIn = true;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+
+            expect(mpInstance._Store.activeForwarders).toEqual([kit]);
+            expect(kit.onConsentChanged).not.toHaveBeenCalled();
+        });
+
+        it('should start kits disabled via setOptOut(true, consentUser) on first init when persisted opt-out is active', () => {
+            const kit = createRecordingKit();
+            const setOptOutSpy = jest.fn();
+            kit.setOptOut = setOptOutSpy;
+            kit.onConsentChanged = jest.fn();
+
+            const mpInstance = createMpInstance(kit);
+            mpInstance._Store.activeForwarders = [];
+            mpInstance._Store.isEnabled = false;
+            const currentUser = mpInstance.Identity.getCurrentUser();
+            (currentUser as any).getConsentState = () => ({
+                getGDPRConsentState: () => ({
+                    analytics: { Consented: true },
+                }),
+            });
+
+            const forwarders = createForwarders(mpInstance);
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+
+            expect(kit.initialized).toBe(true);
+            expect(mpInstance._Store.activeForwarders).toEqual([kit]);
+            expect(setOptOutSpy).toHaveBeenCalledTimes(1);
+            const [isOptingOutArg, consentUserArg] = setOptOutSpy.mock.calls[0];
+            expect(isOptingOutArg).toBe(true);
+            expect(consentUserArg).not.toBeNull();
+            expect(
+                consentUserArg.getConsentState().getGDPRConsentState()
+            ).toEqual({
+                analytics: { Consented: true },
+            });
+            expect((consentUserArg as any).getAllUserAttributes).toBeUndefined();
+            expect(kit.onConsentChanged).not.toHaveBeenCalled();
+
+            // Subsequent pass while still opted out does not re-enable or re-call setOptOut.
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(setOptOutSpy).toHaveBeenCalledTimes(1);
+            expect(kit.onConsentChanged).not.toHaveBeenCalled();
+        });
+
+        it('should isolate errors from setOptOut(true) during persisted opt-out first init so other kits still initialize', () => {
+            const throwingKit = createRecordingKit();
+            throwingKit.id = 1;
+            throwingKit.setOptOut = jest.fn(() => {
+                throw new Error('setOptOut failure');
+            });
+
+            const healthyKit = createRecordingKit();
+            healthyKit.id = 2;
+            healthyKit.setOptOut = jest.fn();
+
+            const mpInstance = createMpInstance(throwingKit);
+            mpInstance._Store.configuredForwarders = [throwingKit, healthyKit];
+            mpInstance._Store.activeForwarders = [];
+            mpInstance._Store.isEnabled = false;
+
+            const forwarders = createForwarders(mpInstance);
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+
+            expect(throwingKit.initialized).toBe(true);
+            expect(healthyKit.initialized).toBe(true);
+            expect(mpInstance.Logger.error).toHaveBeenCalled();
+            expect(healthyKit.setOptOut).toHaveBeenCalledTimes(1);
+            expect(healthyKit.setOptOut).toHaveBeenCalledWith(true, null);
+
+            // Next pass while still opted out retries only the failed kit.
+            throwingKit.setOptOut = jest.fn(() => 'ok');
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(throwingKit.setOptOut).toHaveBeenCalledTimes(1);
+            expect(healthyKit.setOptOut).toHaveBeenCalledTimes(1);
+
+            // Once retry succeeds, subsequent opted-out passes make no call.
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(throwingKit.setOptOut).toHaveBeenCalledTimes(1);
+        });
+
+        it('should still notify onConsentChanged(user, true) when consent is re-granted after a failed withdrawal before retry', () => {
+            let shouldFail = true;
+            const kit = createRecordingKit();
+            kit.onConsentChanged = jest.fn((_user, isActive) => {
+                if (!isActive && shouldFail) {
+                    throw new Error('gtag threw after setting ga-disable');
+                }
+                return 'ok';
+            });
+
+            const mpInstance = createMpInstance(kit);
+            mpInstance._Store.activeForwarders = [];
+            const forwarders = createForwarders(mpInstance);
+
+            // Pass 1: kit initializes with consent granted.
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+
+            // Pass 2: withdrawal fails mid-flight (leaving pending false update).
+            mpInstance._Consent.isEnabledForUserConsent = () => false;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(kit.onConsentChanged).toHaveBeenCalledTimes(1);
+            expect(kit.onConsentChanged).toHaveBeenNthCalledWith(1, null, false);
+
+            // Pass 3: consent is re-granted before retry -> must notify true to undo partial withdrawal side effects.
+            shouldFail = false;
+            mpInstance._Consent.isEnabledForUserConsent = () => true;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(kit.onConsentChanged).toHaveBeenCalledTimes(2);
+            expect(kit.onConsentChanged).toHaveBeenNthCalledWith(2, null, true);
+
+            // Pass 4: unchanged granted consent makes no further call.
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(kit.onConsentChanged).toHaveBeenCalledTimes(2);
+        });
+
+        it('should restore a persisted-opt-out kit via setOptOut(false) when its attribute filter matches again after opt-in', () => {
+            let currentAttributes: Dictionary = { plan: 'pro' };
+            const kit = createRecordingKit();
+            kit.filteringUserAttributeValue = {
+                userAttributeName: KitFilterHelper.hashAttributeConditionalForwarding(
+                    'plan'
+                ),
+                userAttributeValue: KitFilterHelper.hashAttributeConditionalForwarding(
+                    'pro'
+                ),
+                includeOnMatch: true,
+            };
+            const setOptOutSpy = jest.fn(() => 'ok');
+            kit.setOptOut = setOptOutSpy;
+
+            const mpInstance = createMpInstance(kit);
+            mpInstance._Store.activeForwarders = [];
+            mpInstance._Store.isEnabled = false;
+            const currentUser = mpInstance.Identity.getCurrentUser();
+            currentUser.getAllUserAttributes = () => ({ ...currentAttributes });
+
+            const forwarders = createForwarders(mpInstance);
+
+            // Pass 1: persisted opt-out initializes and disables kit.
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(setOptOutSpy).toHaveBeenCalledTimes(1);
+            expect(setOptOutSpy).toHaveBeenNthCalledWith(1, true, null);
+
+            // Pass 2: attribute filter drops kit while still opted out.
+            currentAttributes = { plan: 'free' };
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+
+            // Pass 3: user opts back in while attribute filter still drops kit.
+            mpInstance._Store.isEnabled = true;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+            expect(setOptOutSpy).toHaveBeenCalledTimes(1);
+
+            // Pass 4: attribute matches again -> kit re-enters activeForwarders and is restored via setOptOut(false).
+            currentAttributes = { plan: 'pro' };
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([kit]);
+            expect(setOptOutSpy).toHaveBeenCalledTimes(2);
+            expect(setOptOutSpy).toHaveBeenNthCalledWith(2, false, null);
+        });
+
+        it('should retry setOptOut(false) on subsequent passes if restoring a filtered persisted-opt-out kit fails', () => {
+            let currentAttributes: Dictionary = { plan: 'pro' };
+            let shouldFailRestore = true;
+            const kit = createRecordingKit();
+            kit.filteringUserAttributeValue = {
+                userAttributeName: KitFilterHelper.hashAttributeConditionalForwarding(
+                    'plan'
+                ),
+                userAttributeValue: KitFilterHelper.hashAttributeConditionalForwarding(
+                    'pro'
+                ),
+                includeOnMatch: true,
+            };
+            const setOptOutSpy = jest.fn((isOptingOut: boolean) => {
+                if (!isOptingOut && shouldFailRestore) {
+                    return { error: 'restore failed' } as any;
+                }
+                return 'ok';
+            });
+            kit.setOptOut = setOptOutSpy;
+
+            const mpInstance = createMpInstance(kit);
+            mpInstance._Store.activeForwarders = [];
+            mpInstance._Store.isEnabled = false;
+            const currentUser = mpInstance.Identity.getCurrentUser();
+            currentUser.getAllUserAttributes = () => ({ ...currentAttributes });
+
+            const forwarders = createForwarders(mpInstance);
+
+            // Pass 1: persisted opt-out disables kit.
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            // Pass 2: attribute drops kit while opted out.
+            currentAttributes = { plan: 'free' };
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            // Pass 3: opt-in while dropped.
+            mpInstance._Store.isEnabled = true;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            // Pass 4: attribute matches -> restore fails and records retry.
+            currentAttributes = { plan: 'pro' };
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(setOptOutSpy).toHaveBeenCalledTimes(2);
+            expect(mpInstance.Logger.error).toHaveBeenCalled();
+
+            // Pass 5: kit is now active, and pending restore retries and succeeds.
+            shouldFailRestore = false;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(setOptOutSpy).toHaveBeenCalledTimes(3);
+            expect(setOptOutSpy).toHaveBeenNthCalledWith(3, false, null);
+
+            // Pass 6: once succeeded, no further restore calls.
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(setOptOutSpy).toHaveBeenCalledTimes(3);
+        });
+
+        it('should fall back to onConsentChanged(user, false) on first init under persisted opt-out when a kit lacks setOptOut, retry failures, and re-enable once opted back in', () => {
+            let shouldFail = true;
+            const kit = createRecordingKit();
+            kit.onConsentChanged = jest.fn(() => {
+                if (shouldFail) {
+                    return { error: 'initial opt-out failed' };
+                }
+                return 'ok';
+            });
+
+            const mpInstance = createMpInstance(kit);
+            mpInstance._Store.activeForwarders = [];
+            mpInstance._Store.isEnabled = false;
+
+            const forwarders = createForwarders(mpInstance);
+
+            // First init attempts onConsentChanged(consentUser, false) and records failure for retry.
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(kit.initialized).toBe(true);
+            expect(kit.onConsentChanged).toHaveBeenCalledTimes(1);
+            expect(kit.onConsentChanged).toHaveBeenNthCalledWith(1, null, false);
+            expect(mpInstance.Logger.error).toHaveBeenCalled();
+
+            // Next pass while still opted out retries onConsentChanged(consentUser, false).
+            shouldFail = false;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(kit.onConsentChanged).toHaveBeenCalledTimes(2);
+            expect(kit.onConsentChanged).toHaveBeenNthCalledWith(2, null, false);
+
+            // Once succeeded, another pass while still opted out makes no call.
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(kit.onConsentChanged).toHaveBeenCalledTimes(2);
+
+            // Once opt-out is cleared, initForwarders notifies onConsentChanged(consentUser, true).
+            mpInstance._Store.isEnabled = true;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(kit.onConsentChanged).toHaveBeenCalledTimes(3);
+            expect(kit.onConsentChanged).toHaveBeenNthCalledWith(3, null, true);
+        });
+
+        it('should pass only a consent-only user facade to onConsentChanged even when data plan and kit filters block attributes and identities', () => {
+            const kit = createRecordingKit();
+            kit.userAttributeFilters = [
+                KitFilterHelper.hashUserAttribute('planned_attr'),
+            ];
+            kit.userIdentityFilters = [IdentityType.Email];
+            const onConsentChangedSpy = jest.fn();
+            kit.onConsentChanged = onConsentChangedSpy;
+
+            const mpInstance = createMpInstance(kit);
+            mpInstance._Store.activeForwarders = [];
+            const fullUser = mpInstance.Identity.getCurrentUser() as any;
+            fullUser.getUserIdentities = () => ({
+                userIdentities: { ...userIdentitiesByName },
+            });
+            fullUser.getConsentState = () => ({
+                getGDPRConsentState: () => ({
+                    analytics: { Consented: true },
+                }),
+            });
+
+            const kitBlocker = new KitBlocker(restrictiveDataPlan, mpInstance);
+            const forwarders = createForwarders(mpInstance, kitBlocker);
+
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+
+            // Withdraw consent.
+            mpInstance._Consent.isEnabledForUserConsent = () => false;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+
+            // Re-grant consent.
+            mpInstance._Consent.isEnabledForUserConsent = () => true;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+
+            expect(onConsentChangedSpy).toHaveBeenCalledTimes(2);
+            onConsentChangedSpy.mock.calls.forEach(
+                ([receivedUser, isActive], idx) => {
+                    expect(isActive).toBe(idx === 1);
+                    expect(receivedUser).not.toBeNull();
+                    expect(receivedUser).not.toBe(fullUser);
+                    expect(Object.keys(receivedUser)).toEqual([
+                        'getConsentState',
+                    ]);
+                    expect(
+                        receivedUser.getConsentState().getGDPRConsentState()
+                    ).toEqual({
+                        analytics: { Consented: true },
+                    });
+                    expect((receivedUser as any).getMPID).toBeUndefined();
+                    expect(
+                        (receivedUser as any).getUserIdentities
+                    ).toBeUndefined();
+                    expect(
+                        (receivedUser as any).getAllUserAttributes
+                    ).toBeUndefined();
+                }
+            );
+        });
+
+        it('should stamp _instanceName, _initGeneration, transient _isInitialOptOut, and _initConsentUser across simultaneous subscriptions and re-initialization', () => {
+            const observedInits: Array<{
+                instanceName: unknown;
+                initGeneration: unknown;
+                isInitialOptOut: unknown;
+                hasInitConsentUser: boolean;
+            }> = [];
+
+            const makeKitConstructor = () =>
+                function(this: any) {
+                    this.init = () => {
+                        observedInits.push({
+                            instanceName: this._instanceName,
+                            initGeneration: this._initGeneration,
+                            isInitialOptOut: this._isInitialOptOut,
+                            hasInitConsentUser:
+                                this._initConsentUser !== undefined,
+                        });
+                    };
+                };
+
+            const mpInstance = createMpInstance(createRecordingKit());
+            mpInstance._instanceName = 'named_instance';
+            mpInstance._Store.activeForwarders = [];
+            mpInstance._Store.isEnabled = false;
+
+            const forwarders1 = createForwarders(mpInstance);
+            const kit1a = forwarders1.returnConfiguredKit(
+                { constructor: makeKitConstructor() },
+                { moduleId: 160, eventSubscriptionId: 42, settings: {} }
+            );
+            const kit1b = forwarders1.returnConfiguredKit(
+                { constructor: makeKitConstructor() },
+                { moduleId: 160, eventSubscriptionId: 43, settings: {} }
+            );
+            expect((kit1a as any)._instanceName).toBe('named_instance');
+            expect((kit1a as any)._initGeneration).toBe(
+                (kit1b as any)._initGeneration
+            );
+            mpInstance._Store.configuredForwarders = [kit1a, kit1b];
+            forwarders1.initForwarders(userIdentitiesByName, jest.fn());
+            expect((kit1a as any)._isInitialOptOut).toBeUndefined();
+            expect((kit1a as any)._initConsentUser).toBeUndefined();
+
+            // Simulate full re-initialization constructing a fresh Forwarders and kit instance.
+            mpInstance._Store.isEnabled = true;
+            mpInstance._Store.activeForwarders = [];
+            const forwarders2 = createForwarders(mpInstance);
+            const kit2 = forwarders2.returnConfiguredKit(
+                { constructor: makeKitConstructor() },
+                { moduleId: 160, eventSubscriptionId: 42, settings: {} }
+            );
+            expect((kit2 as any)._instanceName).toBe('named_instance');
+            expect((kit2 as any)._initGeneration).toBeGreaterThan(
+                (kit1a as any)._initGeneration
+            );
+            mpInstance._Store.configuredForwarders = [kit2];
+            forwarders2.initForwarders(userIdentitiesByName, jest.fn());
+            expect((kit2 as any)._isInitialOptOut).toBeUndefined();
+            expect((kit2 as any)._initConsentUser).toBeUndefined();
+
+            expect(observedInits).toEqual([
+                {
+                    instanceName: 'named_instance',
+                    initGeneration: (kit1a as any)._initGeneration,
+                    isInitialOptOut: true,
+                    hasInitConsentUser: true,
+                },
+                {
+                    instanceName: 'named_instance',
+                    initGeneration: (kit1b as any)._initGeneration,
+                    isInitialOptOut: true,
+                    hasInitConsentUser: true,
+                },
+                {
+                    instanceName: 'named_instance',
+                    initGeneration: (kit2 as any)._initGeneration,
+                    isInitialOptOut: false,
+                    hasInitConsentUser: true,
+                },
+            ]);
+        });
+
+        it('should restore a runtime-opted-out kit when its attribute filter matches again after opt-in and retry failed setOptOut restores', () => {
+            let currentAttributes: Dictionary = { plan: 'pro' };
+            let failNextRestore = true;
+            const kit = createRecordingKit();
+            kit.filteringUserAttributeValue = {
+                userAttributeName: KitFilterHelper.hashAttributeConditionalForwarding(
+                    'plan'
+                ),
+                userAttributeValue: KitFilterHelper.hashAttributeConditionalForwarding(
+                    'pro'
+                ),
+                includeOnMatch: true,
+            };
+            const setOptOutSpy = jest.fn((isOptingOut: boolean) => {
+                if (!isOptingOut && failNextRestore) {
+                    failNextRestore = false;
+                    return { error: 'transient setOptOut restore error' } as any;
+                }
+                return 'ok';
+            });
+            kit.setOptOut = setOptOutSpy;
+
+            const mpInstance = createMpInstance(kit);
+            mpInstance._Store.isInitialized = true;
+            mpInstance._Store.activeForwarders = [];
+            mpInstance._Store.isEnabled = true;
+            mpInstance.Identity.getCurrentUser().getAllUserAttributes = () => ({
+                ...currentAttributes,
+            });
+            const forwarders = createForwarders(mpInstance);
+
+            // Pass 1: kit initializes active.
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([kit]);
+
+            // Runtime opt-out via MPInstance.setOptOut marks _optedOutBySdk.
+            const runtimeInstance = new mParticleInstance('default_instance');
+            runtimeInstance._Store = mpInstance._Store;
+            runtimeInstance._Forwarders = forwarders as any;
+            runtimeInstance.Identity = mpInstance.Identity;
+            runtimeInstance.Logger = mpInstance.Logger;
+            runtimeInstance._SessionManager.resetSessionTimer = jest.fn();
+            runtimeInstance._Helpers.canLog = () => false;
+            runtimeInstance._Events.logOptOut = jest.fn();
+            runtimeInstance._Persistence.update = jest.fn();
+
+            runtimeInstance.setOptOut(true);
+            expect(setOptOutSpy).toHaveBeenCalledTimes(1);
+            expect(setOptOutSpy).toHaveBeenNthCalledWith(1, true, null);
+
+            // User loses matching attribute while opted out.
+            currentAttributes = { plan: 'free' };
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+
+            // User opts back in while kit is still filtered out (skipped by activeForwarders loop).
+            runtimeInstance.setOptOut(false);
+            expect(setOptOutSpy).toHaveBeenCalledTimes(1);
+
+            // Attribute returns -> first restore attempt fails and schedules retry.
+            currentAttributes = { plan: 'pro' };
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(setOptOutSpy).toHaveBeenCalledTimes(2);
+            expect(setOptOutSpy).toHaveBeenNthCalledWith(2, false, null);
+            expect(mpInstance.Logger.error).toHaveBeenCalled();
+
+            // Next pass retries and succeeds.
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(setOptOutSpy).toHaveBeenCalledTimes(3);
+            expect(setOptOutSpy).toHaveBeenNthCalledWith(3, false, null);
+
+            // Subsequent pass makes no further setOptOut calls.
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(setOptOutSpy).toHaveBeenCalledTimes(3);
+        });
+    });
+
+    describe('setOptOut multi-instance user consent', () => {
+        it('should pass only the calling SDK instance consent state to forwarder.setOptOut instead of the default instance user', () => {
+            const defaultUser = ({
+                getMPID: () => 'default-mpid',
+                getUserIdentities: () => ({ userIdentities: {} }),
+                getAllUserAttributes: () => ({ secret: 'default-attr' }),
+                getConsentState: () => ({
+                    getGDPRConsentState: () => ({
+                        storage_consent: { Consented: true },
+                    }),
+                }),
+            } as unknown) as IMParticleUser;
+
+            const namedUser = ({
+                getMPID: () => 'named-mpid',
+                getUserIdentities: () => ({ userIdentities: { email: 'a@b.com' } }),
+                getAllUserAttributes: () => ({ secret: 'named-attr' }),
+                getConsentState: () => ({
+                    getGDPRConsentState: () => ({
+                        storage_consent: { Consented: false },
+                    }),
+                }),
+            } as unknown) as IMParticleUser;
+
+            const defaultInstance = new mParticleInstance('default_instance');
+            const namedInstance = new mParticleInstance('named_instance');
+            const setOptOutSpy = jest.fn();
+
+            defaultInstance.Identity.getCurrentUser = () => defaultUser;
+            namedInstance.Identity.getCurrentUser = () => namedUser;
+            namedInstance._Store = ({
+                isInitialized: true,
+                isEnabled: false,
+                activeForwarders: [{ setOptOut: setOptOutSpy }],
+            } as unknown) as IMParticleWebSDKInstance['_Store'];
+            namedInstance._SessionManager.resetSessionTimer = jest.fn();
+            namedInstance._Helpers.canLog = () => false;
+            namedInstance._Events.logOptOut = jest.fn();
+            namedInstance._Persistence.update = jest.fn();
+
+            namedInstance.setOptOut(false);
+
+            expect(setOptOutSpy).toHaveBeenCalledTimes(1);
+            const [isOptingOutArg, consentUserArg] = setOptOutSpy.mock.calls[0];
+            expect(isOptingOutArg).toBe(false);
+            expect(consentUserArg).not.toBeNull();
+            expect(consentUserArg.getConsentState().getGDPRConsentState()).toEqual({
+                storage_consent: { Consented: false },
+            });
+            expect((consentUserArg as any).getUserIdentities).toBeUndefined();
+            expect((consentUserArg as any).getAllUserAttributes).toBeUndefined();
+        });
+
+        it('should pass only consentUser to runtime onConsentChanged opt-out fallback, retry failures, and restore after filtering', () => {
+            let currentAttributes: Dictionary = { plan: 'pro' };
+            let failMode: 'throw' | 'error-object' | 'none' = 'throw';
+            const kit = createRecordingKit();
+            kit.filteringUserAttributeValue = {
+                userAttributeName: KitFilterHelper.hashAttributeConditionalForwarding(
+                    'plan'
+                ),
+                userAttributeValue: KitFilterHelper.hashAttributeConditionalForwarding(
+                    'pro'
+                ),
+                includeOnMatch: true,
+            };
+            const onConsentChangedSpy = jest.fn(
+                (_user: Pick<IMParticleUser, 'getConsentState'> | null, _isActive: boolean) => {
+                    if (failMode === 'throw') {
+                        throw new Error('runtime fallback threw');
+                    }
+                    if (failMode === 'error-object') {
+                        return { error: 'runtime fallback error object' };
+                    }
+                    return 'ok';
+                }
+            );
+            kit.onConsentChanged = onConsentChangedSpy;
+
+            const mpInstance = createMpInstance(kit);
+            mpInstance._Store.isInitialized = true;
+            mpInstance._Store.activeForwarders = [];
+            mpInstance._Store.isEnabled = true;
+            const fullUser = mpInstance.Identity.getCurrentUser() as any;
+            fullUser.getUserIdentities = () => ({
+                userIdentities: { ...userIdentitiesByName },
+            });
+            fullUser.getAllUserAttributes = () => ({ ...currentAttributes });
+            fullUser.getConsentState = () => ({
+                getGDPRConsentState: () => ({
+                    storage_consent: { Consented: true },
+                }),
+            });
+
+            const forwarders = createForwarders(mpInstance);
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([kit]);
+
+            const runtimeInstance = new mParticleInstance('default_instance');
+            runtimeInstance._Store = mpInstance._Store;
+            runtimeInstance._Forwarders = forwarders as any;
+            runtimeInstance._APIClient = ({
+                prepareForwardingStats: jest.fn(),
+            } as unknown) as IMParticleWebSDKInstance['_APIClient'];
+            runtimeInstance.Identity = mpInstance.Identity;
+            runtimeInstance.Logger = mpInstance.Logger;
+            runtimeInstance._SessionManager.resetSessionTimer = jest.fn();
+            runtimeInstance._Helpers.canLog = () => true;
+            runtimeInstance._Events.logOptOut = jest.fn();
+            runtimeInstance._Persistence.update = jest.fn();
+
+            // Runtime opt-out throws -> logs error, passes consent-only user, and records pending retry.
+            runtimeInstance.setOptOut(true);
+            expect(onConsentChangedSpy).toHaveBeenCalledTimes(1);
+            const [firstUserArg, firstActiveArg] =
+                onConsentChangedSpy.mock.calls[0];
+            expect(firstActiveArg).toBe(false);
+            expect(firstUserArg).not.toBeNull();
+            expect(firstUserArg).not.toBe(fullUser);
+            expect(
+                firstUserArg.getConsentState().getGDPRConsentState()
+            ).toEqual({
+                storage_consent: { Consented: true },
+            });
+            expect((firstUserArg as any).getMPID).toBeUndefined();
+            expect((firstUserArg as any).getUserIdentities).toBeUndefined();
+            expect((firstUserArg as any).getAllUserAttributes).toBeUndefined();
+            expect(mpInstance.Logger.error).toHaveBeenCalledTimes(1);
+
+            // Next initForwarders pass while still opted out retries and gets an error object -> stays pending.
+            failMode = 'error-object';
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(onConsentChangedSpy).toHaveBeenCalledTimes(2);
+            expect(onConsentChangedSpy.mock.calls[1][1]).toBe(false);
+            expect(mpInstance.Logger.error).toHaveBeenCalledTimes(2);
+
+            // Next pass succeeds -> clears pending and updates recorded consent state to false.
+            failMode = 'none';
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(onConsentChangedSpy).toHaveBeenCalledTimes(3);
+            expect(onConsentChangedSpy.mock.calls[2][1]).toBe(false);
+
+            // Subsequent pass while opted out makes no duplicate call.
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(onConsentChangedSpy).toHaveBeenCalledTimes(3);
+
+            // Kit is filtered out by user attributes while opted out, then user opts back in.
+            currentAttributes = { plan: 'free' };
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+
+            runtimeInstance.setOptOut(false);
+            expect(onConsentChangedSpy).toHaveBeenCalledTimes(3);
+
+            // Attribute matches again -> initForwarders restores kit via onConsentChanged(consentUser, true).
+            currentAttributes = { plan: 'pro' };
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([kit]);
+            expect(onConsentChangedSpy).toHaveBeenCalledTimes(4);
+            const [restoreUserArg, restoreActiveArg] =
+                onConsentChangedSpy.mock.calls[3];
+            expect(restoreActiveArg).toBe(true);
+            expect(
+                restoreUserArg.getConsentState().getGDPRConsentState()
+            ).toEqual({
+                storage_consent: { Consented: true },
+            });
+            expect((restoreUserArg as any).getUserIdentities).toBeUndefined();
+            expect(
+                (restoreUserArg as any).getAllUserAttributes
+            ).toBeUndefined();
+
+            // Subsequent pass makes no duplicate restore call.
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(onConsentChangedSpy).toHaveBeenCalledTimes(4);
+
+            // Runtime opt-out and opt-in while active with canLog() === true calls fallback once each (no duplicate).
+            runtimeInstance.setOptOut(true);
+            expect(onConsentChangedSpy).toHaveBeenCalledTimes(5);
+            expect(onConsentChangedSpy.mock.calls[4][1]).toBe(false);
+
+            runtimeInstance.setOptOut(false);
+            expect(onConsentChangedSpy).toHaveBeenCalledTimes(6);
+            expect(onConsentChangedSpy.mock.calls[5][1]).toBe(true);
+            expect(
+                (onConsentChangedSpy.mock.calls[5][0] as any).getUserIdentities
+            ).toBeUndefined();
+            expect(
+                (onConsentChangedSpy.mock.calls[5][0] as any)
+                    .getAllUserAttributes
+            ).toBeUndefined();
+        });
+
+        it('should notify initialized forwarders dropped by attribute or anonymous-user filters during runtime setOptOut(true)', () => {
+            let isLoggedIn = true;
+            const kit = createRecordingKit();
+            kit.excludeAnonymousUser = true;
+            const setOptOutSpy = jest.fn(() => 'ok');
+            kit.setOptOut = setOptOutSpy;
+
+            const mpInstance = createMpInstance(kit);
+            mpInstance._Store.isInitialized = true;
+            mpInstance._Store.activeForwarders = [];
+            mpInstance._Store.isEnabled = true;
+            mpInstance.Identity.getCurrentUser().isLoggedIn = () => isLoggedIn;
+
+            const forwarders = createForwarders(mpInstance);
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(kit.initialized).toBe(true);
+            expect(mpInstance._Store.activeForwarders).toEqual([kit]);
+
+            // User logs out -> kit is dropped from activeForwarders while still initialized.
+            isLoggedIn = false;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+
+            const runtimeInstance = new mParticleInstance('default_instance');
+            runtimeInstance._Store = mpInstance._Store;
+            runtimeInstance._Forwarders = forwarders as any;
+            runtimeInstance.Identity = mpInstance.Identity;
+            runtimeInstance.Logger = mpInstance.Logger;
+            runtimeInstance._SessionManager.resetSessionTimer = jest.fn();
+            runtimeInstance._Helpers.canLog = () => false;
+            runtimeInstance._Events.logOptOut = jest.fn();
+            runtimeInstance._Persistence.update = jest.fn();
+
+            // Runtime opt-out must still disable the initialized kit even though it is inactive.
+            runtimeInstance.setOptOut(true);
+            expect(setOptOutSpy).toHaveBeenCalledTimes(1);
+            expect(setOptOutSpy).toHaveBeenNthCalledWith(1, true, null);
+
+            // Opt-in while still anonymous does not re-enable the filtered kit yet.
+            runtimeInstance.setOptOut(false);
+            expect(setOptOutSpy).toHaveBeenCalledTimes(1);
+
+            // Logging back in restores the kit once via initForwarders.
+            isLoggedIn = true;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(setOptOutSpy).toHaveBeenCalledTimes(2);
+            expect(setOptOutSpy).toHaveBeenNthCalledWith(2, false, null);
+        });
+
+        it('should retry failed setOptOut withdrawals (thrown and error-object) while the kit stays excluded by anonymous-user filter', () => {
+            let isLoggedIn = true;
+            let failMode: 'throw' | 'error-object' | 'none' = 'throw';
+            const kit = createRecordingKit();
+            kit.excludeAnonymousUser = true;
+            const setOptOutSpy = jest.fn(
+                (
+                    isOptingOut: boolean,
+                    _user?: Pick<IMParticleUser, 'getConsentState'> | null
+                ) => {
+                    if (isOptingOut) {
+                        if (failMode === 'throw') {
+                            throw new Error('filtered setOptOut threw');
+                        }
+                        if (failMode === 'error-object') {
+                            return { error: 'filtered setOptOut error object' };
+                        }
+                    }
+                    return 'ok';
+                }
+            );
+            kit.setOptOut = setOptOutSpy;
+
+            const mpInstance = createMpInstance(kit);
+            mpInstance._Store.isInitialized = true;
+            mpInstance._Store.activeForwarders = [];
+            mpInstance._Store.isEnabled = true;
+            mpInstance.Identity.getCurrentUser().isLoggedIn = () => isLoggedIn;
+
+            const forwarders = createForwarders(mpInstance);
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(kit.initialized).toBe(true);
+            expect(mpInstance._Store.activeForwarders).toEqual([kit]);
+
+            // User logs out -> initialized kit is excluded from activeForwarders.
+            isLoggedIn = false;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+
+            const runtimeInstance = new mParticleInstance('default_instance');
+            runtimeInstance._Store = mpInstance._Store;
+            runtimeInstance._Forwarders = forwarders as any;
+            runtimeInstance._APIClient = ({
+                prepareForwardingStats: jest.fn(),
+            } as unknown) as IMParticleWebSDKInstance['_APIClient'];
+            runtimeInstance.Identity = mpInstance.Identity;
+            runtimeInstance.Logger = mpInstance.Logger;
+            runtimeInstance._SessionManager.resetSessionTimer = jest.fn();
+            runtimeInstance._Helpers.canLog = () => false;
+            runtimeInstance._Events.logOptOut = jest.fn();
+            runtimeInstance._Persistence.update = jest.fn();
+
+            // Runtime opt-out throws while kit is excluded -> logs error and records pending retry.
+            runtimeInstance.setOptOut(true);
+            expect(setOptOutSpy).toHaveBeenCalledTimes(1);
+            expect(setOptOutSpy).toHaveBeenNthCalledWith(1, true, null);
+            expect(mpInstance.Logger.error).toHaveBeenCalledTimes(1);
+
+            // Next initForwarders while kit stays excluded retries and gets an error object -> stays pending.
+            failMode = 'error-object';
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+            expect(setOptOutSpy).toHaveBeenCalledTimes(2);
+            expect(setOptOutSpy).toHaveBeenNthCalledWith(2, true, null);
+            expect(mpInstance.Logger.error).toHaveBeenCalledTimes(2);
+
+            // Next initForwarders while kit stays excluded retries and succeeds -> clears pending.
+            failMode = 'none';
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+            expect(setOptOutSpy).toHaveBeenCalledTimes(3);
+            expect(setOptOutSpy).toHaveBeenNthCalledWith(3, true, null);
+
+            // Subsequent pass while still excluded and opted out makes no duplicate call.
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+            expect(setOptOutSpy).toHaveBeenCalledTimes(3);
+
+            // Opting back in while still anonymous does not restore yet; logging back in restores once.
+            runtimeInstance.setOptOut(false);
+            expect(setOptOutSpy).toHaveBeenCalledTimes(3);
+
+            isLoggedIn = true;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([kit]);
+            expect(setOptOutSpy).toHaveBeenCalledTimes(4);
+            expect(setOptOutSpy).toHaveBeenNthCalledWith(4, false, null);
+        });
+
+        it('should retry failed onConsentChanged opt-out fallback withdrawals (thrown and error-object) while the kit stays excluded by attribute filter', () => {
+            let currentAttributes: Dictionary = { plan: 'pro' };
+            let failMode: 'throw' | 'error-object' | 'none' = 'throw';
+            const kit = createRecordingKit();
+            kit.filteringUserAttributeValue = {
+                userAttributeName: KitFilterHelper.hashAttributeConditionalForwarding(
+                    'plan'
+                ),
+                userAttributeValue: KitFilterHelper.hashAttributeConditionalForwarding(
+                    'pro'
+                ),
+                includeOnMatch: true,
+            };
+            const onConsentChangedSpy = jest.fn(
+                (
+                    _user: Pick<IMParticleUser, 'getConsentState'> | null,
+                    isActive: boolean
+                ) => {
+                    if (!isActive) {
+                        if (failMode === 'throw') {
+                            throw new Error('filtered fallback threw');
+                        }
+                        if (failMode === 'error-object') {
+                            return { error: 'filtered fallback error object' };
+                        }
+                    }
+                    return 'ok';
+                }
+            );
+            kit.onConsentChanged = onConsentChangedSpy;
+
+            const mpInstance = createMpInstance(kit);
+            mpInstance._Store.isInitialized = true;
+            mpInstance._Store.activeForwarders = [];
+            mpInstance._Store.isEnabled = true;
+            const fullUser = mpInstance.Identity.getCurrentUser() as any;
+            fullUser.getUserIdentities = () => ({
+                userIdentities: { ...userIdentitiesByName },
+            });
+            fullUser.getAllUserAttributes = () => ({ ...currentAttributes });
+            fullUser.getConsentState = () => ({
+                getGDPRConsentState: () => ({
+                    storage_consent: { Consented: true },
+                }),
+            });
+
+            const forwarders = createForwarders(mpInstance);
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(kit.initialized).toBe(true);
+            expect(mpInstance._Store.activeForwarders).toEqual([kit]);
+
+            // User loses matching attribute -> initialized kit is excluded from activeForwarders.
+            currentAttributes = { plan: 'free' };
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+
+            const runtimeInstance = new mParticleInstance('default_instance');
+            runtimeInstance._Store = mpInstance._Store;
+            runtimeInstance._Forwarders = forwarders as any;
+            runtimeInstance._APIClient = ({
+                prepareForwardingStats: jest.fn(),
+            } as unknown) as IMParticleWebSDKInstance['_APIClient'];
+            runtimeInstance.Identity = mpInstance.Identity;
+            runtimeInstance.Logger = mpInstance.Logger;
+            runtimeInstance._SessionManager.resetSessionTimer = jest.fn();
+            runtimeInstance._Helpers.canLog = () => false;
+            runtimeInstance._Events.logOptOut = jest.fn();
+            runtimeInstance._Persistence.update = jest.fn();
+
+            // Runtime opt-out fallback throws while kit is excluded -> passes consent-only user and records pending retry.
+            runtimeInstance.setOptOut(true);
+            expect(onConsentChangedSpy).toHaveBeenCalledTimes(1);
+            expect(onConsentChangedSpy.mock.calls[0][1]).toBe(false);
+            expect(
+                (onConsentChangedSpy.mock.calls[0][0] as any).getMPID
+            ).toBeUndefined();
+            expect(
+                (onConsentChangedSpy.mock.calls[0][0] as any)
+                    .getAllUserAttributes
+            ).toBeUndefined();
+            expect(mpInstance.Logger.error).toHaveBeenCalledTimes(1);
+
+            // Next initForwarders while kit stays excluded retries and receives an error object -> stays pending.
+            failMode = 'error-object';
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+            expect(onConsentChangedSpy).toHaveBeenCalledTimes(2);
+            expect(onConsentChangedSpy.mock.calls[1][1]).toBe(false);
+            expect(mpInstance.Logger.error).toHaveBeenCalledTimes(2);
+
+            // Next initForwarders while kit stays excluded retries and succeeds -> clears pending.
+            failMode = 'none';
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+            expect(onConsentChangedSpy).toHaveBeenCalledTimes(3);
+            expect(onConsentChangedSpy.mock.calls[2][1]).toBe(false);
+
+            // Subsequent pass while still excluded and opted out makes no duplicate call.
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+            expect(onConsentChangedSpy).toHaveBeenCalledTimes(3);
+
+            // Opting back in while still filtered out does not restore yet; matching attribute restores once.
+            runtimeInstance.setOptOut(false);
+            expect(onConsentChangedSpy).toHaveBeenCalledTimes(3);
+
+            currentAttributes = { plan: 'pro' };
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([kit]);
+            expect(onConsentChangedSpy).toHaveBeenCalledTimes(4);
+            expect(onConsentChangedSpy.mock.calls[3][1]).toBe(true);
+            expect(
+                (onConsentChangedSpy.mock.calls[3][0] as any)
+                    .getAllUserAttributes
+            ).toBeUndefined();
+        });
+
+        it('should retry failed setOptOut withdrawals while the kit stays excluded by consent filter', () => {
+            let consentEnabled = true;
+            let failMode: 'throw' | 'error-object' | 'none' = 'throw';
+            const kit = createRecordingKit();
+            const setOptOutSpy = jest.fn(
+                (
+                    isOptingOut: boolean,
+                    _user?: Pick<IMParticleUser, 'getConsentState'> | null
+                ) => {
+                    if (isOptingOut) {
+                        if (failMode === 'throw') {
+                            throw new Error('consent-filtered setOptOut threw');
+                        }
+                        if (failMode === 'error-object') {
+                            return {
+                                error:
+                                    'consent-filtered setOptOut error object',
+                            };
+                        }
+                    }
+                    return 'ok';
+                }
+            );
+            kit.setOptOut = setOptOutSpy;
+
+            const mpInstance = createMpInstance(kit);
+            mpInstance._Store.isInitialized = true;
+            mpInstance._Store.activeForwarders = [];
+            mpInstance._Store.isEnabled = true;
+            mpInstance._Consent.isEnabledForUserConsent = () => consentEnabled;
+
+            const forwarders = createForwarders(mpInstance);
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(kit.initialized).toBe(true);
+            expect(mpInstance._Store.activeForwarders).toEqual([kit]);
+
+            // Consent is withdrawn -> initialized kit is excluded from activeForwarders.
+            consentEnabled = false;
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+
+            const runtimeInstance = new mParticleInstance('default_instance');
+            runtimeInstance._Store = mpInstance._Store;
+            runtimeInstance._Forwarders = forwarders as any;
+            runtimeInstance._APIClient = ({
+                prepareForwardingStats: jest.fn(),
+            } as unknown) as IMParticleWebSDKInstance['_APIClient'];
+            runtimeInstance.Identity = mpInstance.Identity;
+            runtimeInstance.Logger = mpInstance.Logger;
+            runtimeInstance._SessionManager.resetSessionTimer = jest.fn();
+            runtimeInstance._Helpers.canLog = () => false;
+            runtimeInstance._Events.logOptOut = jest.fn();
+            runtimeInstance._Persistence.update = jest.fn();
+
+            // Runtime opt-out throws while consent-filtered -> retries through error-object until success.
+            runtimeInstance.setOptOut(true);
+            expect(setOptOutSpy).toHaveBeenCalledTimes(1);
+
+            failMode = 'error-object';
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+            expect(setOptOutSpy).toHaveBeenCalledTimes(2);
+
+            failMode = 'none';
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+            expect(setOptOutSpy).toHaveBeenCalledTimes(3);
+
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(setOptOutSpy).toHaveBeenCalledTimes(3);
         });
     });
 });
