@@ -1483,7 +1483,9 @@ describe('Google Analytics 4 Event', function () {
             });
 
             it('should not log an Unknown Product Action Type with no custom flags', function (done) {
-                mParticle.forwarder.process({
+                reportService.reset();
+
+                var processResult = mParticle.forwarder.process({
                     CurrencyCode: 'USD',
                     EventName: 'Unknown Test',
                     EventDataType: MessageType.Commerce,
@@ -1492,6 +1494,104 @@ describe('Google Analytics 4 Event', function () {
                 });
 
                 window.dataLayer.length.should.eql(0);
+                (reportService.event === null).should.equal(true);
+                processResult.should.equal(
+                    'Error logging event or event type not supported on forwarder GoogleAnalytics4'
+                );
+
+                done();
+            });
+
+            it('should not report unsupported commerce events to forwarding stats', function (done) {
+                reportService.reset();
+
+                var processResult = mParticle.forwarder.process({
+                    CurrencyCode: 'USD',
+                    EventName: 'RemoveFromWishlist Test',
+                    EventDataType: MessageType.Commerce,
+                    EventCategory: CommerceEventType.ProductRemoveFromWishlist,
+                    ProductAction: {
+                        ProductActionType:
+                            ProductActionType.RemoveFromWishlist,
+                        ProductList: [],
+                    },
+                });
+
+                window.dataLayer.length.should.eql(0);
+                (reportService.event === null).should.equal(true);
+                processResult.should.equal(
+                    'Error logging event or event type not supported on forwarder GoogleAnalytics4'
+                );
+
+                done();
+            });
+
+            it('should not report unmappable checkout option, promotion, or impression commerce events to forwarding stats', function (done) {
+                var unmappableEvents = [
+                    {
+                        CurrencyCode: 'USD',
+                        EventName: 'Unmappable CheckoutOption',
+                        EventDataType: MessageType.Commerce,
+                        EventCategory: CommerceEventType.ProductCheckoutOption,
+                    },
+                    {
+                        CurrencyCode: 'USD',
+                        EventName: 'Unmappable Promotion',
+                        EventDataType: MessageType.Commerce,
+                        EventCategory: CommerceEventType.PromotionView,
+                    },
+                    {
+                        CurrencyCode: 'USD',
+                        EventName: 'Unmappable Impression',
+                        EventDataType: MessageType.Commerce,
+                        EventCategory: CommerceEventType.ProductImpression,
+                    },
+                ];
+
+                unmappableEvents.forEach(function (event) {
+                    window.dataLayer = [];
+                    reportService.reset();
+
+                    var processResult = mParticle.forwarder.process(event);
+
+                    window.dataLayer.length.should.eql(0);
+                    (reportService.event === null).should.equal(true);
+                    processResult.should.equal(
+                        'Error logging event or event type not supported on forwarder GoogleAnalytics4'
+                    );
+                });
+
+                done();
+            });
+
+            it('should report supported commerce events to forwarding stats', function (done) {
+                reportService.reset();
+
+                var event = {
+                    CurrencyCode: 'USD',
+                    EventName: 'Supported AddToCart',
+                    EventDataType: MessageType.Commerce,
+                    EventCategory: CommerceEventType.ProductAddToCart,
+                    ProductAction: {
+                        ProductActionType: ProductActionType.AddToCart,
+                        ProductList: [
+                            {
+                                Sku: 'iphoneSKU',
+                                Name: 'iphone',
+                                Price: 999,
+                                Quantity: 1,
+                            },
+                        ],
+                    },
+                };
+
+                var processResult = mParticle.forwarder.process(event);
+
+                window.dataLayer.length.should.eql(1);
+                reportService.event.should.equal(event);
+                processResult.should.equal(
+                    'Successfully sent to GoogleAnalytics4'
+                );
 
                 done();
             });
@@ -3509,6 +3609,1073 @@ describe('Google Analytics 4 Event', function () {
             window.dataLayer[4][0].should.equal('event');
 
             done();
+        });
+
+        describe('Consent Withdrawal and Opt-Out', function () {
+            var partialConsentMap = [
+                {
+                    jsmap: null,
+                    map: 'Storage_consent',
+                    maptype: 'ConsentPurposes',
+                    value: 'analytics_storage',
+                },
+            ];
+
+            beforeEach(function () {
+                window.dataLayer = [];
+                delete window['ga-disable-testMeasurementId'];
+                var ga4Kit = window.GoogleAnalytics4Kit;
+                if (ga4Kit) {
+                    delete ga4Kit.__mpGa4DeniedConsentOwners;
+                }
+            });
+
+            after(function () {
+                delete window['ga-disable-testMeasurementId'];
+                var ga4Kit = window.GoogleAnalytics4Kit;
+                if (ga4Kit) {
+                    delete ga4Kit.__mpGa4DeniedConsentOwners;
+                }
+            });
+
+            it('should deny only managed Google consent properties and set ga-disable when consent is withdrawn with partial mappings', (done) => {
+                var originalGetCurrentUser = mParticle.Identity.getCurrentUser;
+                var consentedUser = {
+                    getMPID: function () {
+                        return '123';
+                    },
+                    getUserIdentities: function () {
+                        return { userIdentities: { customerid: 'abc' } };
+                    },
+                    getConsentState: function () {
+                        return {
+                            getGDPRConsentState: function () {
+                                return {
+                                    storage_consent: {
+                                        Consented: true,
+                                    },
+                                };
+                            },
+                        };
+                    },
+                };
+                mParticle.Identity.getCurrentUser = function () {
+                    return consentedUser;
+                };
+
+                try {
+                    mParticle.forwarder.init(
+                        {
+                            measurementId: 'testMeasurementId',
+                            consentMappingSDK: JSON.stringify(
+                                partialConsentMap
+                            ),
+                        },
+                        reportService.cb,
+                        true
+                    );
+
+                    mParticle.forwarder.onConsentChanged(consentedUser, false);
+
+                    window['ga-disable-testMeasurementId'].should.equal(true);
+                    var revokeEntry =
+                        window.dataLayer[window.dataLayer.length - 1];
+                    revokeEntry[0].should.equal('consent');
+                    revokeEntry[1].should.equal('update');
+                    revokeEntry[2].should.deepEqual({
+                        analytics_storage: 'denied',
+                    });
+
+                    mParticle.forwarder.onConsentChanged(consentedUser, true);
+
+                    window['ga-disable-testMeasurementId'].should.equal(false);
+                    var restoreEntry =
+                        window.dataLayer[window.dataLayer.length - 1];
+                    restoreEntry[0].should.equal('consent');
+                    restoreEntry[1].should.equal('update');
+                    restoreEntry[2].should.deepEqual({
+                        analytics_storage: 'granted',
+                    });
+                } finally {
+                    mParticle.Identity.getCurrentUser = originalGetCurrentUser;
+                }
+
+                done();
+            });
+
+            it('should deny only default consent properties and restore them when defaults are configured without mappings', (done) => {
+                mParticle.forwarder.init(
+                    {
+                        measurementId: 'testMeasurementId',
+                        defaultAnalyticsStorageConsentSDK: 'Granted',
+                        defaultAdStorageConsentSDK: 'Denied',
+                    },
+                    reportService.cb,
+                    true
+                );
+
+                mParticle.forwarder.onConsentChanged(null, false);
+
+                window['ga-disable-testMeasurementId'].should.equal(true);
+                var revokeEntry = window.dataLayer[window.dataLayer.length - 1];
+                revokeEntry[0].should.equal('consent');
+                revokeEntry[1].should.equal('update');
+                revokeEntry[2].should.deepEqual({
+                    analytics_storage: 'denied',
+                    ad_storage: 'denied',
+                });
+
+                mParticle.forwarder.onConsentChanged(null, true);
+
+                window['ga-disable-testMeasurementId'].should.equal(false);
+                var restoreEntry =
+                    window.dataLayer[window.dataLayer.length - 1];
+                restoreEntry[0].should.equal('consent');
+                restoreEntry[1].should.equal('update');
+                restoreEntry[2].should.deepEqual({
+                    analytics_storage: 'granted',
+                    ad_storage: 'denied',
+                });
+
+                done();
+            });
+
+            it('should set and clear ga-disable without sending consent updates when consent is withdrawn and re-granted without mappings or defaults', (done) => {
+                mParticle.forwarder.init(
+                    {
+                        measurementId: 'testMeasurementId',
+                    },
+                    reportService.cb,
+                    true
+                );
+
+                var dataLayerLengthAfterInit = window.dataLayer.length;
+
+                mParticle.forwarder.onConsentChanged(null, false);
+
+                window['ga-disable-testMeasurementId'].should.equal(true);
+                window.dataLayer.length.should.equal(dataLayerLengthAfterInit);
+
+                mParticle.forwarder.onConsentChanged(null, true);
+
+                window['ga-disable-testMeasurementId'].should.equal(false);
+                window.dataLayer.length.should.equal(dataLayerLengthAfterInit);
+
+                done();
+            });
+
+            it('should clear ga-disable and send matching mapped consent update when consent is granted again with mappings', (done) => {
+                mParticle.forwarder.init(
+                    {
+                        measurementId: 'testMeasurementId',
+                        consentMappingSDK: JSON.stringify(consentMap),
+                    },
+                    reportService.cb,
+                    true
+                );
+
+                mParticle.forwarder.onConsentChanged(null, false);
+                window['ga-disable-testMeasurementId'].should.equal(true);
+
+                var regrantedUser = {
+                    getConsentState: function () {
+                        return {
+                            getGDPRConsentState: function () {
+                                return {
+                                    some_consent: {
+                                        Consented: true,
+                                    },
+                                    storage_consent: {
+                                        Consented: true,
+                                    },
+                                    test_consent: {
+                                        Consented: false,
+                                    },
+                                };
+                            },
+                        };
+                    },
+                };
+
+                mParticle.forwarder.onConsentChanged(regrantedUser, true);
+
+                window['ga-disable-testMeasurementId'].should.equal(false);
+                var lastEntry = window.dataLayer[window.dataLayer.length - 1];
+                lastEntry[0].should.equal('consent');
+                lastEntry[1].should.equal('update');
+                lastEntry[2].should.deepEqual({
+                    ad_user_data: 'granted',
+                    analytics_storage: 'granted',
+                    ad_personalization: 'denied',
+                });
+
+                done();
+            });
+
+            it('should set and clear ga-disable without sending consent updates on setOptOut(true) and setOptOut(false) without mappings or defaults', (done) => {
+                mParticle.forwarder.init(
+                    {
+                        measurementId: 'testMeasurementId',
+                    },
+                    reportService.cb,
+                    true
+                );
+
+                var dataLayerLengthAfterInit = window.dataLayer.length;
+
+                mParticle.forwarder.setOptOut(true);
+
+                window['ga-disable-testMeasurementId'].should.equal(true);
+                window.dataLayer.length.should.equal(dataLayerLengthAfterInit);
+
+                mParticle.forwarder.setOptOut(false);
+
+                window['ga-disable-testMeasurementId'].should.equal(false);
+                window.dataLayer.length.should.equal(dataLayerLengthAfterInit);
+
+                done();
+            });
+
+            it('should use the calling instance user consent on setOptOut(false) when default and named instances have opposing consent states', (done) => {
+                var originalGetCurrentUser = mParticle.Identity.getCurrentUser;
+                var defaultInstanceUser = {
+                    getMPID: function () {
+                        return 'default-mpid';
+                    },
+                    getUserIdentities: function () {
+                        return { userIdentities: {} };
+                    },
+                    getConsentState: function () {
+                        return {
+                            getGDPRConsentState: function () {
+                                return {
+                                    storage_consent: {
+                                        Consented: true,
+                                    },
+                                };
+                            },
+                        };
+                    },
+                };
+                var namedInstanceUser = {
+                    getMPID: function () {
+                        return 'named-mpid';
+                    },
+                    getUserIdentities: function () {
+                        return { userIdentities: {} };
+                    },
+                    getConsentState: function () {
+                        return {
+                            getGDPRConsentState: function () {
+                                return {
+                                    storage_consent: {
+                                        Consented: false,
+                                    },
+                                };
+                            },
+                        };
+                    },
+                };
+
+                mParticle.Identity.getCurrentUser = function () {
+                    return defaultInstanceUser;
+                };
+
+                try {
+                    mParticle.forwarder.init(
+                        {
+                            measurementId: 'testMeasurementId',
+                            consentMappingSDK: JSON.stringify(
+                                partialConsentMap
+                            ),
+                        },
+                        reportService.cb,
+                        true
+                    );
+
+                    mParticle.forwarder.setOptOut(true, namedInstanceUser);
+                    var lengthAfterOptOut = window.dataLayer.length;
+                    mParticle.forwarder.setOptOut(false, namedInstanceUser);
+
+                    window['ga-disable-testMeasurementId'].should.equal(false);
+                    window.dataLayer.length.should.equal(
+                        lengthAfterOptOut + 1
+                    );
+                    var lastEntry =
+                        window.dataLayer[window.dataLayer.length - 1];
+                    lastEntry[0].should.equal('consent');
+                    lastEntry[1].should.equal('update');
+                    lastEntry[2].should.deepEqual({
+                        analytics_storage: 'denied',
+                    });
+
+                    mParticle.forwarder.setOptOut(true, null);
+                    var lengthBeforeNullRestore = window.dataLayer.length;
+                    mParticle.forwarder.setOptOut(false, null);
+                    window.dataLayer.length.should.equal(
+                        lengthBeforeNullRestore
+                    );
+                } finally {
+                    mParticle.Identity.getCurrentUser = originalGetCurrentUser;
+                }
+
+                done();
+            });
+
+            it('should not clear a pre-existing external ga-disable flag across revoke and restore or setOptOut(false)', (done) => {
+                mParticle.forwarder.init(
+                    {
+                        measurementId: 'testMeasurementId',
+                    },
+                    reportService.cb,
+                    true
+                );
+
+                window['ga-disable-testMeasurementId'] = true;
+                var dataLayerLengthBefore = window.dataLayer.length;
+
+                mParticle.forwarder.setOptOut(false);
+                window['ga-disable-testMeasurementId'].should.equal(true);
+                window.dataLayer.length.should.equal(dataLayerLengthBefore);
+
+                mParticle.forwarder.onConsentChanged(null, false);
+                mParticle.forwarder.onConsentChanged(null, true);
+                window['ga-disable-testMeasurementId'].should.equal(true);
+
+                done();
+            });
+
+            it('should keep ga-disable true when the site disables measurement after the kit does until the site clears it', (done) => {
+                mParticle.forwarder.init(
+                    {
+                        measurementId: 'testMeasurementId',
+                    },
+                    reportService.cb,
+                    true
+                );
+
+                mParticle.forwarder.setOptOut(true);
+                window['ga-disable-testMeasurementId'].should.equal(true);
+
+                // External consent manager disables measurement while SDK opt-out is active.
+                window['ga-disable-testMeasurementId'] = true;
+
+                mParticle.forwarder.setOptOut(false);
+                window['ga-disable-testMeasurementId'].should.equal(true);
+
+                // Clearing the external flag re-enables measurement once SDK opt-out is off.
+                window['ga-disable-testMeasurementId'] = false;
+                window['ga-disable-testMeasurementId'].should.equal(false);
+
+                done();
+            });
+
+            it('should clear stale ga-disable ownership after full kit re-initialization following unmapped consent withdrawal and re-grant', (done) => {
+                var GA4Constructor = mParticle.forwarder.constructor;
+                var firstKit = new GA4Constructor();
+                firstKit._instanceName = 'default_instance';
+                firstKit._initGeneration = 1;
+                firstKit.init(
+                    {
+                        measurementId: 'testMeasurementId',
+                    },
+                    reportService.cb,
+                    true
+                );
+
+                firstKit.onConsentChanged(null, false);
+                window['ga-disable-testMeasurementId'].should.equal(true);
+
+                // Simulate full mParticle.init() constructing a fresh kit and Common instance.
+                var reinitKit = new GA4Constructor();
+                reinitKit._instanceName = 'default_instance';
+                reinitKit._initGeneration = 2;
+                reinitKit.init(
+                    {
+                        measurementId: 'testMeasurementId',
+                    },
+                    reportService.cb,
+                    true
+                );
+
+                window['ga-disable-testMeasurementId'].should.equal(false);
+
+                // Subsequent withdrawal and re-grant continue to toggle cleanly.
+                reinitKit.onConsentChanged(null, false);
+                window['ga-disable-testMeasurementId'].should.equal(true);
+                reinitKit.onConsentChanged(null, true);
+                window['ga-disable-testMeasurementId'].should.equal(false);
+
+                done();
+            });
+
+            it('should clear stale denied consent ownership and restore gtag consent after full kit re-initialization with mappings', (done) => {
+                var originalGetCurrentUser = mParticle.Identity.getCurrentUser;
+                var consentedUser = {
+                    getMPID: function () {
+                        return '123';
+                    },
+                    getUserIdentities: function () {
+                        return { userIdentities: { customerid: 'abc' } };
+                    },
+                    getConsentState: function () {
+                        return {
+                            getGDPRConsentState: function () {
+                                return {
+                                    storage_consent: {
+                                        Consented: true,
+                                    },
+                                };
+                            },
+                        };
+                    },
+                };
+                mParticle.Identity.getCurrentUser = function () {
+                    return consentedUser;
+                };
+
+                try {
+                    var GA4Constructor = mParticle.forwarder.constructor;
+                    var firstKit = new GA4Constructor();
+                    firstKit._instanceName = 'default_instance';
+                    firstKit._initGeneration = 1;
+                    firstKit.init(
+                        {
+                            measurementId: 'testMeasurementId',
+                            consentMappingSDK: JSON.stringify(
+                                partialConsentMap
+                            ),
+                        },
+                        reportService.cb,
+                        true
+                    );
+
+                    firstKit.onConsentChanged(consentedUser, false);
+                    window['ga-disable-testMeasurementId'].should.equal(true);
+
+                    // Full re-init after consent is re-granted builds a fresh kit instance.
+                    var reinitKit = new GA4Constructor();
+                    reinitKit._instanceName = 'default_instance';
+                    reinitKit._initGeneration = 2;
+                    reinitKit.init(
+                        {
+                            measurementId: 'testMeasurementId',
+                            consentMappingSDK: JSON.stringify(
+                                partialConsentMap
+                            ),
+                        },
+                        reportService.cb,
+                        true
+                    );
+
+                    window['ga-disable-testMeasurementId'].should.equal(false);
+                    var restoreEntry =
+                        window.dataLayer[window.dataLayer.length - 1];
+                    restoreEntry[0].should.equal('consent');
+                    restoreEntry[1].should.equal('update');
+                    restoreEntry[2].should.deepEqual({
+                        analytics_storage: 'granted',
+                    });
+
+                    // A later revoke and restore on the new kit is not masked by the old owner.
+                    reinitKit.onConsentChanged(consentedUser, false);
+                    window['ga-disable-testMeasurementId'].should.equal(true);
+                    reinitKit.onConsentChanged(consentedUser, true);
+                    window['ga-disable-testMeasurementId'].should.equal(false);
+                    var secondRestoreEntry =
+                        window.dataLayer[window.dataLayer.length - 1];
+                    secondRestoreEntry[0].should.equal('consent');
+                    secondRestoreEntry[1].should.equal('update');
+                    secondRestoreEntry[2].should.deepEqual({
+                        analytics_storage: 'granted',
+                    });
+                } finally {
+                    mParticle.Identity.getCurrentUser = originalGetCurrentUser;
+                }
+
+                done();
+            });
+
+            it('should keep ga-disable true across persisted opt-out re-init and clear it on setOptOut(false)', (done) => {
+                var GA4Constructor = mParticle.forwarder.constructor;
+                var firstKit = new GA4Constructor();
+                firstKit._instanceName = 'default_instance';
+                firstKit._initGeneration = 1;
+                firstKit.init(
+                    {
+                        measurementId: 'testMeasurementId',
+                    },
+                    reportService.cb,
+                    true
+                );
+
+                firstKit.setOptOut(true, null);
+                window['ga-disable-testMeasurementId'].should.equal(true);
+
+                var reinitKit = new GA4Constructor();
+                reinitKit._instanceName = 'default_instance';
+                reinitKit._initGeneration = 2;
+                reinitKit._isInitialOptOut = true;
+                reinitKit.init(
+                    {
+                        measurementId: 'testMeasurementId',
+                    },
+                    reportService.cb,
+                    true
+                );
+                delete reinitKit._isInitialOptOut;
+                window['ga-disable-testMeasurementId'].should.equal(true);
+
+                reinitKit.setOptOut(true, null);
+                window['ga-disable-testMeasurementId'].should.equal(true);
+
+                reinitKit.setOptOut(false, null);
+                window['ga-disable-testMeasurementId'].should.equal(false);
+
+                done();
+            });
+
+            it('should isolate ga-disable and denied consent ownership across multiple SDK instances on re-init', (done) => {
+                var originalGetCurrentUser = mParticle.Identity.getCurrentUser;
+                var consentedUser = {
+                    getMPID: function () {
+                        return '123';
+                    },
+                    getUserIdentities: function () {
+                        return { userIdentities: { customerid: 'abc' } };
+                    },
+                    getConsentState: function () {
+                        return {
+                            getGDPRConsentState: function () {
+                                return {
+                                    storage_consent: {
+                                        Consented: true,
+                                    },
+                                };
+                            },
+                        };
+                    },
+                };
+                mParticle.Identity.getCurrentUser = function () {
+                    return consentedUser;
+                };
+
+                try {
+                    var GA4Constructor = mParticle.forwarder.constructor;
+                    var defaultKit1 = new GA4Constructor();
+                    defaultKit1._instanceName = 'default_instance';
+                    defaultKit1._initGeneration = 1;
+                    defaultKit1.init(
+                        {
+                            measurementId: 'testMeasurementId',
+                            consentMappingSDK: JSON.stringify(
+                                partialConsentMap
+                            ),
+                        },
+                        reportService.cb,
+                        true
+                    );
+
+                    var secondaryKit1 = new GA4Constructor();
+                    secondaryKit1._instanceName = 'secondary_instance';
+                    secondaryKit1._initGeneration = 2;
+                    secondaryKit1.init(
+                        {
+                            measurementId: 'testMeasurementId',
+                            consentMappingSDK: JSON.stringify(
+                                partialConsentMap
+                            ),
+                        },
+                        reportService.cb,
+                        true
+                    );
+
+                    // Default instance revokes consent.
+                    defaultKit1.onConsentChanged(consentedUser, false);
+                    window['ga-disable-testMeasurementId'].should.equal(true);
+
+                    // Re-initializing secondary instance must not clear default instance's disablement or denial.
+                    var secondaryKit2 = new GA4Constructor();
+                    secondaryKit2._instanceName = 'secondary_instance';
+                    secondaryKit2._initGeneration = 3;
+                    secondaryKit2.init(
+                        {
+                            measurementId: 'testMeasurementId',
+                            consentMappingSDK: JSON.stringify(
+                                partialConsentMap
+                            ),
+                        },
+                        reportService.cb,
+                        true
+                    );
+                    window['ga-disable-testMeasurementId'].should.equal(true);
+
+                    secondaryKit2.onConsentChanged(consentedUser, true);
+                    var maskedEntry =
+                        window.dataLayer[window.dataLayer.length - 1];
+                    maskedEntry[0].should.equal('consent');
+                    maskedEntry[1].should.equal('update');
+                    maskedEntry[2].should.deepEqual({
+                        analytics_storage: 'denied',
+                    });
+
+                    // Secondary instance also revokes, then default instance re-initializes with consent granted.
+                    secondaryKit2.onConsentChanged(consentedUser, false);
+
+                    var defaultKit2 = new GA4Constructor();
+                    defaultKit2._instanceName = 'default_instance';
+                    defaultKit2._initGeneration = 4;
+                    defaultKit2.init(
+                        {
+                            measurementId: 'testMeasurementId',
+                            consentMappingSDK: JSON.stringify(
+                                partialConsentMap
+                            ),
+                        },
+                        reportService.cb,
+                        true
+                    );
+
+                    // Secondary instance is still revoked, so ga-disable stays true and consent stays denied.
+                    window['ga-disable-testMeasurementId'].should.equal(true);
+                    var stillMaskedEntry =
+                        window.dataLayer[window.dataLayer.length - 1];
+                    stillMaskedEntry[0].should.equal('consent');
+                    stillMaskedEntry[1].should.equal('update');
+                    stillMaskedEntry[2].should.deepEqual({
+                        analytics_storage: 'denied',
+                    });
+
+                    // Re-initializing secondary instance with consent granted finally re-enables collection.
+                    var secondaryKit3 = new GA4Constructor();
+                    secondaryKit3._instanceName = 'secondary_instance';
+                    secondaryKit3._initGeneration = 5;
+                    secondaryKit3.init(
+                        {
+                            measurementId: 'testMeasurementId',
+                            consentMappingSDK: JSON.stringify(
+                                partialConsentMap
+                            ),
+                        },
+                        reportService.cb,
+                        true
+                    );
+                    window['ga-disable-testMeasurementId'].should.equal(false);
+                    var finalEntry =
+                        window.dataLayer[window.dataLayer.length - 1];
+                    finalEntry[0].should.equal('consent');
+                    finalEntry[1].should.equal('update');
+                    finalEntry[2].should.deepEqual({
+                        analytics_storage: 'granted',
+                    });
+                } finally {
+                    mParticle.Identity.getCurrentUser = originalGetCurrentUser;
+                }
+
+                done();
+            });
+
+            it('should preserve an external ga-disable flag across full kit re-initialization until the site clears it', (done) => {
+                var GA4Constructor = mParticle.forwarder.constructor;
+                var firstKit = new GA4Constructor();
+                firstKit._instanceName = 'default_instance';
+                firstKit._initGeneration = 1;
+                firstKit.init(
+                    {
+                        measurementId: 'testMeasurementId',
+                    },
+                    reportService.cb,
+                    true
+                );
+
+                firstKit.onConsentChanged(null, false);
+                window['ga-disable-testMeasurementId'] = true;
+
+                var reinitKit = new GA4Constructor();
+                reinitKit._instanceName = 'default_instance';
+                reinitKit._initGeneration = 2;
+                reinitKit.init(
+                    {
+                        measurementId: 'testMeasurementId',
+                    },
+                    reportService.cb,
+                    true
+                );
+
+                window['ga-disable-testMeasurementId'].should.equal(true);
+
+                window['ga-disable-testMeasurementId'] = false;
+                window['ga-disable-testMeasurementId'].should.equal(false);
+
+                done();
+            });
+
+            it('should keep disablement and consent denial active across simultaneous subscriptions in one SDK instance until all restore, and retire obsolete owners on re-init', (done) => {
+                var originalGetCurrentUser = mParticle.Identity.getCurrentUser;
+                var consentedUser = {
+                    getConsentState: function () {
+                        return {
+                            getGDPRConsentState: function () {
+                                return {
+                                    storage_consent: {
+                                        Consented: true,
+                                    },
+                                };
+                            },
+                        };
+                    },
+                };
+                mParticle.Identity.getCurrentUser = function () {
+                    return consentedUser;
+                };
+
+                try {
+                    var GA4Constructor = mParticle.forwarder.constructor;
+                    var subKitA = new GA4Constructor();
+                    subKitA._instanceName = 'default_instance';
+                    subKitA._initGeneration = 1;
+                    subKitA.eventSubscriptionId = 101;
+                    subKitA.init(
+                        {
+                            measurementId: 'testMeasurementId',
+                            consentMappingSDK: JSON.stringify(
+                                partialConsentMap
+                            ),
+                        },
+                        reportService.cb,
+                        true
+                    );
+
+                    var subKitB = new GA4Constructor();
+                    subKitB._instanceName = 'default_instance';
+                    subKitB._initGeneration = 1;
+                    subKitB.eventSubscriptionId = 202;
+                    subKitB.init(
+                        {
+                            measurementId: 'testMeasurementId',
+                            consentMappingSDK: JSON.stringify(
+                                partialConsentMap
+                            ),
+                        },
+                        reportService.cb,
+                        true
+                    );
+
+                    // Both simultaneous subscriptions withdraw consent.
+                    subKitA.onConsentChanged(consentedUser, false);
+                    subKitB.onConsentChanged(consentedUser, false);
+                    window['ga-disable-testMeasurementId'].should.equal(true);
+
+                    // Restoring subscription A must NOT clear disablement or denial while subscription B remains withdrawn.
+                    subKitA.onConsentChanged(consentedUser, true);
+                    window['ga-disable-testMeasurementId'].should.equal(true);
+                    var stillDeniedEntry =
+                        window.dataLayer[window.dataLayer.length - 1];
+                    stillDeniedEntry[0].should.equal('consent');
+                    stillDeniedEntry[1].should.equal('update');
+                    stillDeniedEntry[2].should.deepEqual({
+                        analytics_storage: 'denied',
+                    });
+
+                    // Restoring subscription B clears both disablement and denial.
+                    subKitB.onConsentChanged(consentedUser, true);
+                    window['ga-disable-testMeasurementId'].should.equal(false);
+                    var restoredEntry =
+                        window.dataLayer[window.dataLayer.length - 1];
+                    restoredEntry[0].should.equal('consent');
+                    restoredEntry[1].should.equal('update');
+                    restoredEntry[2].should.deepEqual({
+                        analytics_storage: 'granted',
+                    });
+
+                    // Both withdraw again, then a full SDK re-init with a replacement subscription retires both obsolete owners.
+                    subKitA.onConsentChanged(consentedUser, false);
+                    subKitB.onConsentChanged(consentedUser, false);
+                    window['ga-disable-testMeasurementId'].should.equal(true);
+
+                    var subKitReplacement = new GA4Constructor();
+                    subKitReplacement._instanceName = 'default_instance';
+                    subKitReplacement._initGeneration = 2;
+                    subKitReplacement.eventSubscriptionId = 303;
+                    subKitReplacement.init(
+                        {
+                            measurementId: 'testMeasurementId',
+                            consentMappingSDK: JSON.stringify(
+                                partialConsentMap
+                            ),
+                        },
+                        reportService.cb,
+                        true
+                    );
+                    window['ga-disable-testMeasurementId'].should.equal(false);
+                    var reinitRestoredEntry =
+                        window.dataLayer[window.dataLayer.length - 1];
+                    reinitRestoredEntry[0].should.equal('consent');
+                    reinitRestoredEntry[1].should.equal('update');
+                    reinitRestoredEntry[2].should.deepEqual({
+                        analytics_storage: 'granted',
+                    });
+                } finally {
+                    mParticle.Identity.getCurrentUser = originalGetCurrentUser;
+                }
+
+                done();
+            });
+
+            it('should conservatively preserve disablement on restore when ga-disable is non-configurable', (done) => {
+                var measurementId = 'nonConfigurableTestMeasurementId';
+                var disableKey = 'ga-disable-' + measurementId;
+                Object.defineProperty(window, disableKey, {
+                    value: false,
+                    writable: true,
+                    enumerable: true,
+                    configurable: false,
+                });
+
+                var GA4Constructor = mParticle.forwarder.constructor;
+                var kit = new GA4Constructor();
+                kit._instanceName = 'default_instance';
+                kit._initGeneration = 1;
+                kit.init(
+                    {
+                        measurementId: measurementId,
+                    },
+                    reportService.cb,
+                    true
+                );
+
+                // Withdrawal sets the non-configurable property to true.
+                kit.onConsentChanged(null, false);
+                window[disableKey].should.equal(true);
+
+                // External consent manager writes true while SDK is withdrawn (indistinguishable without a setter).
+                window[disableKey] = true;
+
+                // Restoration preserves disablement conservatively instead of writing false over the external denial.
+                kit.onConsentChanged(null, true);
+                window[disableKey].should.equal(true);
+
+                done();
+            });
+
+            it('should return an error object when a non-writable false ga-disable property cannot be enabled on withdrawal', (done) => {
+                var measurementId = 'nonWritableTestMeasurementId';
+                var disableKey = 'ga-disable-' + measurementId;
+                Object.defineProperty(window, disableKey, {
+                    value: false,
+                    writable: false,
+                    enumerable: true,
+                    configurable: false,
+                });
+
+                var GA4Constructor = mParticle.forwarder.constructor;
+                var kit = new GA4Constructor();
+                kit._instanceName = 'default_instance';
+                kit._initGeneration = 1;
+                kit.init(
+                    {
+                        measurementId: measurementId,
+                    },
+                    reportService.cb,
+                    true
+                );
+
+                var result = kit.onConsentChanged(null, false);
+                result.should.be.an.Object();
+                result.should.have.property('error');
+                window[disableKey].should.equal(false);
+
+                done();
+            });
+
+            it('should retire obsolete denied consent ownership when re-init replaces the measurement ID', (done) => {
+                var originalGetCurrentUser = mParticle.Identity.getCurrentUser;
+                var consentedUser = {
+                    getConsentState: function () {
+                        return {
+                            getGDPRConsentState: function () {
+                                return {
+                                    storage_consent: {
+                                        Consented: true,
+                                    },
+                                };
+                            },
+                        };
+                    },
+                };
+                mParticle.Identity.getCurrentUser = function () {
+                    return consentedUser;
+                };
+
+                try {
+                    var GA4Constructor = mParticle.forwarder.constructor;
+                    var oldKit = new GA4Constructor();
+                    oldKit._instanceName = 'default_instance';
+                    oldKit._initGeneration = 1;
+                    oldKit.init(
+                        {
+                            measurementId: 'testMeasurementId',
+                            consentMappingSDK: JSON.stringify(
+                                partialConsentMap
+                            ),
+                        },
+                        reportService.cb,
+                        true
+                    );
+
+                    oldKit.onConsentChanged(consentedUser, false);
+                    window['ga-disable-testMeasurementId'].should.equal(true);
+
+                    // Re-init on the same SDK instance replaces the measurement ID.
+                    var newKit = new GA4Constructor();
+                    newKit._instanceName = 'default_instance';
+                    newKit._initGeneration = 2;
+                    newKit.init(
+                        {
+                            measurementId: 'replacementMeasurementId',
+                            consentMappingSDK: JSON.stringify(
+                                partialConsentMap
+                            ),
+                        },
+                        reportService.cb,
+                        true
+                    );
+
+                    var restoreEntry =
+                        window.dataLayer[window.dataLayer.length - 1];
+                    restoreEntry[0].should.equal('consent');
+                    restoreEntry[1].should.equal('update');
+                    restoreEntry[2].should.deepEqual({
+                        analytics_storage: 'granted',
+                    });
+                } finally {
+                    delete window['ga-disable-replacementMeasurementId'];
+                    mParticle.Identity.getCurrentUser = originalGetCurrentUser;
+                }
+
+                done();
+            });
+
+            it('should disable ga-disable before gtag config on first init under persisted opt-out and use _initConsentUser on named-instance re-init', (done) => {
+                var originalGetCurrentUser = mParticle.Identity.getCurrentUser;
+                var defaultGrantedUser = {
+                    getMPID: function () {
+                        return 'default-mpid';
+                    },
+                    getUserIdentities: function () {
+                        return { userIdentities: {} };
+                    },
+                    getConsentState: function () {
+                        return {
+                            getGDPRConsentState: function () {
+                                return {
+                                    storage_consent: {
+                                        Consented: true,
+                                    },
+                                };
+                            },
+                        };
+                    },
+                };
+                var namedDeniedUser = {
+                    getConsentState: function () {
+                        return {
+                            getGDPRConsentState: function () {
+                                return {
+                                    storage_consent: {
+                                        Consented: false,
+                                    },
+                                };
+                            },
+                        };
+                    },
+                };
+                mParticle.Identity.getCurrentUser = function () {
+                    return defaultGrantedUser;
+                };
+
+                try {
+                    var GA4Constructor = mParticle.forwarder.constructor;
+
+                    // First init under persisted opt-out sets ga-disable before gtag('config') executes.
+                    var gaDisableAtConfig = null;
+                    window.dataLayer = [];
+                    var origPush = Array.prototype.push;
+                    window.dataLayer.push = function () {
+                        var args = arguments[0];
+                        if (args && args[0] === 'config') {
+                            gaDisableAtConfig =
+                                window['ga-disable-testMeasurementId'];
+                        }
+                        return origPush.apply(this, arguments);
+                    };
+
+                    var optedOutKit = new GA4Constructor();
+                    optedOutKit._instanceName = 'default_instance';
+                    optedOutKit._initGeneration = 1;
+                    optedOutKit._isInitialOptOut = true;
+                    optedOutKit.init(
+                        {
+                            measurementId: 'testMeasurementId',
+                            enablePageView: 'True',
+                        },
+                        reportService.cb,
+                        true
+                    );
+                    delete optedOutKit._isInitialOptOut;
+                    gaDisableAtConfig.should.equal(true);
+                    optedOutKit.setOptOut(false, null);
+                    window['ga-disable-testMeasurementId'].should.equal(false);
+
+                    // Named instance revokes consent, then re-inits while its user still denies storage_consent
+                    // (even though default instance's user grants storage_consent).
+                    var namedKit1 = new GA4Constructor();
+                    namedKit1._instanceName = 'named_instance';
+                    namedKit1._initGeneration = 2;
+                    namedKit1._initConsentUser = namedDeniedUser;
+                    namedKit1.init(
+                        {
+                            measurementId: 'testMeasurementId',
+                            consentMappingSDK: JSON.stringify(
+                                partialConsentMap
+                            ),
+                        },
+                        reportService.cb,
+                        true
+                    );
+                    delete namedKit1._initConsentUser;
+                    namedKit1.onConsentChanged(namedDeniedUser, false);
+                    window['ga-disable-testMeasurementId'].should.equal(true);
+
+                    var namedKit2 = new GA4Constructor();
+                    namedKit2._instanceName = 'named_instance';
+                    namedKit2._initGeneration = 3;
+                    namedKit2._initConsentUser = namedDeniedUser;
+                    namedKit2.init(
+                        {
+                            measurementId: 'testMeasurementId',
+                            consentMappingSDK: JSON.stringify(
+                                partialConsentMap
+                            ),
+                        },
+                        reportService.cb,
+                        true
+                    );
+                    delete namedKit2._initConsentUser;
+                    window['ga-disable-testMeasurementId'].should.equal(false);
+                    var lastEntry =
+                        window.dataLayer[window.dataLayer.length - 1];
+                    lastEntry[0].should.equal('consent');
+                    lastEntry[1].should.equal('update');
+                    lastEntry[2].should.deepEqual({
+                        analytics_storage: 'denied',
+                    });
+                } finally {
+                    mParticle.Identity.getCurrentUser = originalGetCurrentUser;
+                }
+
+                done();
+            });
         });
     });
 });

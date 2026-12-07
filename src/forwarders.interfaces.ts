@@ -89,10 +89,17 @@ export interface ConfiguredKit
     ): string;
     onUserIdentified(user: IFilteredMparticleUser): string;
     process(event: SDKEvent): string;
-    setOptOut(isOptingOut: boolean): string;
+    setOptOut(
+        isOptingOut: boolean,
+        user?: Pick<IMParticleUser, 'getConsentState'> | null
+    ): string | { error: string } | void;
     removeUserAttribute(key: string): string;
     setUserAttribute(key: string, value: string): string;
     setUserIdentity(id: UserIdentityId, type: UserIdentityType): string | void;
+    onConsentChanged?(
+        user: Pick<IMParticleUser, 'getConsentState'> | null,
+        isActive: boolean
+    ): string | { error: string } | void;
     logOut?(evt: SDKEvent): void;
 
     // TODO: https://go.mparticle.com/work/SQDSDKS-5156
@@ -136,7 +143,14 @@ export interface KitInterface {
     onUserIdentified?(user: IMParticleUser): string;
     process?(event: SDKEvent): string;
     processBatch?(batch: Batch): string;
-    setOptOut?(isOptingOut: boolean): string;
+    setOptOut?(
+        isOptingOut: boolean,
+        user?: Pick<IMParticleUser, 'getConsentState'> | null
+    ): string | { error: string } | void;
+    onConsentChanged?(
+        user: Pick<IMParticleUser, 'getConsentState'> | null,
+        isActive: boolean
+    ): string | { error: string } | void;
     removeUserAttribute?(key: string): string;
     setUserAttribute?(key: string, value: string): string;
     setUserIdentity?(id: UserIdentityId, type: UserIdentityType): void;

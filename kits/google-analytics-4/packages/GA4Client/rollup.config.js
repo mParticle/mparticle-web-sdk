@@ -11,7 +11,7 @@ const initialization = require('./src/initialization');
 
 const productionBuilds = {
     iife: {
-        input: production.input,
+        input: 'src/index.js',
         output: {
             ...production.output,
             format: 'iife',
@@ -21,7 +21,7 @@ const productionBuilds = {
         plugins: [...production.plugins, terserPlugin],
     },
     cjs: {
-        input: production.input,
+        input: 'src/index.js',
         output: {
             ...production.output,
             format: 'cjs',
@@ -33,7 +33,7 @@ const productionBuilds = {
 };
 
 const testEndToEndBuild = {
-    input: testEndToEnd.input,
+    input: 'test/end-to-end-testapp/index.js',
     output: {
         ...testEndToEnd.output,
         format: 'iife',

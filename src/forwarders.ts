@@ -90,12 +90,132 @@ function userAttributesMatchFilter(
     return false;
 }
 
+let forwardersInitGeneration = 0;
+
+function logKitError(
+    mpInstance: IMParticleWebSDKInstance,
+    err: unknown
+): void {
+    if (typeof mpInstance.Logger.error === 'function') {
+        mpInstance.Logger.error(err as any);
+    } else {
+        mpInstance.Logger.verbose(err as any);
+    }
+}
+
+function createConsentUser(
+    user: IMParticleUser | null
+): Pick<IMParticleUser, 'getConsentState'> | null {
+    return user && typeof user.getConsentState === 'function'
+        ? {
+              getConsentState: function() {
+                  return user.getConsentState();
+              },
+          }
+        : null;
+}
+
+function invokeKitCallback(
+    mpInstance: IMParticleWebSDKInstance,
+    result: unknown,
+    onError: () => void,
+    onSuccess: () => void
+): void {
+    if (result && typeof result === 'object' && 'error' in result) {
+        onError();
+        logKitError(mpInstance, (result as { error: string }).error);
+    } else {
+        onSuccess();
+        if (typeof result === 'string' && result) {
+            mpInstance.Logger.verbose(result);
+        }
+    }
+}
+
+export function notifyConsentChanged(
+    mpInstance: IMParticleWebSDKInstance,
+    forwarder: ConfiguredKit,
+    user: IMParticleUser | null,
+    isActive: boolean
+): void {
+    const f = forwarder as any;
+    if (typeof forwarder.onConsentChanged !== 'function') {
+        f._lastConsentState = isActive;
+        return;
+    }
+    try {
+        invokeKitCallback(
+            mpInstance,
+            forwarder.onConsentChanged(createConsentUser(user), isActive),
+            function() {
+                f._pendingConsent = isActive;
+            },
+            function() {
+                delete f._pendingConsent;
+                f._lastConsentState = isActive;
+            }
+        );
+    } catch (e) {
+        f._pendingConsent = isActive;
+        logKitError(mpInstance, e);
+    }
+}
+
+export function applyForwarderOptOut(
+    mpInstance: IMParticleWebSDKInstance,
+    forwarder: ConfiguredKit,
+    user: IMParticleUser | null,
+    isOptingOut: boolean
+): void {
+    const f = forwarder as any;
+    if (typeof forwarder.setOptOut !== 'function') {
+        delete f._optedOutBySdk;
+        delete f._pendingOptOut;
+        delete f._pendingOptOutRestore;
+        if (typeof forwarder.onConsentChanged === 'function') {
+            notifyConsentChanged(mpInstance, forwarder, user, !isOptingOut);
+        }
+        return;
+    }
+    const onFail = function() {
+        delete f._pendingOptOut;
+        delete f._pendingOptOutRestore;
+        if (isOptingOut) {
+            f._optedOutBySdk = true;
+            f._pendingOptOut = true;
+        } else {
+            delete f._optedOutBySdk;
+            f._pendingOptOutRestore = true;
+        }
+    };
+    try {
+        invokeKitCallback(
+            mpInstance,
+            forwarder.setOptOut(isOptingOut, createConsentUser(user)),
+            onFail,
+            function() {
+                delete f._pendingOptOut;
+                delete f._pendingOptOutRestore;
+                if (isOptingOut) {
+                    f._optedOutBySdk = true;
+                } else {
+                    delete f._optedOutBySdk;
+                }
+            }
+        );
+    } catch (e) {
+        onFail();
+        logKitError(mpInstance, e);
+    }
+}
+
 export default function Forwarders(
     this: IForwarders,
     mpInstance: IMParticleWebSDKInstance,
     kitBlocker: KitBlocker
 ): void {
     const self = this;
+    const initGeneration = ++forwardersInitGeneration;
     this.forwarderStatsUploader = new APIClient(
         mpInstance,
         kitBlocker
@@ -129,15 +249,67 @@ export default function Forwarders(
                 );
             });
 
+            const previouslyActiveForwarders =
+                mpInstance._Store.activeForwarders || [];
+
             mpInstance._Store.activeForwarders = mpInstance._Store.configuredForwarders.filter(
                 function(forwarder) {
+                    const f = forwarder as any;
+                    const wasActive =
+                        previouslyActiveForwarders.indexOf(forwarder) !== -1;
+                    const wasConsentActive =
+                        f._lastConsentState !== undefined
+                            ? f._lastConsentState
+                            : wasActive;
+                    let retriedPendingOptOut = false;
+                    if (forwarder.initialized) {
+                        if (mpInstance._Store.isEnabled === false) {
+                            if (f._pendingOptOut) {
+                                retriedPendingOptOut = true;
+                                delete f._pendingOptOut;
+                                applyForwarderOptOut(
+                                    mpInstance,
+                                    forwarder,
+                                    user,
+                                    true
+                                );
+                            }
+                        } else {
+                            delete f._pendingOptOut;
+                        }
+                    }
                     if (
                         !mpInstance._Consent.isEnabledForUserConsent(
                             forwarder.filteringConsentRuleValues,
                             user
                         )
                     ) {
+                        if (
+                            forwarder.initialized &&
+                            (wasConsentActive ||
+                                f._pendingConsent !== undefined)
+                        ) {
+                            notifyConsentChanged(
+                                mpInstance,
+                                forwarder,
+                                user,
+                                false
+                            );
+                        }
                         return false;
+                    }
+                    if (
+                        !retriedPendingOptOut &&
+                        forwarder.initialized &&
+                        mpInstance._Store.isEnabled === false &&
+                        f._pendingConsent === false
+                    ) {
+                        notifyConsentChanged(
+                            mpInstance,
+                            forwarder,
+                            user,
+                            false
+                        );
                     }
                     if (
                         !self.isEnabledForUserAttributes(
@@ -170,19 +342,75 @@ export default function Forwarders(
                         : {};
                     if (!forwarder.initialized) {
                         forwarder.logger = mpInstance.Logger;
-                        forwarder.init(
-                            forwarder.settings,
-                            forwardingStatsCallback,
-                            false,
-                            null,
-                            filteredUserAttributes,
-                            filteredUserIdentities,
-                            mpInstance._Store.SDKConfig.appVersion,
-                            mpInstance._Store.SDKConfig.appName,
-                            mpInstance._Store.SDKConfig.customFlags,
-                            mpInstance._Store.clientId
-                        );
+                        f._instanceName = mpInstance._instanceName;
+                        f._initGeneration = initGeneration;
+                        f._isInitialOptOut =
+                            mpInstance._Store.isEnabled === false;
+                        f._initConsentUser = createConsentUser(user);
+                        try {
+                            forwarder.init(
+                                forwarder.settings,
+                                forwardingStatsCallback,
+                                false,
+                                null,
+                                filteredUserAttributes,
+                                filteredUserIdentities,
+                                mpInstance._Store.SDKConfig.appVersion,
+                                mpInstance._Store.SDKConfig.appName,
+                                mpInstance._Store.SDKConfig.customFlags,
+                                mpInstance._Store.clientId
+                            );
+                        } finally {
+                            delete f._isInitialOptOut;
+                            delete f._initConsentUser;
+                        }
                         forwarder.initialized = true;
+                        f._lastConsentState = true;
+                        if (mpInstance._Store.isEnabled === false) {
+                            applyForwarderOptOut(
+                                mpInstance,
+                                forwarder,
+                                user,
+                                true
+                            );
+                        }
+                    } else if (mpInstance._Store.isEnabled !== false) {
+                        if (!(mpInstance._Store as any)._inSetOptOut) {
+                            if (f._pendingOptOutRestore) {
+                                applyForwarderOptOut(
+                                    mpInstance,
+                                    forwarder,
+                                    user,
+                                    false
+                                );
+                            } else if (f._optedOutBySdk) {
+                                if (!wasActive) {
+                                    applyForwarderOptOut(
+                                        mpInstance,
+                                        forwarder,
+                                        user,
+                                        false
+                                    );
+                                } else {
+                                    delete f._optedOutBySdk;
+                                }
+                            }
+                        }
+                        if (
+                            (!wasConsentActive ||
+                                f._pendingConsent !== undefined) &&
+                            !(
+                                (mpInstance._Store as any)._inSetOptOut &&
+                                typeof forwarder.setOptOut !== 'function'
+                            )
+                        ) {
+                            notifyConsentChanged(
+                                mpInstance,
+                                forwarder,
+                                user,
+                                true
+                            );
+                        }
                     }
 
                     return true;
@@ -621,6 +849,8 @@ export default function Forwarders(
         config: Partial<IKitConfigs> = {}
     ): ConfiguredKit {
         const newForwarder = new forwarder.constructor();
+        (newForwarder as any)._instanceName = mpInstance._instanceName;
+        (newForwarder as any)._initGeneration = initGeneration;
         newForwarder.id = config.moduleId;
 
         // TODO: isSandbox, hasSandbox is never used in any kit or in core SDK.
