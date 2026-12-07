@@ -18,6 +18,7 @@ export interface IButtonClick {
     linkDomain?: string;
     linkPath?: string;
     fileExtension?: string;
+    productId?: string;
     checked?: boolean;
 }
 export declare const TEST_ID_ATTRIBUTES: string[];

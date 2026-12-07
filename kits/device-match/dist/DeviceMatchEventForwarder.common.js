@@ -1,5 +1,7 @@
 Object.defineProperty(exports, '__esModule', { value: true });
 
+var DeviceMatchEventForwarder = {};
+
 /*!
  * isobject <https://github.com/jonschlinkert/isobject>
  *
@@ -25,7 +27,7 @@ function isObject(val) {
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
-
+var isobject = isObject;
 
 var name = 'DeviceMatchEventForwarder',
     moduleId = 109;
@@ -98,14 +100,14 @@ function register(config) {
         return;
     }
 
-    if (!isObject(config)) {
+    if (!isobject(config)) {
         console.log(
             "'config' must be an object. You passed in a " + typeof config
         );
         return;
     }
 
-    if (isObject(config.kits)) {
+    if (isobject(config.kits)) {
         config.kits[name] = {
             constructor: constructor,
         };
@@ -130,10 +132,7 @@ if (typeof window !== 'undefined') {
     }
 }
 
-var DeviceMatchEventForwarder = {
-    register: register,
-};
-var DeviceMatchEventForwarder_1 = DeviceMatchEventForwarder.register;
+var register_1 = DeviceMatchEventForwarder.register = register;
 
 exports.default = DeviceMatchEventForwarder;
-exports.register = DeviceMatchEventForwarder_1;
+exports.register = register_1;

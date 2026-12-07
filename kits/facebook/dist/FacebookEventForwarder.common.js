@@ -1,5 +1,7 @@
 Object.defineProperty(exports, '__esModule', { value: true });
 
+var FacebookEventForwarder = {};
+
 /*!
  * isobject <https://github.com/jonschlinkert/isobject>
  *
@@ -12,6 +14,7 @@ function isObject(val) {
 }
 
 /* eslint-disable no-undef */
+
 //  Copyright 2015 mParticle, Inc.
 //
 //  Licensed under the Apache License, Version 2.0 (the "License");
@@ -25,7 +28,7 @@ function isObject(val) {
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
-
+var isobject = isObject;
 
 var name = 'Facebook',
     moduleId = 45,
@@ -483,7 +486,7 @@ var name = 'Facebook',
                     // Apply configured mappings to custom attributes
                     productAttributeMapping.forEach(function(productMapping) {
                         if (
-                            !isObject(productMapping) ||
+                            !isobject(productMapping) ||
                             !productMapping.map ||
                             !productMapping.value
                         ) {
@@ -556,14 +559,14 @@ function register(config) {
         return;
     }
 
-    if (!isObject(config)) {
+    if (!isobject(config)) {
         console.log(
             "'config' must be an object. You passed in a " + typeof config
         );
         return;
     }
 
-    if (isObject(config.kits)) {
+    if (isobject(config.kits)) {
         config.kits[name] = {
             constructor: constructor,
         };
@@ -588,10 +591,7 @@ if (typeof window !== 'undefined') {
     }
 }
 
-var FacebookEventForwarder = {
-    register: register,
-};
-var FacebookEventForwarder_1 = FacebookEventForwarder.register;
+var register_1 = FacebookEventForwarder.register = register;
 
 exports.default = FacebookEventForwarder;
-exports.register = FacebookEventForwarder_1;
+exports.register = register_1;

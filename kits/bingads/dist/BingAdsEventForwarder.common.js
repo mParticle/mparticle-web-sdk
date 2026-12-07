@@ -1,5 +1,7 @@
 Object.defineProperty(exports, '__esModule', { value: true });
 
+var BingAdsEventForwarder = {};
+
 /*!
  * isobject <https://github.com/jonschlinkert/isobject>
  *
@@ -25,7 +27,7 @@ function isObject(val) {
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 
-
+var isobject = isObject;
 
 var name = 'Bing';
 var moduleId = 107;
@@ -354,14 +356,14 @@ function register(config) {
         return;
     }
 
-    if (!isObject(config)) {
+    if (!isobject(config)) {
         console.log(
             "'config' must be an object. You passed in a " + typeof config
         );
         return;
     }
 
-    if (isObject(config.kits)) {
+    if (isobject(config.kits)) {
         config.kits[name] = {
             constructor: constructor,
         };
@@ -394,10 +396,7 @@ function cloneObject(obj) {
     return JSON.parse(JSON.stringify(obj));
 }
 
-var BingAdsEventForwarder = {
-    register: register,
-};
-var BingAdsEventForwarder_1 = BingAdsEventForwarder.register;
+var register_1 = BingAdsEventForwarder.register = register;
 
 exports.default = BingAdsEventForwarder;
-exports.register = BingAdsEventForwarder_1;
+exports.register = register_1;

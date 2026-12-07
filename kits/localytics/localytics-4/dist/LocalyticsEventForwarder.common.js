@@ -1,5 +1,7 @@
 Object.defineProperty(exports, '__esModule', { value: true });
 
+var LocalyticsEventForwarder = {};
+
 /*!
  * isobject <https://github.com/jonschlinkert/isobject>
  *
@@ -25,7 +27,7 @@ function isObject(val) {
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 
-
+var isobject = isObject;
 
 var name = 'LocalyticsEventForwarder',
     moduleId = 84,
@@ -37,17 +39,7 @@ var name = 'LocalyticsEventForwarder',
         Commerce: 16,
     },
     EventType = {
-        Unknown: 0,
-        Navigation: 1,
-        Location: 2,
-        Search: 3,
-        Transaction: 4,
-        UserContent: 5,
-        UserPreference: 6,
-        Social: 7,
-        Other: 8,
-        Media: 9,
-    };
+        Transaction: 4};
 
 var constructor = function() {
     var self = this,
@@ -379,14 +371,14 @@ function register(config) {
         return;
     }
 
-    if (!isObject(config)) {
+    if (!isobject(config)) {
         console.log(
             "'config' must be an object. You passed in a " + typeof config
         );
         return;
     }
 
-    if (isObject(config.kits)) {
+    if (isobject(config.kits)) {
         config.kits[name] = {
             constructor: constructor,
         };
@@ -411,10 +403,7 @@ if (typeof window !== 'undefined') {
     }
 }
 
-var LocalyticsEventForwarder = {
-    register: register,
-};
-var LocalyticsEventForwarder_1 = LocalyticsEventForwarder.register;
+var register_1 = LocalyticsEventForwarder.register = register;
 
 exports.default = LocalyticsEventForwarder;
-exports.register = LocalyticsEventForwarder_1;
+exports.register = register_1;

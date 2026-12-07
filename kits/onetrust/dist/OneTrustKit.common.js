@@ -1,6 +1,9 @@
 Object.defineProperty(exports, '__esModule', { value: true });
 
+var oneTrustWrapper = {};
+
 /* eslint-disable no-undef */
+
 var CONSENT_REGULATIONS = {
     GDPR: 'gdpr',
     CCPA: 'ccpa',
@@ -446,10 +449,7 @@ if (typeof window !== 'undefined') {
     }
 }
 
-var oneTrustWrapper = {
-    register: register,
-};
-var oneTrustWrapper_1 = oneTrustWrapper.register;
+var register_1 = oneTrustWrapper.register = register;
 
 exports.default = oneTrustWrapper;
-exports.register = oneTrustWrapper_1;
+exports.register = register_1;
