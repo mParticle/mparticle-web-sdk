@@ -761,4 +761,36 @@ describe('Optimizely Forwarder', function () {
             done();
         });
     });
+
+    describe('Module exports', function() {
+        function loadDistFile(pattern) {
+            var url = Object.keys(window.__karma__.files).filter(function(file) {
+                return pattern.test(file);
+            })[0];
+            return fetch(url).then(function(response) {
+                return response.text();
+            });
+        }
+
+        it('should export register from the CommonJS bundle and the IIFE global', function() {
+            return Promise.all([
+                loadDistFile(/\/dist\/OptimizelyKit\.common\.js$/),
+                loadDistFile(/\/dist\/OptimizelyKit\.iife\.js$/),
+            ]).then(function(sources) {
+                var kit = { exports: {} };
+                new Function('module', 'exports', 'window', sources[0])(
+                    kit,
+                    kit.exports,
+                    {}
+                );
+                (typeof kit.exports.register).should.be.equal('function');
+                (typeof kit.exports.default.register).should.be.equal('function');
+                var global = new Function(
+                    'window',
+                    sources[1] + '\nreturn OptimizelyKit;'
+                )({});
+                (typeof global.register).should.be.equal('function');
+            });
+        });
+    });
 });

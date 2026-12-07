@@ -9,6 +9,7 @@ const files = [
 
     // TODO: Replace this with the compiled name of your kit
     '../dist/ID5Kit.iife.js',
+    { pattern: '../dist/ID5Kit.common.js', included: false },
 
     'lib/mockhttprequest.js',
     './test-bundle.js',

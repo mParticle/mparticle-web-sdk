@@ -7,6 +7,7 @@ const files = [
     '../node_modules/should/should.js',
     'config.js',
     '../dist/DoubleClick-Kit.iife.js',
+    { pattern: '../dist/DoubleClick-Kit.common.js', included: false },
     'lib/mockhttprequest.js',
     './test-bundle.js',
 ];

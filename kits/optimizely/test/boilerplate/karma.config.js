@@ -4,7 +4,11 @@ module.exports = function(config) {
     config.set({
         ...getLocalKarmaSettings(),
         frameworks: ['mocha', 'chai'],
-        files: ['../test-bundle.js'],
+        files: [
+            '../test-bundle.js',
+            { pattern: '../../dist/OptimizelyKit.common.js', included: false },
+            { pattern: '../../dist/OptimizelyKit.iife.js', included: false },
+        ],
         reporters: ['progress', 'junit'],
         port: 9876,
         colors: true,
