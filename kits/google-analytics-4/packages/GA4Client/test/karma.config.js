@@ -7,6 +7,10 @@ const files = [
     '../node_modules/should/should.js',
     'config.js',
     '../dist/GoogleAnalytics4EventForwarderClientSide-Kit.iife.js',
+    {
+        pattern: '../dist/GoogleAnalytics4EventForwarderClientSide-Kit.common.js',
+        included: false,
+    },
     'lib/mockhttprequest.js',
     './test-bundle.js',
 ];
