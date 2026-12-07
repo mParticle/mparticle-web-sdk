@@ -67,6 +67,7 @@ const clickWithEveryField: Required<IButtonClick> = {
     linkDomain: 'example.com',
     linkPath: '/checkout',
     fileExtension: 'pdf',
+    productId: 'TS-1042',
     checked: false,
 };
 
@@ -125,6 +126,19 @@ describe('buildButtonClickEvent and buildLinkClickEvent', () => {
             hostname: window.location.hostname,
             [AUTO_LINK_ATTRIBUTE]: true,
         });
+    });
+
+    it('sends the product id on a button click and a link click', () => {
+        expect(buildButtonClickEvent({ ...outbound, productId: 'TS-1042' }, '/p/tee').data.product_id).toBe('TS-1042');
+        expect(
+            buildLinkClickEvent({ ...outbound, linkType: 'internal', linkDomain: undefined, productId: '8812345' }, '/c/tees')
+                .data.product_id
+        ).toBe('8812345');
+    });
+
+    it('leaves product_id out when the click has no product id', () => {
+        expect(buildButtonClickEvent(outbound, '/p/tee').data).not.toHaveProperty('product_id');
+        expect(buildButtonClickEvent({ ...outbound, productId: '' }, '/p/tee').data).not.toHaveProperty('product_id');
     });
 
     it.each(['role', 'wallet'])('keeps the label of a %s control that links to another page of the site', element => {
