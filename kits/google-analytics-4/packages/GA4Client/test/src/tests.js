@@ -4705,4 +4705,75 @@ describe('Google Analytics 4 Event', function () {
                 });
         });
     });
+
+    describe('Module exports', function() {
+        function loadDistFile(pattern) {
+            var url = Object.keys(window.__karma__.files).filter(function(file) {
+                return pattern.test(file);
+            })[0];
+            return fetch(url).then(function(response) {
+                return response.text();
+            });
+        }
+
+        it('should export register from the CommonJS bundle and the IIFE global', function() {
+            (typeof window.GoogleAnalytics4Kit.register).should.be.equal('function');
+            return loadDistFile(/\/dist\/GoogleAnalytics4EventForwarderClientSide-Kit\.common\.js$/).then(function(source) {
+                var kit = { exports: {} };
+                new Function('module', 'exports', 'window', source)(
+                    kit,
+                    kit.exports,
+                    {}
+                );
+                (typeof kit.exports.register).should.be.equal('function');
+                (typeof kit.exports.default.register).should.be.equal('function');
+            });
+        });
+    });
+
+    describe('Page globals', function () {
+        function initAndLogPromotion() {
+            window.mockGA4EventForwarder = new mockGA4EventForwarder();
+            mParticle.forwarder.init(kitSettings, reportService.cb, true, null);
+            window.dataLayer = [];
+            window.gtag = function () {
+                window.dataLayer.push(Array.prototype.slice.call(arguments));
+            };
+            mParticle.forwarder.process({
+                CurrencyCode: 'USD',
+                EventName: 'Test Promotion Action Event',
+                EventDataType: MessageType.Commerce,
+                EventCategory: CommerceEventType.PromotionView,
+                PromotionAction: {
+                    PromotionActionType: PromotionActionType.PromotionView,
+                    PromotionList: [
+                        {
+                            Id: 'P_12345',
+                            Name: 'Summer Sale Banner',
+                            Creative: 'Summer Sale',
+                            Position: 'featured_app_1',
+                        },
+                    ],
+                },
+            });
+            window.dataLayer.length.should.equal(1);
+        }
+
+        afterEach(function () {
+            delete window.common;
+        });
+
+        it('should not create a page-level common global', function () {
+            delete window.common;
+            initAndLogPromotion();
+            ('common' in window).should.be.false();
+        });
+
+        it('should leave an existing page-level common global unchanged', function () {
+            var pageCommon = {};
+            window.common = pageCommon;
+            initAndLogPromotion();
+            window.common.should.equal(pageCommon);
+        });
+    });
 });

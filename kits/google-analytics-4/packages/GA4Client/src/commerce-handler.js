@@ -1,4 +1,4 @@
-var self = this;
+var self = {};
 function CommerceHandler(common) {
     self.common = this.common = common || {};
 }

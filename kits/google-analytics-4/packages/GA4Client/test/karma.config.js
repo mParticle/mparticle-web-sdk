@@ -5,6 +5,7 @@ const files = [
     '../node_modules/@mparticle/web-sdk/dist/mparticle.js',
     '../node_modules/mocha/mocha.js',
     '../node_modules/should/should.js',
+    '../node_modules/sinon/pkg/sinon.js',
     'config.js',
     '../dist/GoogleAnalytics4EventForwarderClientSide-Kit.iife.js',
     {
