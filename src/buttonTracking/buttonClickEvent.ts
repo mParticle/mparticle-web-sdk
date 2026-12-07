@@ -44,6 +44,7 @@ const clickAttributes = (
         link_domain: click.linkDomain,
         link_path: click.linkPath,
         file_extension: click.fileExtension,
+        product_id: click.productId,
     };
     for (const key of Object.keys(optional)) {
         if (optional[key]) {

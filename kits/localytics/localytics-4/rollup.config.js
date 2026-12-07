@@ -4,7 +4,7 @@ import terserPlugin from '../../../scripts/rollup/terserPlugin';
 
 const plugins = [
     resolve({ browser: true }),
-    commonjs({ strictRequires: false }),
+    commonjs({ strictRequires: false, requireReturnsDefault: 'auto' }),
 ];
 
 export default [
