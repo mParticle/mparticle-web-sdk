@@ -475,9 +475,8 @@ in progress. Then:
      origin/main:refs/heads/v3-staging
    ```
 
-4. Point both Dependabot updates in `.github/dependabot.yml` back at
-   `v3-development`, and merge V3 pull requests there again. From here on,
-   only Step 3 moves `main`.
+4. Merge V3 pull requests to `v3-development` again. From here on, only
+   Step 3 moves `main`.
 5. Release with the three steps below, Step 1 from `v3-staging`. Step 1 and
    semantic-release take the newest `v3.X.Y` tag reachable from `v3-staging`,
    a Release Please tag included, so the next version follows it.
@@ -492,8 +491,7 @@ means a commit reached `main` outside Step 3. Merge `main` into
 To return to Release Please, finish the last release's Step 3, so `main` and
 `v3-development` are the same commit. Then merge one pull request to `main`
 that sets `.release-please-manifest.json` and `CHANGELOG.md` to that release's
-version, as step 3 of **Switch to Release Please** describes, and points
-Dependabot back at `main`. Set `V3_RELEASE_PLEASE_ENABLED` to `true`, and merge
+version, as step 3 of **Switch to Release Please** describes. Set `V3_RELEASE_PLEASE_ENABLED` to `true`, and merge
 V3 pull requests to `main` again. Set `V3_DIST_GUARD_ENABLED` again as
 described above.
 

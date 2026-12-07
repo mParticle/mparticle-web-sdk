@@ -204,17 +204,6 @@ describe('V3 Release Please on main', () => {
         }
     });
 
-    it('points every Dependabot update at main', () => {
-        const dependabot = yaml.load(read('.github/dependabot.yml'));
-
-        for (const update of dependabot.updates) {
-            if (update['target-branch'] !== undefined) {
-                expect(update['target-branch']).toBe('main');
-            }
-        }
-        expect(read('.github/dependabot.yml')).not.toContain('v3-development');
-    });
-
     it('decouples stub and integration PR checks from kit tests and aggregates required checks', () => {
         expect(PR_WORKFLOW.on).toBe('pull_request');
 
