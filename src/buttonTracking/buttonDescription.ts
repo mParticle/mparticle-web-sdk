@@ -510,6 +510,11 @@ interface ILinkDetails {
     fileExtension?: string;
 }
 
+// The first visible segment that names the last as a product id, when only
+// words without numbers or hidden parts sit between them.
+const PRODUCT_WORD = /^(?:p|product|products|dp|pd|item)$/i;
+const PRODUCT_ID = /^[0-9]+(?:_[0-9]+)*$/;
+
 // The page a link to another page of the site opens: its decoded path alone,
 // since an id in a path can point at one shopper. A segment holding a token,
 // or following a route word that names a person or carries a code, goes as
@@ -544,7 +549,25 @@ function linkPath(link: HTMLAnchorElement): string | undefined {
         );
         return tokens === undefined ? segment : tokens;
     });
-    return maskNumbers(masked.join('/'));
+    const shown = maskNumbers(masked.join('/'));
+    if (shown === undefined) {
+        return undefined;
+    }
+    const shownSegments = shown.split('/');
+    const last = shownSegments.length - 1;
+    let word = 1;
+    while (word < last && !PRODUCT_WORD.test(shownSegments[word])) {
+        word++;
+    }
+    const keepsId =
+        word < last &&
+        PRODUCT_ID.test(masked[last]) &&
+        shownSegments
+            .slice(word + 1, last)
+            .every(segment => !/[#*]/.test(segment));
+    return keepsId
+        ? shownSegments.slice(0, last).concat(masked[last]).join('/')
+        : shown;
 }
 
 // Reads the link's own resolved URL parts, never its full href: only the hostname of
