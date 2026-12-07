@@ -945,9 +945,7 @@ function isObject(val) {
     );
 }
 
-module.exports = {
-    register: register,
-    getVersion: function() {
-        return version;
-    },
+exports.register = register;
+exports.getVersion = function() {
+    return version;
 };

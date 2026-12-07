@@ -1,6 +1,6 @@
-import resolve from 'rollup-plugin-node-resolve';
-import commonjs from 'rollup-plugin-commonjs';
-import replace from 'rollup-plugin-replace';
+import resolve from '@rollup/plugin-node-resolve';
+import commonjs from '@rollup/plugin-commonjs';
+import replace from '@rollup/plugin-replace';
 import terserPlugin from '../../../scripts/rollup/terserPlugin';
 
 const packageVersion = process.env.npm_package_version;
@@ -10,11 +10,15 @@ if (!packageVersion) {
 
 function replacePackageVersion() {
     return replace({
+        preventAssignment: true,
         'process.env.PACKAGE_VERSION': JSON.stringify(packageVersion),
     });
 }
 
-const sharedPlugins = [resolve({ browser: true }), commonjs()];
+const sharedPlugins = [
+    resolve({ browser: true }),
+    commonjs({ strictRequires: false }),
+];
 
 export default [
     {
