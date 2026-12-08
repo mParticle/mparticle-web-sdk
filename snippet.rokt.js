@@ -119,21 +119,36 @@
     script.charset = 'utf-8';
     script.async = true;
     // Use ROKT_DOMAIN (a first-party domain) only when it is https:// and one
-    // hostname (letters, digits and hyphens in dot-separated labels), with an
-    // optional trailing slash. A protocol-relative //host is read as
+    // hostname (letters, digits and hyphens in dot-separated labels, the last
+    // starting with a letter, as top-level domains do), with an optional
+    // trailing slash. A protocol-relative //host is read as
     // https://host, which is what it loads over on an https page. Anything
     // else, including an undeclared ROKT_DOMAIN, a port, a path or a space,
     // loads from Rokt's own domain. typeof reads a page-level const as well as
     // a window property, and does not throw when the name is undeclared.
+    // Where the browser has URL, it must also parse the value to the same
+    // host, so hosts it rejects (999.999.999.999, example.123, bad punycode)
+    // or rewrites (0x1f becomes 0.0.0.31) load from Rokt's domain too.
     var roktDomain = typeof ROKT_DOMAIN === 'string' ? ROKT_DOMAIN.trim() : '';
     if (roktDomain.indexOf('//') === 0) {
         roktDomain = 'https:' + roktDomain;
     }
-    if (
-        !/^https:\/\/(?=[^\/]{1,253}\/?$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\/?$/i.test(
-            roktDomain
-        )
-    ) {
+    var roktDomainValid = /^https:\/\/(?=[^\/]{1,253}\/?$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?\/?$/i.test(
+        roktDomain
+    );
+    if (roktDomainValid && typeof URL === 'function') {
+        try {
+            roktDomainValid =
+                new URL(roktDomain).host ===
+                roktDomain
+                    .slice(8)
+                    .replace(/\/$/, '')
+                    .toLowerCase();
+        } catch (e) {
+            roktDomainValid = false;
+        }
+    }
+    if (!roktDomainValid) {
         roktDomain = 'https://apps.rokt-api.com';
     }
     window.ROKT_DOMAIN = roktDomain;

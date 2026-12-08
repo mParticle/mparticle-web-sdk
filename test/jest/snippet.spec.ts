@@ -296,6 +296,12 @@ function runRoktSnippetAtProtocol(
                 ['an empty label', { declared: 'https://rkt..yourcompany.com' }],
                 ['a non-ASCII host', { declared: 'https://rkt.yourcompàny.com' }],
                 ['a backslash after the host', { declared: CUSTOM + '\\evil.com' }],
+                ['an out-of-range IPv4 address', { declared: 'https://999.999.999.999' }],
+                ['a host ending in a number', { declared: 'https://example.123' }],
+                ['a host ending in a hex number', { declared: 'https://example.0x1f' }],
+                ['a hex host the browser rewrites to an IP', { declared: 'https://0x1f' }],
+                ['a number the browser rewrites to an IP', { declared: 'https://123' }],
+                ['invalid punycode', { declared: 'https://xn--zz.yourcompany.com' }],
                 ['a number', { declared: 42 }],
                 ['an element named ROKT_DOMAIN', { onWindow: Object.assign(document.createElement('a'), { href: 'https://example.com' }) }],
             ];
@@ -306,6 +312,22 @@ function runRoktSnippetAtProtocol(
                     expect(run.src.indexOf(DEFAULT_PREFIX)).toBe(0);
                     expect(run.domain).toBe('apps.rokt-api.com');
                     expect(run.windowValue).toBe('https://apps.rokt-api.com');
+                });
+            });
+
+            describe('in a browser without URL', () => {
+                const realURL = (globalThis as any).URL;
+                beforeEach(() => { (globalThis as any).URL = undefined; });
+                afterEach(() => { (globalThis as any).URL = realURL; });
+
+                it('keeps a valid host', () => {
+                    expect(loadWith({ declared: CUSTOM }).src.indexOf(CUSTOM + '/js/v3/')).toBe(0);
+                });
+
+                [CUSTOM + ':443', 'https://999.999.999.999', 'https://example.123', 'https://0x1f'].forEach(value => {
+                    it('still uses the default domain for ' + value, () => {
+                        expect(loadWith({ declared: value }).src.indexOf(DEFAULT_PREFIX)).toBe(0);
+                    });
                 });
             });
         });
