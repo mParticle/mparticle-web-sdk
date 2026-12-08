@@ -25,6 +25,7 @@ import IntegrationCapture from "./integrationCapture";
 import Constants from "./constants";
 import { ICookieConsentFlags, ICookieConsentManager } from "./cookieConsentManager";
 import { subscribeToRouteChange } from "./routeChangeMonitor";
+import { isRoktPerCallAttribute } from "./roktPerCallAttributes";
 import type { CheckoutIntentKind, CheckoutIntentSource, ICheckoutIntentSelectors, PaymentFrameFamily } from "./buttonTracking/checkoutIntent";
 export type { ICheckoutIntentSelectors } from "./buttonTracking/checkoutIntent";
 
@@ -32,7 +33,29 @@ const PASSBACK_CONVERSION_TRACKING_ID = 'passbackconversiontrackingid';
 
 // selectPlacements attributes that go to Rokt but are never saved to the user's profile, so they
 // never reach the account's other outputs. Matched in any letter case.
-const ROKT_ONLY_ATTRIBUTES = ['sandbox', 'paypalpayerid'];
+const ROKT_ONLY_ATTRIBUTES = ['sandbox'];
+
+// Kits from this release on name the attributes they read back from the profile themselves.
+// Kept off IRoktKit, so the public types stay the same; an older kit has no such method.
+interface IRoktKitProfileKeys {
+    isProfileKeptAttribute?: (key: string) => boolean;
+}
+
+function isNeverSavedToProfile(key: string): boolean {
+    return ROKT_ONLY_ATTRIBUTES.indexOf(key.toLowerCase()) !== -1 || isRoktPerCallAttribute(key);
+}
+
+// Own keys only, so a passed name like constructor or toString is never mapped to an inherited property. The
+// call and the saved profile both use this lookup, so they agree on every name. Module level, not a private
+// method, so it stays out of RoktManager's generated declarations.
+function buildMappingLookup(placementAttributesMapping: Dictionary<string>[]): Dictionary<string> {
+    const mappingLookup: Dictionary<string> = Object.create(null);
+    for (const mapping of placementAttributesMapping) {
+        mappingLookup[mapping.map] = mapping.value;
+    }
+    return mappingLookup;
+}
+
 // One signal per kind (commit, wallet, checkout_step, frame and cart), with an
 // add-to-cart click apart from a cart open, so a new one never evicts another.
 const CHECKOUT_INTENT_BUFFER_LIMIT = 6;
@@ -683,7 +706,7 @@ export default class RoktManager {
                 });
             }
             
-            const userAttributes = this.toUserAttributes(mappedAttributes);
+            const userAttributes = this.toUserAttributes(attributes, this.placementAttributesMapping);
 
             if (isEmpty(newIdentities)) {
                 this.setUserAttributes(this.currentUser, userAttributes);
@@ -964,14 +987,35 @@ export default class RoktManager {
         return Boolean(this.kit && this.kit.launcher);
     }
 
-    private toUserAttributes(attributes: RoktAttributes): Dictionary<RoktAttributeValueType> {
-        const filteredAttributes = {};
-        
+    // The attributes to save to the user's profile, under their mapped names. Where several passed
+    // keys map to one name, the last wins, as on the call. A name is kept off when its winning passed
+    // name or the mapped name is one never saved, unless the kit reads that name from the profile
+    // itself (a pre-selection cart gate), which it never sends on.
+    private toUserAttributes(
+        attributes: RoktAttributes,
+        placementAttributesMapping: Dictionary<string>[]
+    ): Dictionary<RoktAttributeValueType> {
+        const mappingLookup = buildMappingLookup(placementAttributesMapping);
+
+        const passedKeyByMappedKey: Dictionary<string> = Object.create(null);
         for (const key in attributes) {
-            if (attributes.hasOwnProperty(key) && ROKT_ONLY_ATTRIBUTES.indexOf(key.toLowerCase()) === -1) {
-                const value = attributes[key];
-                filteredAttributes[key] = Array.isArray(value) ? JSON.stringify(value) : value;
+            if (Object.prototype.hasOwnProperty.call(attributes, key)) {
+                passedKeyByMappedKey[mappingLookup[key] || key] = key;
             }
+        }
+
+        const kit = this.kit as IRoktKitProfileKeys | null;
+        const filteredAttributes = {};
+        for (const mappedKey in passedKeyByMappedKey) {
+            const key = passedKeyByMappedKey[mappedKey];
+            const keptOff = isNeverSavedToProfile(key) || isNeverSavedToProfile(mappedKey);
+            const kitReadsFromProfile =
+                kit && typeof kit.isProfileKeptAttribute === 'function' && kit.isProfileKeptAttribute(mappedKey);
+            if (keptOff && !kitReadsFromProfile) {
+                continue;
+            }
+            const value = attributes[key];
+            filteredAttributes[mappedKey] = Array.isArray(value) ? JSON.stringify(value) : value;
         }
 
         return filteredAttributes;
@@ -1008,11 +1052,8 @@ export default class RoktManager {
     }
 
     private mapPlacementAttributes(attributes: RoktAttributes, placementAttributesMapping: Dictionary<string>[]): RoktAttributes {
-        const mappingLookup: { [key: string]: string } = {};
-        for (const mapping of placementAttributesMapping) {
-            mappingLookup[mapping.map] = mapping.value;
-        }
-    
+        const mappingLookup = buildMappingLookup(placementAttributesMapping);
+
         const mappedAttributes: RoktAttributes = {};
         for (const key in attributes) {
             if (attributes.hasOwnProperty(key)) {

@@ -70,7 +70,9 @@ export interface PreselectionConfigEntry {
   // stable between checkout and the target page and is used to select offers; an attribute
   // that moves in between turns every arrival into a miss. Attributes on the
   // selectPlacements persistence deny list cannot survive a recovered dispatch, so they
-  // miss on every recovery.
+  // miss on every recovery. An order or payment key (isPerCallAttribute: paymenttype, ccbin,
+  // totalprice and the like) resolves only from the trigger event or the entry's default, never
+  // from an earlier call's saved attributes or the user profile.
   attributeKeys: string[];
   // Keys that do not block the dispatch when unresolved. They stay in attributeKeys, so the cache
   // still matches on them and records an unresolved one as unset.

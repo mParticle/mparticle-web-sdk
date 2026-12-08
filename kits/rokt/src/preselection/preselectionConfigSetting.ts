@@ -2,7 +2,7 @@ import { PRESELECT_SKIP_DEFAULT, type PreselectionConfigEntry, type PreselectPag
 import { isObject, isString, parseKitSettingJson } from '../utils';
 import { isPageValuePath } from './pageValue';
 import { isPaymentFamily } from '../paymentFamily';
-import { isSelectPlacementsAttributePersistenceDenied } from '../selectPlacementsAttributePersistence';
+import { isLegacyPersistenceDenied } from '../selectPlacementsAttributePersistence';
 
 const SUPPORTED_SCHEMA_VERSION = 1;
 
@@ -245,12 +245,13 @@ function parseEntry(accountId: string, raw: unknown): PreselectionConfigEntry | 
   // Rejected rather than dropped: without it the entry would fire under targetPageIdentifier, a target it never meets.
   // A key the kit never persists (country, language, currency and the rest of the persistence deny list) is rejected
   // too: a fire recovered after a navigation reads its saved snapshot, which holds no such key, and a target page's
-  // call reads the saved attributes, which hold none either, so the entry's early call could never be matched.
+  // call reads the saved attributes, which hold none either, so the entry's early call could never be matched. Checked
+  // against the list as it was before keys were normalized, since one bad entry rejects the account's whole setting.
   if (
     targetPageIdentifierAttribute !== undefined &&
     (!isString(targetPageIdentifierAttribute) ||
       targetPageIdentifierAttribute.trim() === '' ||
-      isSelectPlacementsAttributePersistenceDenied(targetPageIdentifierAttribute.trim()))
+      isLegacyPersistenceDenied(targetPageIdentifierAttribute.trim()))
   ) {
     return 'targetPageIdentifierAttribute';
   }
