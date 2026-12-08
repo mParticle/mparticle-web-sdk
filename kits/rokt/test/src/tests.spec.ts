@@ -2,6 +2,8 @@ import packageJson from '../../package.json';
 const packageVersion = packageJson.version;
 import '../../src/Rokt-Kit';
 import {
+  isLegacyPersistenceDenied,
+  isPerCallAttribute,
   isSelectPlacementsAttributePersistenceDenied,
   removeSelectPlacementsAttributePersistenceDeniedAttributes,
 } from '../../src/selectPlacementsAttributePersistence';
@@ -1547,6 +1549,145 @@ describe('Rokt Forwarder', () => {
         expect((window as any).mParticle.forwarder.userAttributes).toEqual({
           loyaltyTier: 'gold',
           page: 'checkout',
+        });
+      });
+
+      it('does not fill an omitted payment type from an earlier call, in any spelling', async () => {
+        await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, true, null, {
+          loyaltyTier: 'gold',
+        });
+
+        await (window as any).mParticle.forwarder.selectPlacements({
+          identifier: 'payment',
+          attributes: {
+            payment_type: 'paypal',
+            Confirmation_Ref: 'A123',
+            amount: '84.10',
+            cc_bin: '411111',
+            transactionid: 'T1',
+            email: 'shopper@example.com',
+          },
+        });
+        expect((window as any).Rokt.selectPlacementsOptions.attributes).toMatchObject({
+          payment_type: 'paypal',
+          Confirmation_Ref: 'A123',
+        });
+
+        await (window as any).mParticle.forwarder.selectPlacements({
+          identifier: 'confirmation',
+          attributes: { confirmationref: 'B456', amount: '31.00' },
+        });
+
+        expect((window as any).Rokt.selectPlacementsOptions).toEqual({
+          identifier: 'confirmation',
+          attributes: {
+            loyaltyTier: 'gold',
+            email: 'shopper@example.com',
+            confirmationref: 'B456',
+            amount: '31.00',
+            mparticle_session_id: 'test-mp-session-id',
+            mparticle_device_id: 'test-mp-device-id',
+            mpid: '123',
+          },
+        });
+        expect((window as any).mParticle.forwarder.userAttributes).toEqual({
+          loyaltyTier: 'gold',
+          email: 'shopper@example.com',
+        });
+      });
+
+      it('does not fill an omitted payment type that the attribute mapping renamed, from the cache or the profile', async () => {
+        const placementAttributesMapping = JSON.stringify([
+          { jsmap: null, map: 'payment_type', maptype: 'UserAttributeClass.Name', value: 'tender' },
+          { jsmap: null, map: 'tier', maptype: 'UserAttributeClass.Name', value: 'loyaltyTier' },
+        ]);
+        await (window as any).mParticle.forwarder.init(
+          { accountId: '123456', placementAttributesMapping },
+          reportService.cb,
+          true,
+          null,
+          { Tender: 'card', loyaltyTier: 'gold' },
+        );
+
+        // Core sends the mapped names: payment_type arrives as tender.
+        await (window as any).mParticle.forwarder.selectPlacements({
+          identifier: 'payment',
+          attributes: { tender: 'paypal' },
+        });
+        expect((window as any).Rokt.selectPlacementsOptions.attributes.tender).toBe('paypal');
+
+        await (window as any).mParticle.forwarder.selectPlacements({
+          identifier: 'confirmation',
+          attributes: { confirmationref: 'B456' },
+        });
+
+        expect((window as any).Rokt.selectPlacementsOptions.attributes).toEqual({
+          loyaltyTier: 'gold',
+          confirmationref: 'B456',
+          mparticle_session_id: 'test-mp-session-id',
+          mparticle_device_id: 'test-mp-device-id',
+          mpid: '123',
+        });
+        expect((window as any).mParticle.forwarder.userAttributes).toEqual({ loyaltyTier: 'gold' });
+      });
+
+      it('keeps an alias a later mapping row replaced as an ordinary attribute, as core sends it', async () => {
+        const placementAttributesMapping = JSON.stringify([
+          { jsmap: null, map: 'payment_type', maptype: 'UserAttributeClass.Name', value: 'tender' },
+          { jsmap: null, map: 'payment_type', maptype: 'UserAttributeClass.Name', value: 'pmt' },
+        ]);
+        await (window as any).mParticle.forwarder.init(
+          { accountId: '123456', placementAttributesMapping },
+          reportService.cb,
+          true,
+          null,
+          { tender: 'gift-card-holder', loyaltyTier: 'gold' },
+        );
+        expect((window as any).mParticle.forwarder.userAttributes).toEqual({
+          tender: 'gift-card-holder',
+          loyaltyTier: 'gold',
+        });
+
+        // Core maps payment_type by the last row only, so it arrives as pmt.
+        await (window as any).mParticle.forwarder.selectPlacements({
+          identifier: 'payment',
+          attributes: { pmt: 'paypal' },
+        });
+        await (window as any).mParticle.forwarder.selectPlacements({
+          identifier: 'confirmation',
+          attributes: { confirmationref: 'B456' },
+        });
+
+        expect((window as any).Rokt.selectPlacementsOptions.attributes).toEqual({
+          tender: 'gift-card-holder',
+          loyaltyTier: 'gold',
+          confirmationref: 'B456',
+          mparticle_session_id: 'test-mp-session-id',
+          mparticle_device_id: 'test-mp-device-id',
+          mpid: '123',
+        });
+      });
+
+      it('does not fill an omitted payment type from the user profile', async () => {
+        await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, true, null, {
+          'Payment-Type': 'paypal',
+          rawpaymenttype: 'PayPal',
+          order_id: 'A123',
+          total_price: '84.10',
+          loyaltyTier: 'gold',
+        });
+
+        await (window as any).mParticle.forwarder.selectPlacements({
+          identifier: 'confirmation',
+          attributes: { confirmationref: 'B456' },
+        });
+
+        expect((window as any).Rokt.selectPlacementsOptions.attributes).toEqual({
+          loyaltyTier: 'gold',
+          confirmationref: 'B456',
+          mparticle_session_id: 'test-mp-session-id',
+          mparticle_device_id: 'test-mp-device-id',
+          mpid: '123',
         });
       });
 
@@ -7579,6 +7720,12 @@ describe('Rokt Forwarder', () => {
         vi.advanceTimersByTime(60000);
         expect(preselectCalls()).toHaveLength(0);
       });
+      it('asks core to keep only the configured cart attribute on the profile, in any casing', () => {
+        expect(kit.isProfileKeptAttribute('cartItems')).toBe(true);
+        expect(kit.isProfileKeptAttribute('CARTITEMS')).toBe(true);
+        expect(kit.isProfileKeptAttribute('paymenttype')).toBe(false);
+        expect(kit.isProfileKeptAttribute('cart_items')).toBe(false);
+      });
       it('ignores the cart attribute on an entry whose setting leaves cartIntent out', async () => {
         await reinit(buildSettings({ cartUserAttribute: 'cartItems' }));
         await pageView('/intent-home');
@@ -12337,6 +12484,26 @@ describe('Rokt Forwarder', () => {
       expect(selectPlacementsCalls[2]).not.toHaveProperty('cacheMatchKeys');
     });
 
+    it('matches a target call on the saved value of a shipping_country target attribute, as before', async () => {
+      pushPreselectConfig(['loyaltyTier']);
+      PRESELECTION_CONFIG[0].targetPageIdentifierAttribute = 'shipping_country';
+
+      await (window as any).mParticle.forwarder.selectPlacements({
+        attributes: { loyaltyTier: 'gold', shipping_country: 'group-a' },
+        identifier: 'checkout',
+      });
+      expect((window as any).mParticle.forwarder.userAttributes).toMatchObject({ shipping_country: 'group-a' });
+
+      firePreselectPageview();
+      await waitForCondition(() => selectPlacementsCalls.some((call) => call.preselect === true));
+      const preselect = selectPlacementsCalls.find((call) => call.preselect === true);
+      expect(preselect.identifier).toBe('group-a');
+
+      await (window as any).mParticle.forwarder.selectPlacements({ attributes: {}, identifier: 'group-a' });
+
+      expect(selectPlacementsCalls[selectPlacementsCalls.length - 1].cacheMatchKeys).toEqual(['loyaltyTier']);
+    });
+
     it("matches a call's alternate-case value over a saved one for both its cache keys and its arrival", async () => {
       pushPreselectConfig(['loyaltyTier']);
       PRESELECTION_CONFIG[0].targetPageIdentifierAttribute = 'pageGroup';
@@ -16452,6 +16619,70 @@ describe('Rokt Forwarder', () => {
     it('should return false for attributes that are not denylisted', () => {
       expect(isSelectPlacementsAttributePersistenceDenied('loyaltyTier')).toBe(false);
       expect(isSelectPlacementsAttributePersistenceDenied('favoriteStore')).toBe(false);
+      expect(isSelectPlacementsAttributePersistenceDenied('email')).toBe(false);
+      expect(isSelectPlacementsAttributePersistenceDenied('total')).toBe(false);
+    });
+
+    it.each([
+      'payment_type',
+      'Payment-Type',
+      'PAYMENT TYPE',
+      'raw_payment_type',
+      'payment_method',
+      'cc_bin',
+      'card_type',
+      'last_4',
+      'confirmation_ref',
+      'confirmation_number',
+      'order_id',
+      'Order-Number',
+      'transaction_id',
+      'amount',
+      'total_price',
+      'sub_total',
+      'tax',
+      'shipping',
+      'discount',
+      'currency',
+      'cart_items',
+      'quantity',
+      'conversion_type',
+      'payment_service_provider_name',
+    ])('denies the order and payment key %s', (key) => {
+      expect(isPerCallAttribute(key)).toBe(true);
+      expect(isSelectPlacementsAttributePersistenceDenied(key)).toBe(true);
+    });
+
+    it.each(['country', 'Language', 'couponCode', 'shippingMethod', 'billingzipcode', 'rokt.preselecttrigger'])(
+      'still denies %s from the cache without counting it as an order or payment key',
+      (key) => {
+        expect(isSelectPlacementsAttributePersistenceDenied(key)).toBe(true);
+        expect(isPerCallAttribute(key)).toBe(false);
+      },
+    );
+
+    // Only order and payment keys are matched after normalizing; the rest of the list matches as before, so a value
+    // such as a dynamic target page's shipping_country is still cached.
+    it.each(['shipping_country', 'coupon_code', 'billing_city', 'rokt.preselect_trigger'])(
+      'still caches %s, as before',
+      (key) => {
+        expect(isSelectPlacementsAttributePersistenceDenied(key)).toBe(false);
+      },
+    );
+  });
+
+  describe('#isLegacyPersistenceDenied', () => {
+    it('denies the list as it was, in lower case only', () => {
+      expect(isLegacyPersistenceDenied('PaymentType')).toBe(true);
+      expect(isLegacyPersistenceDenied('active_time_on_site_ms')).toBe(true);
+      expect(isLegacyPersistenceDenied('payment_type')).toBe(false);
+      expect(isLegacyPersistenceDenied('amount')).toBe(false);
+      expect(isLegacyPersistenceDenied('shipping_country')).toBe(false);
+    });
+
+    it('is not used by the cache, which denies the normalized keys too', () => {
+      expect(isSelectPlacementsAttributePersistenceDenied('payment_type')).toBe(true);
+      expect(isSelectPlacementsAttributePersistenceDenied('amount')).toBe(true);
     });
   });
 

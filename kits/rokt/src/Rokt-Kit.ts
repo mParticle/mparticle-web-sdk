@@ -20,8 +20,10 @@ import { KitInterface, IMParticleUser, SDKEvent } from '@mparticle/web-sdk/inter
 import type { IUserIdentities } from '@mparticle/web-sdk';
 
 import {
+  getPerCallMappedNames,
   isSelectPlacementsAttributePersistenceDenied,
-  removeSelectPlacementsAttributePersistenceDeniedAttributes,
+  normalizeAttributeKey,
+  removeCarryDeniedAttributes,
 } from './selectPlacementsAttributePersistence';
 
 import {
@@ -147,6 +149,7 @@ interface RoktKitSettings {
   workspaceIdSyncApiKey?: string;
   preselectionConfig?: string;
   consentMappingSDK?: string;
+  placementAttributesMapping?: string;
 }
 
 interface EventAttributeCondition {
@@ -973,6 +976,8 @@ class RoktKit implements KitInterface {
   public launcher: RoktLauncher | null = null;
   public filters: KitFilters = {};
   public userAttributes: Record<string, unknown> = {};
+  // Names an order or payment key is sent under after the connection's attribute mapping; never carried over.
+  private _perCallMappedNames: Set<string> = new Set();
   private _lastPreselectPathname?: string;
   public onRouteChange?: () => void;
   public onCheckoutIntent?: (signal: PreselectIntentSignal) => void;
@@ -1233,6 +1238,7 @@ class RoktKit implements KitInterface {
       filterAttributes: (attributes) => this.filterPreselectAttributes(attributes),
       getPreselectFills: (attributes, entryKey) => this.buildPreselectAttributeDefaults(entryKey, attributes),
       mappedEmailSha256Key: this._mappedEmailSha256Key,
+      perCallMappedNames: this._perCallMappedNames,
       isForwardingAllowed: () => this.isForwardingAllowed(),
       isCheckoutIntentActive: () => this.isCheckoutIntentActive(),
       isLinkIntentWithheld: () => this.isLinkIntentWithheld(),
@@ -2079,7 +2085,10 @@ class RoktKit implements KitInterface {
     const preselectionConfigError = this.accountId
       ? applyPreselectionConfigSetting(this.accountId, kitSettings.preselectionConfig)
       : undefined;
-    this.userAttributes = removeSelectPlacementsAttributePersistenceDeniedAttributes(filteredUserAttributes);
+    this._perCallMappedNames = getPerCallMappedNames(
+      parseSettingsString<unknown>(kitSettings.placementAttributesMapping),
+    );
+    this.userAttributes = this.withoutCarryDeniedAttributes(filteredUserAttributes);
     this.armPreselectPathnameTrigger();
     this._onboardingExpProvider = kitSettings.onboardingExpProvider;
 
@@ -2299,8 +2308,26 @@ class RoktKit implements KitInterface {
     window.Rokt!.setExtensionData(partnerExtensionData);
   }
 
+  private isCarryDenied(key: string): boolean {
+    return (
+      isSelectPlacementsAttributePersistenceDenied(key) || this._perCallMappedNames.has(normalizeAttributeKey(key))
+    );
+  }
+
+  private withoutCarryDeniedAttributes(
+    attributes: Record<string, unknown> | null | undefined,
+  ): Record<string, unknown> {
+    return removeCarryDeniedAttributes(attributes, this._perCallMappedNames);
+  }
+
+  // Core saves no order or payment key to the profile, except one the kit reads back from there itself: the account's
+  // pre-selection cart attribute, a gate only, which no call ever sends on.
+  public isProfileKeptAttribute(key: string): boolean {
+    return isString(key) && isPreselectCartAttributeKey(this.accountId, key);
+  }
+
   public setUserAttribute(key: string, value: unknown): string {
-    if (!isSelectPlacementsAttributePersistenceDenied(key)) {
+    if (!this.isCarryDenied(key)) {
       this.userAttributes[key] = value;
     }
     const isCartKey = isPreselectCartAttributeKey(this.accountId, key);
@@ -2334,7 +2361,7 @@ class RoktKit implements KitInterface {
   }
 
   private handleIdentityComplete(user: IMParticleUser, callbackName: string): string {
-    this.userAttributes = removeSelectPlacementsAttributePersistenceDeniedAttributes(user.getAllUserAttributes());
+    this.userAttributes = this.withoutCarryDeniedAttributes(user.getAllUserAttributes());
     return 'Successfully called ' + callbackName + ' for forwarder: ' + name;
   }
 
@@ -2556,7 +2583,7 @@ class RoktKit implements KitInterface {
     attributes: Record<string, unknown>,
     entryKey?: string,
   ): Record<string, unknown> {
-    const merged = { ...removeSelectPlacementsAttributePersistenceDeniedAttributes(this.userAttributes), ...attributes };
+    const merged = { ...this.withoutCarryDeniedAttributes(this.userAttributes), ...attributes };
     const filtered = this.filterPreselectAttributes(merged);
     const identities = this.returnUserIdentities(this.filters?.filteredUser || null) as Record<string, unknown>;
     const partner = withoutPreselectCartGateAttribute(
@@ -2721,7 +2748,7 @@ class RoktKit implements KitInterface {
       }
     }
     const attributes = (options.attributes as Record<string, unknown>) || {};
-    const cachedUserAttributes = removeSelectPlacementsAttributePersistenceDeniedAttributes(this.userAttributes);
+    const cachedUserAttributes = this.withoutCarryDeniedAttributes(this.userAttributes);
     const placementAttributes: Record<string, unknown> = { ...cachedUserAttributes, ...attributes };
 
     const filters = this.filters || {};
@@ -2740,7 +2767,7 @@ class RoktKit implements KitInterface {
       filteredAttributes = placementAttributes;
     }
 
-    const persistedAttributes = removeSelectPlacementsAttributePersistenceDeniedAttributes(filteredAttributes);
+    const persistedAttributes = this.withoutCarryDeniedAttributes(filteredAttributes);
     // A form value is never cached: the key keeps whatever it held before this call.
     if (formEmailKey) {
       if (Object.prototype.hasOwnProperty.call(cachedUserAttributes, formEmailKey)) {

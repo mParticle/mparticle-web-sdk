@@ -57,6 +57,8 @@ export interface PreselectHost {
   // The defaults that call fills for these attributes, after the workspace's attribute filter.
   getPreselectFills(attributes: Record<string, unknown>, entryKey?: string): Record<string, string> | undefined;
   mappedEmailSha256Key?: string;
+  // Normalized names placementAttributesMapping gives order and payment keys. Never read from the profile.
+  perCallMappedNames?: ReadonlySet<string>;
 }
 
 // Type names only: the values are shopper PII and these feed diagnostics sent over the network.

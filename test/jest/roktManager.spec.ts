@@ -1548,6 +1548,243 @@ describe('RoktManager', () => {
             });
         });
 
+        describe('order and payment keys', () => {
+            let setUserAttributesSpy: jest.Mock;
+            let kit: Partial<IRoktKit>;
+
+            beforeEach(() => {
+                setUserAttributesSpy = jest.fn();
+                // The current user already has the passed email, so no identify starts and
+                // the attributes are written to this user straight away.
+                mockMPInstance.Identity.getCurrentUser = jest.fn().mockReturnValue({
+                    getMPID: () => testMPID,
+                    getUserIdentities: () => ({
+                        userIdentities: {
+                            email: 'test@example.com'
+                        }
+                    }),
+                    setUserAttributes: setUserAttributesSpy,
+                });
+
+                kit = {
+                    launcher: {
+                        selectPlacements: jest.fn(),
+                        hashAttributes: jest.fn(),
+                        use: jest.fn(),
+                    },
+                    selectPlacements: jest.fn().mockResolvedValue({}),
+                    hashAttributes: jest.fn(),
+                    setExtensionData: jest.fn(),
+                    use: jest.fn(),
+                    onShoppableAdsReady: jest.fn(),
+                };
+                roktManager.kit = kit as IRoktKit;
+            });
+
+            it('are sent to the kit on the call but not saved to the current user', async () => {
+                const passed = {
+                    email: 'test@example.com',
+                    loyaltyTier: 'gold',
+                    paymenttype: 'paypal',
+                    confirmationref: 'A123',
+                    amount: 84.1,
+                    ccbin: '411111',
+                    transactionid: 'T1',
+                    paymentserviceproviderattribute: 'x',
+                };
+                await roktManager.selectPlacements({ attributes: passed });
+
+                expect(setUserAttributesSpy).toHaveBeenCalledTimes(1);
+                expect(setUserAttributesSpy).toHaveBeenCalledWith({
+                    email: 'test@example.com',
+                    loyaltyTier: 'gold',
+                });
+                expect((kit.selectPlacements as jest.Mock).mock.calls[0][0].attributes).toMatchObject(passed);
+            });
+
+            it.each([
+                'payment_type',
+                'PaymentType',
+                'payment-type',
+                'PAYMENT TYPE',
+                'Confirmation_Ref',
+                'cc_bin',
+                'total_price',
+                'cart-items',
+                'Payment_Service_Provider_Name',
+            ])('keeps %s off the current user and sends it to the kit as passed', async (key) => {
+                await roktManager.selectPlacements({
+                    attributes: { email: 'test@example.com', [key]: 'value' },
+                });
+
+                expect(setUserAttributesSpy).toHaveBeenCalledWith({
+                    email: 'test@example.com',
+                });
+                expect((kit.selectPlacements as jest.Mock).mock.calls[0][0].attributes).toMatchObject({
+                    [key]: 'value',
+                });
+            });
+
+            it('keeps a key off the current user when its passed name or its mapped name is listed', async () => {
+                roktManager['placementAttributesMapping'] = [
+                    { jsmap: null, map: 'pmt', maptype: 'UserAttributeClass.Name', value: 'paymenttype' },
+                    { jsmap: null, map: 'order_ref', maptype: 'UserAttributeClass.Name', value: 'ref' },
+                    { jsmap: null, map: 'tier', maptype: 'UserAttributeClass.Name', value: 'loyaltyTier' },
+                ];
+
+                await roktManager.selectPlacements({
+                    attributes: {
+                        email: 'test@example.com',
+                        pmt: 'paypal',
+                        order_ref: 'A123',
+                        tier: 'gold',
+                    },
+                });
+
+                expect(setUserAttributesSpy).toHaveBeenCalledWith({
+                    email: 'test@example.com',
+                    ref: 'A123',
+                    loyaltyTier: 'gold',
+                });
+                expect((kit.selectPlacements as jest.Mock).mock.calls[0][0].attributes).toMatchObject({
+                    paymenttype: 'paypal',
+                    ref: 'A123',
+                    loyaltyTier: 'gold',
+                });
+            });
+
+            it('keeps a listed passed name off the current user when a mapping renames it', async () => {
+                roktManager['placementAttributesMapping'] = [
+                    { jsmap: null, map: 'payment_type', maptype: 'UserAttributeClass.Name', value: 'pmt' },
+                ];
+
+                await roktManager.selectPlacements({
+                    attributes: { email: 'test@example.com', payment_type: 'paypal' },
+                });
+
+                expect(setUserAttributesSpy).toHaveBeenCalledWith({
+                    email: 'test@example.com',
+                });
+                expect((kit.selectPlacements as jest.Mock).mock.calls[0][0].attributes).toMatchObject({
+                    pmt: 'paypal',
+                });
+            });
+
+            it('saves an attribute named like a built-in object property', async () => {
+                roktManager['placementAttributesMapping'] = [
+                    { jsmap: null, map: 'pmt', maptype: 'UserAttributeClass.Name', value: 'paymenttype' },
+                ];
+
+                await roktManager.selectPlacements({
+                    attributes: { email: 'test@example.com', constructor: 'c', toString: 't' },
+                });
+
+                expect(setUserAttributesSpy).toHaveBeenCalledWith({
+                    email: 'test@example.com',
+                    constructor: 'c',
+                    toString: 't',
+                });
+                // The call sends them under the same names the profile gets.
+                const sent = (kit.selectPlacements as jest.Mock).mock.calls[0][0].attributes;
+                expect(Object.keys(sent).sort()).toEqual(['constructor', 'email', 'toString']);
+                expect(sent.constructor).toBe('c');
+                expect(sent.toString).toBe('t');
+            });
+
+            it('saves the value the call sends when two passed keys map to one name', async () => {
+                roktManager['placementAttributesMapping'] = [
+                    { jsmap: null, map: 'currencyCode', maptype: 'UserAttributeClass.Name', value: 'shopCurrency' },
+                    { jsmap: null, map: 'currency', maptype: 'UserAttributeClass.Name', value: 'shopCurrency' },
+                    { jsmap: null, map: 'tierA', maptype: 'UserAttributeClass.Name', value: 'tier' },
+                    { jsmap: null, map: 'tierB', maptype: 'UserAttributeClass.Name', value: 'tier' },
+                ];
+
+                await roktManager.selectPlacements({
+                    attributes: {
+                        email: 'test@example.com',
+                        currencyCode: 'EUR',
+                        currency: 'USD',
+                        tierA: 'silver',
+                        tierB: 'gold',
+                    },
+                });
+
+                // currency wins on the call and is a listed key, so nothing is saved under shopCurrency.
+                expect(setUserAttributesSpy).toHaveBeenCalledWith({
+                    email: 'test@example.com',
+                    tier: 'gold',
+                });
+                expect((kit.selectPlacements as jest.Mock).mock.calls[0][0].attributes).toMatchObject({
+                    shopCurrency: 'USD',
+                    tier: 'gold',
+                });
+            });
+
+            it('takes a mapping whose source is named hasOwnProperty like any other', async () => {
+                roktManager['placementAttributesMapping'] = [
+                    { jsmap: null, map: 'hasOwnProperty', maptype: 'UserAttributeClass.Name', value: 'odd' },
+                ];
+
+                await roktManager.selectPlacements({
+                    attributes: { email: 'test@example.com', tier: 'gold' },
+                });
+
+                expect(setUserAttributesSpy).toHaveBeenCalledWith({
+                    email: 'test@example.com',
+                    tier: 'gold',
+                });
+            });
+
+            it('saves a listed key the kit reads back from the profile itself, and only that one', async () => {
+                (kit as Record<string, unknown>).isProfileKeptAttribute = (key: string) => key.toLowerCase() === 'cartitems';
+
+                await roktManager.selectPlacements({
+                    attributes: {
+                        email: 'test@example.com',
+                        cartItems: ['sku-1'],
+                        paymenttype: 'paypal',
+                    },
+                });
+
+                expect(setUserAttributesSpy).toHaveBeenCalledWith({
+                    email: 'test@example.com',
+                    cartItems: JSON.stringify(['sku-1']),
+                });
+            });
+
+            it('saves no listed key with a kit that names none', async () => {
+                await roktManager.selectPlacements({
+                    attributes: { email: 'test@example.com', cartItems: ['sku-1'] },
+                });
+
+                expect(setUserAttributesSpy).toHaveBeenCalledWith({
+                    email: 'test@example.com',
+                });
+            });
+
+            it('still saves keys that only look like listed ones', async () => {
+                await roktManager.selectPlacements({
+                    attributes: {
+                        email: 'test@example.com',
+                        total: 10,
+                        price: 5,
+                        taxid: 'T',
+                        currencycode: 'USD',
+                        paymenttypes_seen: 2,
+                    },
+                });
+
+                expect(setUserAttributesSpy).toHaveBeenCalledWith({
+                    email: 'test@example.com',
+                    total: 10,
+                    price: 5,
+                    taxid: 'T',
+                    currencycode: 'USD',
+                    paymenttypes_seen: 2,
+                });
+            });
+        });
+
         it('should stringify array attributes and preserve primitives when setting on current user', async () => {
             const setUserAttributesSpy = jest.fn();
             mockMPInstance.Identity.getCurrentUser = jest.fn().mockReturnValue({
@@ -1581,7 +1818,7 @@ describe('RoktManager', () => {
             const options: IRoktSelectPlacementsOptions = {
                 attributes: {
                     'favorite_colors': ['blue', 'green'],
-                    'cartItems': ['item 1', 'item 2', 'item 3'],
+                    'wishlist': ['item 1', 'item 2', 'item 3'],
                     'email': 'test@example.com',
                     'age': 29,
                     'active': true,
@@ -1592,7 +1829,7 @@ describe('RoktManager', () => {
             await roktManager.selectPlacements(options);
             expect(setUserAttributesSpy).toHaveBeenCalledWith({
                 favorite_colors: JSON.stringify(['blue', 'green']),
-                cartItems: JSON.stringify(['item 1', 'item 2', 'item 3']),
+                wishlist: JSON.stringify(['item 1', 'item 2', 'item 3']),
                 email: 'test@example.com',
                 age: 29,
                 active: true,

@@ -315,6 +315,30 @@ describe('parsePreselectionConfigSetting', () => {
     },
   );
 
+  // One bad entry rejects the whole setting, so a name accepted before keys were normalized is still accepted.
+  it.each(['payment_type', 'Order-ID', 'shipping_country', 'amount'])(
+    'still accepts a targetPageIdentifierAttribute %j it accepted before',
+    (targetPageIdentifierAttribute) => {
+      const entry = { ...ENTRY, targetPageIdentifierAttribute };
+      expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildSetting([entry]))).toEqual({
+        entries: [{ accountId: ACCOUNT_ID, ...entry }],
+      });
+    },
+  );
+
+  // An order or payment key in attributeKeys is kept: the trigger event or the entry's default (a payment pick, say)
+  // still supplies it. Only an earlier call's saved value and the user profile never do.
+  it('keeps an order or payment key in attributeKeys, with its default', () => {
+    const entry = {
+      ...ENTRY,
+      attributeKeys: [...ENTRY.attributeKeys, 'paymenttype'],
+      preselectAttributeDefaults: { showPlacement: 'rokt', paymenttype: { value: 'card', byPaymentPick: { paypal: 'paypal' } } },
+    };
+    expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildSetting([entry]))).toEqual({
+      entries: [{ accountId: ACCOUNT_ID, ...entry }],
+    });
+  });
+
   it.each(['', '   ', 1, true, null, ['pageGroup'], {}])(
     'rejects a targetPageIdentifierAttribute %j that is not a non-empty string',
     (targetPageIdentifierAttribute) => {

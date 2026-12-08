@@ -394,6 +394,57 @@ describe('preselection', () => {
       );
       expect(state.scheduledDispatch).toBeUndefined();
     });
+    it('never reads an order or payment key from the user profile, while other keys still resolve there', () => {
+      mockConfig.current = [
+        { ...CONFIG_ENTRY, attributeKeys: [ATTRIBUTE_KEY, 'paymenttype'], optionalAttributeKeys: ['paymenttype'] },
+      ];
+      host.userAttributes = {};
+      host.filteredUser = {
+        getUserIdentities: () => ({ userIdentities: { email: 'test@example.com' } }),
+        getMPID: () => MPID,
+        getAllUserAttributes: () => ({ [ATTRIBUTE_KEY]: 'gold', paymenttype: 'paypal' }),
+      } as unknown as PreselectHost['filteredUser'];
+      send();
+      expect(selectPlacementsCalls).toHaveLength(1);
+      expect(selectPlacementsCalls[0].attributes).toEqual(tagged({ [ATTRIBUTE_KEY]: 'gold' }, 'intent_commit'));
+    });
+    it('never reads a name the attribute mapping gives a payment key from the user profile', () => {
+      // An older core saved payment_type on the profile under its mapped name, tender.
+      mockConfig.current = [
+        { ...CONFIG_ENTRY, attributeKeys: [ATTRIBUTE_KEY, 'tender'], optionalAttributeKeys: ['tender'] },
+      ];
+      host.userAttributes = {};
+      host.perCallMappedNames = new Set(['tender']);
+      host.filteredUser = {
+        getUserIdentities: () => ({ userIdentities: { email: 'test@example.com' } }),
+        getMPID: () => MPID,
+        getAllUserAttributes: () => ({ [ATTRIBUTE_KEY]: 'gold', tender: 'card' }),
+      } as unknown as PreselectHost['filteredUser'];
+      send();
+      expect(selectPlacementsCalls).toHaveLength(1);
+      expect(selectPlacementsCalls[0].attributes).toEqual(tagged({ [ATTRIBUTE_KEY]: 'gold' }, 'intent_commit'));
+    });
+    it('misses a required mapped payment name the user profile alone holds', () => {
+      mockConfig.current = [{ ...CONFIG_ENTRY, attributeKeys: [ATTRIBUTE_KEY, 'tender'] }];
+      host.perCallMappedNames = new Set(['tender']);
+      host.filteredUser = {
+        getUserIdentities: () => ({ userIdentities: { email: 'test@example.com' } }),
+        getMPID: () => MPID,
+        getAllUserAttributes: () => ({ tender: 'card' }),
+      } as unknown as PreselectHost['filteredUser'];
+      send();
+      expect(selectPlacementsCalls).toHaveLength(0);
+    });
+    it('misses a required order or payment key the user profile alone holds', () => {
+      mockConfig.current = [{ ...CONFIG_ENTRY, attributeKeys: [ATTRIBUTE_KEY, 'cartitems'] }];
+      host.filteredUser = {
+        getUserIdentities: () => ({ userIdentities: { email: 'test@example.com' } }),
+        getMPID: () => MPID,
+        getAllUserAttributes: () => ({ cartitems: '["sku-1"]' }),
+      } as unknown as PreselectHost['filteredUser'];
+      send();
+      expect(selectPlacementsCalls).toHaveLength(0);
+    });
     it('drops queued intent if privacy is revoked before identity arrives', () => {
       const user = host.filteredUser;
       host.filteredUser = null;
@@ -1834,6 +1885,26 @@ describe('preselection', () => {
 
           expect(selectPlacementsCalls).toHaveLength(1);
           expect(selectPlacementsCalls[0].identifier).toBe(PAID_PAGE);
+          expect(firedMessage()).toContain('[defaulted_keys=paymenttype]');
+        });
+
+        it("fills the pick's default over a payment type an earlier order left on the user profile", () => {
+          host.filteredUser = {
+            getUserIdentities: () => ({ userIdentities: { email: 'test@example.com' } }),
+            getMPID: () => MPID,
+            getAllUserAttributes: () => ({ paymenttype: 'paypal' }),
+          } as unknown as PreselectHost['filteredUser'];
+          vi.setSystemTime(clock + 100);
+          maybeFirePreselect(state, host, buildEvent(), PATHNAME);
+
+          send('commit', clock + 300);
+
+          expect(selectPlacementsCalls).toHaveLength(1);
+          expect(selectPlacementsCalls[0].identifier).toBe(PAID_PAGE);
+          // The kit applies the default when it sends the call; the stale profile value never reaches it.
+          expect(selectPlacementsCalls[0].attributes.paymenttype).toBeUndefined();
+          const fills = getPreselectAttributeDefaults(host, mockConfig.current[0], selectPlacementsCalls[0].attributes);
+          expect(fills).toEqual({ paymenttype: 'credit_card' });
           expect(firedMessage()).toContain('[defaulted_keys=paymenttype]');
         });
       });
@@ -3904,6 +3975,21 @@ describe('preselection', () => {
             PATHNAME,
             TARGET_PAGE_IDENTIFIER,
             { [ATTRIBUTE_KEY]: 'gold' },
+            MPID,
+          );
+        });
+
+        it('keeps a required order key the trigger event carried in the snapshot, so a recovered fire still has it', () => {
+          mockConfig.current = [{ ...CONFIG_ENTRY, attributeKeys: [ATTRIBUTE_KEY, 'amount'] }];
+          host.isKitReady = () => false;
+
+          maybeFirePreselect(state, host, buildEvent({ amount: '84.10' }), PATHNAME);
+
+          expect(setPendingPreselect).toHaveBeenCalledWith(
+            ACCOUNT_ID,
+            PATHNAME,
+            TARGET_PAGE_IDENTIFIER,
+            { [ATTRIBUTE_KEY]: 'gold', amount: '84.10' },
             MPID,
           );
         });

@@ -22,7 +22,10 @@ import {
   isPreselectTargetPath,
   type PreselectFireMark,
 } from './preselectArrivalStorage';
-import { removeSelectPlacementsAttributePersistenceDeniedAttributes } from '../selectPlacementsAttributePersistence';
+import {
+  removeLegacyPersistenceDeniedAttributes,
+  removePerCallAttributes,
+} from '../selectPlacementsAttributePersistence';
 import {
   buildPreselectDiagnosticLogEntry,
   sinceTriggerDetail,
@@ -1105,7 +1108,12 @@ function collectAttributes(
   // False for a fire off the entry's route, which never reads the page it happens to be on.
   readForm = true,
 ): { collected: Record<string, unknown>; missingKeys: string[]; formEmail?: FormEmailFill } {
-  const livePersistedAttributes = host.filteredUser?.getAllUserAttributes?.() || {};
+  // Order and payment keys on the profile can be an earlier order's, so they are never read from it, under their own
+  // names or the names attribute mapping gives them.
+  const livePersistedAttributes = removePerCallAttributes(
+    host.filteredUser?.getAllUserAttributes?.() || {},
+    host.perCallMappedNames,
+  );
 
   const identityKeys = new Set(configEntry.identityKeys ?? []);
   let userIdentities: Record<string, string> | undefined;
@@ -1609,7 +1617,7 @@ export function maybeFirePersistedPreselect(state: PreselectState, host: Presele
     return;
   }
 
-  const attributes = removeSelectPlacementsAttributePersistenceDeniedAttributes(persisted.attributes);
+  const attributes = removeLegacyPersistenceDeniedAttributes(persisted.attributes);
   const missingKeys = getMissingRequiredAttributeKeys(host, configEntry, attributes);
   if (missingKeys.length > 0) {
     for (const key of missingKeys) {
@@ -1870,8 +1878,10 @@ function waitForLauncher(
     if (missingKeys.length === 0 && !formEmail) {
       // Deny-listed attributes may still resolve here (they're read from the raw event or
       // mParticle's live store, not just host.userAttributes), so strip them before this
-      // snapshot sits in storage rather than going straight over the wire.
-      const persistableAttributes = removeSelectPlacementsAttributePersistenceDeniedAttributes(collected);
+      // snapshot sits in storage rather than going straight over the wire. The snapshot is this
+      // trigger's own, so it keeps the list it used before order and payment keys were
+      // normalized; those keys never resolve from the live store here.
+      const persistableAttributes = removeLegacyPersistenceDeniedAttributes(collected);
       const byEvent = isConfiguredTriggerEvent(configEntry, event) || !!intentSeen;
       const wasPersisted = byEvent
         ? setPendingPreselect(
