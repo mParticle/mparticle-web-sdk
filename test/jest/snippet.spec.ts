@@ -67,15 +67,27 @@ interface RoktSnippetRun extends SnippetRun {
     scripts: HTMLScriptElement[];
 }
 
+interface RoktDomainSetup {
+    // A page-level declaration (var/let/const): the loader sees it as a free
+    // identifier, never as window.ROKT_DOMAIN.
+    declared?: unknown;
+    // window.ROKT_DOMAIN only, with no declaration.
+    onWindow?: unknown;
+}
+
 function runRoktSnippetAtProtocol(
     source: string,
     protocol: string,
-    config?: any
+    config?: any,
+    roktDomain: RoktDomainSetup = { declared: undefined }
 ): RoktSnippetRun {
     document.head.innerHTML = '<script id="snippet-host"></script>';
     document.body.innerHTML = '';
     delete (window as any).mParticle;
     delete (window as any).ROKT_DOMAIN;
+    if ('onWindow' in roktDomain) {
+        (window as any).ROKT_DOMAIN = roktDomain.onWindow;
+    }
     if (config) {
         (window as any).mParticle = { config };
     }
@@ -90,13 +102,23 @@ function runRoktSnippetAtProtocol(
         },
     });
 
-    new Function(
-        'window',
-        'document',
-        'API_KEY',
-        'ROKT_DOMAIN',
-        source
-    )(window, documentAtProtocol, 'REPLACE WITH API KEY', undefined);
+    if ('declared' in roktDomain) {
+        new Function(
+            'window',
+            'document',
+            'API_KEY',
+            'ROKT_DOMAIN',
+            source
+        )(window, documentAtProtocol, 'REPLACE WITH API KEY', roktDomain.declared);
+    } else {
+        // ROKT_DOMAIN is not a parameter here, so the loader resolves it
+        // through the global object, as on a page that never declares it.
+        new Function('window', 'document', 'API_KEY', source)(
+            window,
+            documentAtProtocol,
+            'REPLACE WITH API KEY'
+        );
+    }
 
     const scripts = Array.from(
         document.querySelectorAll('script[src]')
@@ -212,6 +234,102 @@ function runRoktSnippetAtProtocol(
             const fallbackScript = scripts[0];
             expect(fallbackScript.charset.toLowerCase()).toBe('utf-8');
             expect(fallbackScript.src).toContain('https://apps.roktecommerce.com/js/v3/');
+        });
+
+        describe('ROKT_DOMAIN', () => {
+            const DEFAULT_PREFIX = 'https://apps.rokt-api.com/js/v3/';
+            const CUSTOM = 'https://rkt.yourcompany.com';
+
+            function loadWith(roktDomain: RoktDomainSetup) {
+                const { script, mParticle } = runRoktSnippetAtProtocol(
+                    source,
+                    'https:',
+                    undefined,
+                    roktDomain
+                );
+                return {
+                    src: script.getAttribute('src') as string,
+                    domain: mParticle.config.domain,
+                    windowValue: (window as any).ROKT_DOMAIN,
+                };
+            }
+
+            // Values that already work today keep their host and config.domain.
+            const kept: Array<[string, RoktDomainSetup, string, string]> = [
+                ['a page-level const', { declared: CUSTOM }, CUSTOM + '/js/v3/', 'rkt.yourcompany.com'],
+                ['window.ROKT_DOMAIN', { onWindow: CUSTOM }, CUSTOM + '/js/v3/', 'rkt.yourcompany.com'],
+                ['a trailing slash', { declared: CUSTOM + '/' }, CUSTOM + '//js/v3/', 'rkt.yourcompany.com/'],
+                ['surrounding whitespace', { declared: '  ' + CUSTOM + ' ' }, CUSTOM + '/js/v3/', 'rkt.yourcompany.com'],
+                ['an upper-case scheme', { declared: 'HTTPS://rkt.yourcompany.com' }, 'HTTPS://rkt.yourcompany.com/js/v3/', 'rkt.yourcompany.com'],
+                ["Rokt's own domain", { declared: 'https://apps.rokt-api.com' }, DEFAULT_PREFIX, 'apps.rokt-api.com'],
+                ['a protocol-relative value, as https', { declared: '//rkt.yourcompany.com' }, CUSTOM + '/js/v3/', 'rkt.yourcompany.com'],
+            ];
+
+            kept.forEach(([name, setup, prefix, domain]) => {
+                it('keeps ' + name, () => {
+                    const run = loadWith(setup);
+                    expect(run.src.indexOf(prefix)).toBe(0);
+                    expect(run.domain).toBe(domain);
+                    expect(run.windowValue).toBe(prefix.split('/js/v3/')[0]);
+                });
+            });
+
+            // Anything that is not an https:// URL with a host loads from Rokt's domain.
+            const defaulted: Array<[string, RoktDomainSetup]> = [
+                ['an undeclared name', {}],
+                ['undefined', { declared: undefined }],
+                ['an empty string', { declared: '' }],
+                ['http://', { declared: 'http://rkt.yourcompany.com' }],
+                ['a value with no scheme', { declared: 'rkt.yourcompany.com' }],
+                ['a protocol-relative value with no host', { declared: '//' }],
+                ['https:// with no host', { declared: 'https://' }],
+                ['a javascript: URL', { declared: 'javascript:alert(1)//' }],
+                ['a port with no host', { declared: 'https://:443' }],
+                ['a host with a space', { declared: 'https://bad host' }],
+                ['a host with a port', { declared: CUSTOM + ':443' }],
+                ['a host with a path', { declared: CUSTOM + '/path' }],
+                ['a host with a query', { declared: CUSTOM + '?a=b' }],
+                ['a host with a fragment', { declared: CUSTOM + '#a' }],
+                ['userinfo before the host', { declared: 'https://user@rkt.yourcompany.com' }],
+                ['a percent-encoded host', { declared: 'https://rkt%2Eyourcompany.com' }],
+                ['a label starting with a hyphen', { declared: 'https://-rkt.yourcompany.com' }],
+                ['an empty label', { declared: 'https://rkt..yourcompany.com' }],
+                ['a non-ASCII host', { declared: 'https://rkt.yourcompàny.com' }],
+                ['a backslash after the host', { declared: CUSTOM + '\\evil.com' }],
+                ['an out-of-range IPv4 address', { declared: 'https://999.999.999.999' }],
+                ['a host ending in a number', { declared: 'https://example.123' }],
+                ['a host ending in a hex number', { declared: 'https://example.0x1f' }],
+                ['a hex host the browser rewrites to an IP', { declared: 'https://0x1f' }],
+                ['a number the browser rewrites to an IP', { declared: 'https://123' }],
+                ['invalid punycode', { declared: 'https://xn--zz.yourcompany.com' }],
+                ['a number', { declared: 42 }],
+                ['an element named ROKT_DOMAIN', { onWindow: Object.assign(document.createElement('a'), { href: 'https://example.com' }) }],
+            ];
+
+            defaulted.forEach(([name, setup]) => {
+                it('uses the default domain for ' + name, () => {
+                    const run = loadWith(setup);
+                    expect(run.src.indexOf(DEFAULT_PREFIX)).toBe(0);
+                    expect(run.domain).toBe('apps.rokt-api.com');
+                    expect(run.windowValue).toBe('https://apps.rokt-api.com');
+                });
+            });
+
+            describe('in a browser without URL', () => {
+                const realURL = (globalThis as any).URL;
+                beforeEach(() => { (globalThis as any).URL = undefined; });
+                afterEach(() => { (globalThis as any).URL = realURL; });
+
+                it('keeps a valid host', () => {
+                    expect(loadWith({ declared: CUSTOM }).src.indexOf(CUSTOM + '/js/v3/')).toBe(0);
+                });
+
+                [CUSTOM + ':443', 'https://999.999.999.999', 'https://example.123', 'https://0x1f'].forEach(value => {
+                    it('still uses the default domain for ' + value, () => {
+                        expect(loadWith({ declared: value }).src.indexOf(DEFAULT_PREFIX)).toBe(0);
+                    });
+                });
+            });
         });
     });
 });
