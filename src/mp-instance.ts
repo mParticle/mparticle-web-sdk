@@ -302,6 +302,7 @@ export default function mParticleInstance(this: IMParticleWebSDKInstance, instan
      */
     this.reset = function(instance) {
         try {
+            instance._APIClient?.cancelIntegrationDelayTimer();
             instance._Persistence.resetPersistence();
             // The Rokt manager keeps its own store reference, so stop button
             // tracking here rather than relying on the deleted store.
@@ -316,6 +317,7 @@ export default function mParticleInstance(this: IMParticleWebSDKInstance, instan
     };
 
     this._resetForTests = function(config, keepPersistence, instance) {
+        instance._APIClient?.cancelIntegrationDelayTimer();
         if (instance._Store) {
             delete instance._Store;
         }
@@ -1447,6 +1449,7 @@ function completeSDKInitialization(apiKey, config, mpInstance) {
         AutoLinkTracking,
     } = Constants.FeatureFlags;
 
+    mpInstance._APIClient?.cancelIntegrationDelayTimer();
     // Destroy previous batch uploader to prevent leaked timers and event listeners
     if (mpInstance._APIClient?.uploader) {
         mpInstance._APIClient.uploader.destroy();
