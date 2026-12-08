@@ -32,7 +32,7 @@
         "prettier": "^2.4.1",
         "rollup": "^4.69.3",
         "should": "13.2.3",
-        "terser": "5.22.0"
+        "terser": "5.51.3"
     },
     "dependencies": {
         "@mparticle/web-sdk": "^3.0.0"
