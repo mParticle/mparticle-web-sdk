@@ -118,10 +118,28 @@
     script.type = 'text/javascript';
     script.charset = 'utf-8';
     script.async = true;
-    window.ROKT_DOMAIN = ROKT_DOMAIN || 'https://apps.rokt-api.com';
-    window.mParticle.config.domain = window.ROKT_DOMAIN.split('//')[1];
+    // Use ROKT_DOMAIN (a first-party domain) only when it is https:// and one
+    // hostname (letters, digits and hyphens in dot-separated labels), with an
+    // optional trailing slash. A protocol-relative //host is read as
+    // https://host, which is what it loads over on an https page. Anything
+    // else, including an undeclared ROKT_DOMAIN, a port, a path or a space,
+    // loads from Rokt's own domain. typeof reads a page-level const as well as
+    // a window property, and does not throw when the name is undeclared.
+    var roktDomain = typeof ROKT_DOMAIN === 'string' ? ROKT_DOMAIN.trim() : '';
+    if (roktDomain.indexOf('//') === 0) {
+        roktDomain = 'https:' + roktDomain;
+    }
+    if (
+        !/^https:\/\/(?=[^\/]{1,253}\/?$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\/?$/i.test(
+            roktDomain
+        )
+    ) {
+        roktDomain = 'https://apps.rokt-api.com';
+    }
+    window.ROKT_DOMAIN = roktDomain;
+    window.mParticle.config.domain = roktDomain.split('//')[1];
     script.src =
-        window.ROKT_DOMAIN +
+        roktDomain +
         '/js/v3/' +
         apiKey +
         '/app.js' +
