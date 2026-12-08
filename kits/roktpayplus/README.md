@@ -4,7 +4,7 @@ An mParticle web kit that forwards the events your application already logs thro
 
 ## How it works
 
-The kit loads alongside the mParticle web SDK and receives the events your application logs. It translates a configurable set of those events into the messages a Rokt Pay+ placement listens for, and posts them to the embedding window.
+The kit loads alongside the mParticle web SDK and receives the events your application logs. It translates a configurable set of those events into the messages a Rokt Pay+ placement listens for, and posts them to the embedding window, but only when that window's origin is allowed (see [Allowed origins](#allowed-origins)).
 
 | Rokt signal | Source |
 | :-- | :-- |
@@ -25,15 +25,23 @@ The screen name is read from the page view's `screen_name` attribute (falling ba
 
 `initiated` is emitted automatically when the kit initializes. If no settings are provided, the kit applies a default mapping: each page view is treated as a funnel step, and a custom event named `conversion` is treated as the approval.
 
+### Allowed origins
+
+`allowedParentOrigins` is a comma-separated list of origins (`https://host[:port]`, optionally ending in `/`; no path, backslash, query or credentials) that may frame your page and receive the signals. The kit never posts to the wildcard origin `*`. When the setting is unset or blank, the kit allows the Rokt-hosted placement origins `https://apps.rokt.com`, `https://apps.rokt-api.com`, `https://wsdk.rokt.com` and `https://apps-demo.rokt.com`. If your Rokt placement is served from any other origin, such as a custom domain, list that origin here; a value you set replaces the defaults.
+
+Entries that are not an `https` origin are ignored (`http` is accepted for `localhost` and `127.0.0.1` only, for local testing). If the browser reports the framing window's origin and it is not allowed, the kit sends no signals and logs one warning through the mParticle SDK logger.
+
+Where the browser reports the framing window's origin (`location.ancestorOrigins`), the kit posts only to that origin, and only when it is allowed. Where it does not (or reports an opaque `null` origin), the kit posts to each allowed origin, and the browser delivers the message only to the one matching the framing window; if none matches, the browser discards the messages and the kit cannot warn.
+
 ## Message format
 
 Each message posted to the embedding window has the following shape:
 
 ```js
-{ source: 'rokt-payplus-kit', type: 'approved', detail: { /* event attributes */ } }
+{ source: 'rokt-payplus-kit', type: 'approved', trigger: "logEvent('conversion', Transaction)" }
 ```
 
-Consumers read `type` to determine the signal; `detail` carries the originating event's attributes.
+Consumers read `type` to determine the signal. `stepComplete` messages carry `detail: { step: '<screen name>' }`, the page view's `screen_name` (also repeated in `trigger`). A custom-event signal carries `detail: { step }` only when the event has a string `step` attribute; no other event attribute is forwarded.
 
 ## Usage
 
