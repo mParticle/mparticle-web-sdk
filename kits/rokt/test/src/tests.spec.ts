@@ -2627,6 +2627,8 @@ describe('Rokt Forwarder', () => {
         const savedIdentity = savedMParticle.Identity;
         const savedIdentityType = savedMParticle.IdentityType;
         let mpInstance: any;
+        let savedApiClient: unknown;
+        let apiClientReplaced = false;
         let fetchSpy: ReturnType<typeof vi.spyOn> | undefined;
 
         try {
@@ -2635,6 +2637,8 @@ describe('Rokt Forwarder', () => {
           (window as any).mParticle.IdentityType = (mpSdk as any).IdentityType;
           mpInstance = (mpSdk as any).getInstance();
           mpInstance._resetForTests({ isDevelopmentMode: true }, true, mpInstance);
+          savedApiClient = mpInstance._APIClient;
+          apiClientReplaced = true;
           mpInstance._APIClient = { prepareForwardingStats: () => {} };
           mpInstance._Store.devToken = 'test-api-key';
           mpInstance._Store.storageName = 'mprtcl-v4_test';
@@ -2743,6 +2747,11 @@ describe('Rokt Forwarder', () => {
           (window as any).mParticle = savedMParticle;
           (window as any).mParticle.Identity = savedIdentity;
           (window as any).mParticle.IdentityType = savedIdentityType;
+          // The core's reset calls methods on the API client, so hand back the
+          // real one first; the stand-in above only covers what this test uses.
+          if (apiClientReplaced) {
+            mpInstance._APIClient = savedApiClient;
+          }
           mpInstance?._resetForTests({ isDevelopmentMode: true }, true, mpInstance);
           window.localStorage.removeItem('mprtcl-v4_test');
           fetchSpy?.mockRestore();
