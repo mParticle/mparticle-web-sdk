@@ -1,5 +1,10 @@
 name: 'V3 Release Please'
 
+# Retired: this workflow and v3-release-please-dist.yml are disabled in the
+# repository's Actions settings, and v3-release-tag.yml now tags each release
+# commit on main and dispatches Step 1. V3_RELEASE_PLEASE_ENABLED stays 'true'
+# because Step 1 releases from a tag only while it is.
+#
 # On each push to main, Release Please opens or updates the V3 release pull
 # request. When that pull request merges, it publishes the GitHub release,
 # which creates the v3.X.Y tag, and dispatches v3-release-step-1.yml on that

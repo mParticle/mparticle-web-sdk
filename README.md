@@ -180,42 +180,48 @@ for v3.
 and **V2 Release - Step 3** run only from `master`. These workflows have no
 `track` or `resumeKitReleaseTag` input and do not publish V3 kits or stage V3
 candidates. V3 releases and kit recovery use only the `v3-release-step-*.yml`
-workflows: Step 1 from a release tag on `main` in Release Please mode, or
-from `v3-staging` in legacy branch mode; Steps 2 and 3 from `main`.
+workflows: Step 1 from a release tag on `main` (tag mode), or from
+`v3-staging` in legacy branch mode; Steps 2 and 3 from `main`.
 
 The last V3 release cut by semantic-release, whose Step 3 brings `main` level
 with `v3-development`, ends that path. Every later V3 release is cut from
-`main` by Release Please, as the next section describes, and `v3-development`
-is retired.
+`main`, as the next section describes, and `v3-development` is retired.
 
-### V3 releases from `main` with Release Please
+### V3 releases from `main`
 
-V3 pull requests merge to `main`. Release Please reads their Conventional
-Commit titles and cuts each V3 release from `main`:
+Release Please used to cut V3 releases from `main`. Its two workflows,
+**V3 Release Please** (`v3-release-please.yml`) and **V3 Release Please -
+Commit Release Bundles** (`v3-release-please-dist.yml`), are disabled, and the
+repository variable `V3_RELEASE_PLEASE_ENABLED` stays `true`, because Step 1
+releases from a tag only while it is. Below, "a Release Please release" or
+"Release Please mode" means a release run from a `v3.X.Y` tag.
 
-1. **V3 Release Please** (`v3-release-please.yml`) keeps one release pull
-   request open on `main`. It carries the next version, the changelog entry and
-   the version of every kit.
-2. On each push to that pull request, **V3 Release Please - Commit Release
-   Bundles** builds core and every kit at that version and commits `dist/` and
-   `kits/**/dist`, signed by the release machine user and pushed by the release
-   app. The check **V3 release bundles
-   match version** passes once the committed bundles match that build. No other
-   pull request to `main` may change `dist/` or `kits/**/dist` (the check **V3
-   bundles change only in release PRs**).
-3. Before merging the release pull request, check that it does not show "This
-   branch is out-of-date with the base branch". If it does, wait for Release
-   Please to rewrite it and for **V3 release bundles match version** to go
-   green again. Hold other merges to `main` for a couple of minutes while you
-   merge. Release Please publishes the GitHub release, creates the `v3.X.Y`
-   tag on the merge commit, and dispatches **V3 Release - Step 1**
-   (`v3-release-step-1.yml`) on that tag with `dryRun=false`.
-4. **V3 Release - Step 1** checks that the tag is on `main`, builds the
+V3 pull requests merge to `main`. A release is cut by a release commit on
+`main`: it changes `VERSION` and carries the same version in `package.json`,
+the changelog entry, the version of every kit, and the `dist/` and
+`kits/**/dist` bundles built at that version. No other change to `main`
+touches `dist/` or `kits/**/dist`.
+
+1. When a release commit reaches `main`, **V3 Release - Tag and Dispatch
+   Step 1** (`v3-release-tag.yml`) checks that `VERSION` holds a stable
+   `3.X.Y` version, that `package.json` holds the same one, and that
+   `V3_RELEASE_PLEASE_ENABLED` is `true`. It then waits for a maintainer to
+   approve it in the `v3-release-tag` environment. That environment holds no
+   secrets. It must require a reviewer and admit only `main`; the tag job
+   fails in an environment with no required reviewer. The tag is created with
+   the built-in token, so a ruleset on `v3.*` tags must admit
+   `github-actions[bot]`; otherwise the run stops at the tag job.
+2. Once approved, it creates the `v3.X.Y` tag on the release commit and
+   dispatches **V3 Release - Step 1** (`v3-release-step-1.yml`) on that tag
+   with `dryRun=false`. A tag that already points to the release commit is
+   left as it is, and a tag on any other commit fails the run. It publishes no
+   GitHub release.
+3. **V3 Release - Step 1** checks that the tag is on `main`, builds the
    distribution bundle, rebuilds core and every kit and compares them with the
    tag's bundles, and runs the test suites. Once the build, bundle check and
    tests pass, it publishes core and every kit to npm `next`, moves
    `v3-staging` forward to the tag commit, and uploads and stages the V3
-   candidate in S3. If the automatic dispatch from Release Please did not start
+   candidate in S3. If the automatic dispatch did not start
    Step 1 (or if Step 1 failed before packaging or staging started and needs to
    be started manually), run **V3 Release - Step 1** manually from that tag (in
    **Use workflow from**, choose the tag, not a branch) with `dryRun=false`: it
@@ -225,13 +231,13 @@ Commit titles and cuts each V3 release from `main`:
    A Step 1 run from a tag runs only while the repository variable
    `V3_RELEASE_PLEASE_ENABLED` is `true`, and a run from `v3-staging` fails
    once it is.
-5. Run Steps 2 and 3 from `main` as described below. Step 3 pushes only the
+4. Run Steps 2 and 3 from `main` as described below. Step 3 pushes only the
    three release-order branches, because `main` already holds the release.
    Don't change `V3_RELEASE_PLEASE_ENABLED` while a Step 3 run or its S3
    promote is in progress. If a promote skipped because the variable changed,
    run `promote-ga` by hand.
 
-`main` moves to the new version when the release pull request merges, and
+`main` moves to the new version when the release commit lands, and
 `ga` serves it only after `promote-ga`. In that window `main` is ahead of
 `ga` on every release. This is expected, and the gap closes at `promote-ga`.
 To roll a release back, follow **Roll back a V3 release** below.
@@ -302,12 +308,15 @@ workflow output also identify a build. Step 1's summary alone does not print
 
 ##### Stop an in-flight release and roll back every channel
 
-Merging a Release Please release pull request automatically dispatches Step 1
-from its release tag with `dryRun=false`; there is no separate manual Step 1
-start to withhold. To stop that release, cancel its running Step 1 and any
-running candidate-upload or pointer-promotion workflows. Check for a child
-candidate run even if its dispatch reply was lost. Do not start or re-run
-Steps 1, 2 or 3 for that release while recovering.
+Approving **V3 Release - Tag and Dispatch Step 1** for a release commit
+dispatches Step 1 from its release tag with `dryRun=false`. To stop a release
+before that, reject the approval. Once it is approved, first cancel that
+**Tag and Dispatch Step 1** run, even if Step 1 has not appeared yet: a run
+left going can still dispatch Step 1 after the rollback. Then cancel its
+running Step 1 and any running candidate-upload or pointer-promotion
+workflows. Check for a child candidate run even if its dispatch reply was
+lost. Do not start or re-run Steps 1, 2 or 3 for that release while
+recovering.
 
 After those runs have stopped, preview `v3-shadow-promote.yml` on `main` with
 `operation=rollback-all`, the target `version`, `pods=all-production`,
@@ -405,42 +414,28 @@ before rolling forward to a new fix version.
 
 #### When a release does not go as planned
 
-- **The release pull request merged, but no release or tag appeared.** Re-run
-  the failed **V3 Release Please** run. If it fails again, publish the release
-  from your own machine with the same files, then run Step 1 from the new tag.
-  The command pins release-please 17.6.0, the version that the workflow's
-  pinned `googleapis/release-please-action` v5.0.0 locks. Change both pins
-  together. For `GITHUB_TOKEN`, create a fine-grained personal access token
-  for this repository only, with a one-day expiry. Give it write access to
-  Contents, Pull requests and Issues, and nothing else (GitHub adds read-only
-  Metadata). Release Please labels the release pull request through the Issues
-  API. Delete the token once the release is published.
-
-  ```sh
-  npx release-please@17.6.0 github-release --token "$GITHUB_TOKEN" \
-    --repo-url mParticle/mparticle-web-sdk --target-branch main \
-    --config-file release-please-config.json \
-    --manifest-file .release-please-manifest.json
-  ```
-
-- **Abandon a release.** Before the merge, close the release pull request.
-  Release Please opens a new one on the next push to `main`, with every
-  unreleased change. To pause Release Please, set `V3_RELEASE_PLEASE_ENABLED`
-  to `false` first, then close the open release pull request. That pauses V3
-  releases. It does not bring back the semantic-release path (see **Fall back
-  to the semantic-release path**). Don't use the `autorelease: snooze` label.
-  With `always-update`, Release Please keeps force-updating a snoozed PR.
-  After the merge, if a release must not ship, cancel the in-progress
+- **The release commit reached `main`, but no tag appeared.** Open its
+  **V3 Release - Tag and Dispatch Step 1** run. If it is waiting, approve it.
+  If the tag job failed because the `v3-release-tag` environment requires no
+  reviewer, add one, then re-run the failed jobs. If the run shows as
+  cancelled, nothing re-runs it on its own: use **Re-run all jobs** on it, or
+  create the `v3.X.Y` tag by hand on the release commit and dispatch Step 1
+  from it. If it refused the version,
+  fix `VERSION` and `package.json` with a new release commit. If the tag was
+  created but Step 1 was not dispatched, re-run the failed dispatch job.
+- **Abandon a release.** Before approval, reject the **V3 Release - Tag and
+  Dispatch Step 1** run: no tag is created and Step 1 does not run. Setting
+  `V3_RELEASE_PLEASE_ENABLED` to `false` also stops it, at the version check
+  or, for a run already waiting, at the tag step once it is approved. It
+  pauses every V3 release from a tag. It does not bring back the
+  semantic-release path (see **Fall back to the semantic-release path**).
+  After approval, if a release must not ship, cancel the in-progress
   **V3 Release - Step 1** run if it is still running, do not run Steps 2 or 3
   for that tag, and do not re-dispatch Step 1 for it.
-  Leave the tag and the GitHub release in place, never reuse the version, and
-  merge the fix to `main`. Release Please then cuts the next version, and Step
-  1 from that tag moves `v3-staging` past the abandoned one. This roll-forward
-  is how to replace a bad release.
-- **Release a chosen version.** Add the footer `Release-As: 3.X.Y` to the
-  commit message of a pull request merged to `main`, for example by editing
-  the squash commit message. The next release pull request then proposes
-  3.X.Y instead of the version the commit types give.
+  Leave the tag in place, never reuse the version, and
+  merge the fix to `main`. The next release commit then cuts the next
+  version, and Step 1 from its tag moves `v3-staging` past the abandoned one.
+  This roll-forward is how to replace a bad release.
 
 #### Fall back to the semantic-release path
 

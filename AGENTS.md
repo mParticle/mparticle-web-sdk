@@ -32,11 +32,9 @@ production logs.
 
 Conventional Commits are required and gated by `Check PR for semantic title`.
 
-Choose the type deliberately. Release Please cuts V3 releases from `main`
-(`release-please-config.json`), and **most types cut a release**: a `BREAKING CHANGE:` footer
-cuts a major, `feat` a minor, and every other type with a visible changelog section a patch.
-Only `build` is hidden, so it cuts no release on its own. V2 still releases with
-semantic-release (`release.config.js`).
+Choose the type deliberately: it decides where a change lands in the changelog. Commit types
+no longer cut V3 releases; a release commit on `main` sets each V3 version (see "V3 releases
+from `main`" in `README.md`). V2 still releases with semantic-release (`release.config.js`).
 
 Add tests with any feature or bug fix, covering the failure path as well as the happy one.
 
@@ -72,9 +70,9 @@ and edit it out later.
 ## Pull Requests
 
 V3 pull requests target `main`, GitHub's default branch (`master` carries V2).
-`v3-development` is retired. Release Please keeps a release pull request open on `main`;
-merging it publishes the GitHub release and the `v3.X.Y` tag, and only that pull request
-changes `dist/` and `kits/**/dist`.
+`v3-development` is retired. Each V3 release is a release commit on `main` that changes
+`VERSION` and carries the built bundles; once a maintainer approves it, `v3-release-tag.yml`
+tags it `v3.X.Y`. Only a release commit changes `dist/` and `kits/**/dist`.
 
 The PR title must be a Conventional Commit (`Check PR for semantic title`); no branch-name
 or target-branch check runs.
@@ -246,8 +244,8 @@ instance for backwards compatibility).
      heads out of destructuring patterns in the Rokt kit. Read `obj[KEY]` and copy then `delete`
      instead. `kits/rokt/test/src/minifierSafeSyntax.spec.ts` checks both `src/` and the minified
      `dist/Rokt-Kit.iife.js` bundle.
-   - A fix ships in the next Release Please release from `main`. Never edit `dist/` or
-     `kits/**/dist` in a feature pull request: the release pull request builds them.
+   - A fix ships in the next V3 release from `main`. Never edit `dist/` or `kits/**/dist` in a
+     feature pull request: the release commit carries them.
 
 ## Skills
 

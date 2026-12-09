@@ -11,7 +11,7 @@ Thanks for contributing! Please read this document to follow our conventions for
 
 ## PR Title and Commit Convention
 
-PR titles should follow [conventional commit standards](https://www.conventionalcommits.org/). Release Please reads them to cut V3 releases from `main`.
+PR titles should follow [conventional commit standards](https://www.conventionalcommits.org/). The V3 changelog is written from them.
 
 The standard format for commit messages is as follows:
 

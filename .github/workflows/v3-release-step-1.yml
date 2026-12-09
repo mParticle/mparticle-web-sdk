@@ -10,13 +10,13 @@ run-name: 'V3 Release - Step 1'
 # - v3-staging: semantic-release cut the release commit and tag from
 #   v3-development. It now stops at the source check, because its release job
 #   can't read the machine user's secrets; only kit recovery still runs from it.
-# - a stable v3.X.Y tag (Release Please mode): the release PR already put the
-#   version, the changelog and the bundles on main, and the tag on that commit,
-#   and v3-release-please.yml dispatches this workflow on that tag (or a
-#   maintainer dispatches it manually from the tag for recovery). Step 1
-#   checks a fresh build against the tag's bundles, runs the tests, publishes
-#   core and the kits from the tag, fast-forwards v3-staging to the tag
-#   commit, then uploads and stages the V3 candidate.
+# - a stable v3.X.Y tag (Release Please mode): a release commit already put
+#   the version, the changelog and the bundles on main, and
+#   v3-release-tag.yml tags that commit and dispatches this workflow on the
+#   tag (or a maintainer dispatches it manually from the tag for recovery).
+#   Step 1 checks a fresh build against the tag's bundles, runs the tests,
+#   publishes core and the kits from the tag, fast-forwards v3-staging to the
+#   tag commit, then uploads and stages the V3 candidate.
 
 on:
     workflow_dispatch:
