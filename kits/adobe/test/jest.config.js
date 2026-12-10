@@ -6,5 +6,7 @@ var files = {
 };
 
 module.exports = {
+    testEnvironment: 'jsdom',
+    transform: { '\\.js$': ['babel-jest', { rootMode: 'upward' }] },
     setupFiles: ['./setup/mParticle.js', './mockhttprequest.js', files[MODULE]]
 };

@@ -44,6 +44,9 @@
     "@microsoft/tsdoc-config@0.16.2": {
       "ajv": "6.14.0"
     },
+    "@vue/language-core": {
+      "minimatch": "11.0.10"
+    },
     "engine.io-client@3.2.1": {
       "ws": "5.2.8",
       "xmlhttprequest-ssl": "1.6.3"
@@ -57,6 +60,7 @@
     "glob@3.2.11": {
       "minimatch": "3.1.5"
     },
+    "glob@^13": "14.0.6",
     "karma": {
       "tmp": "0.2.7",
       "ua-parser-js": "0.7.41"
@@ -66,6 +70,10 @@
     },
     "mkdirp@0.5.1": {
       "minimist": "0.2.4"
+    },
+    "mocha@12.0.3": {
+      "glob": "14.0.6",
+      "minimatch": "11.0.10"
     },
     "mocha@2.5.3": {
       "debug": "2.6.9",
@@ -93,6 +101,10 @@
     },
     "socket.io@2.1.1": {
       "socket.io-parser": "3.3.6"
+    },
+    "test-exclude": {
+      "glob": "14.0.6",
+      "minimatch": "11.0.10"
     }
   }
 }
