@@ -161,6 +161,4 @@ function isObject(val) {
     );
 }
 
-module.exports = {
-    register: register,
-};
+exports.register = register;

@@ -331,6 +331,4 @@ if (typeof window !== 'undefined') {
     }
 }
 
-module.exports = {
-    register: register,
-};
+exports.register = register;

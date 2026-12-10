@@ -164,4 +164,23 @@ describe('Inspectlet Forwarder', function () {
         appended.length.should.equal(1);
         appended[0].src.should.equal('https://cdn.inspectlet.com/inspectlet.js');
     });
+
+    describe('Module exports', function() {
+        it('should export register from the CommonJS bundle and the IIFE global', function() {
+            var kit = require('../dist/Inspectlet.common.js');
+            (typeof kit.register).should.be.equal('function');
+            (typeof kit.default.register).should.be.equal('function');
+            (typeof window.mpInspectletKit.register).should.be.equal('function');
+        });
+
+        it('should register the kit on a config object from the CommonJS bundle and the IIFE global', function() {
+            var kit = require('../dist/Inspectlet.common.js');
+            [kit.register, window.mpInspectletKit.register].forEach(function(register) {
+                var config = {};
+                register(config);
+                Object.prototype.hasOwnProperty.call(config.kits.Inspectlet, 'constructor').should.be.equal(true);
+                (typeof config.kits.Inspectlet.constructor).should.be.equal('function');
+            });
+        });
+    });
 });

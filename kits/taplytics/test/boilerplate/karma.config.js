@@ -4,7 +4,10 @@ module.exports = function(config) {
     config.set({
         ...getLocalKarmaSettings(),
         frameworks: ['mocha', 'chai'],
-        files: ['../test-bundle.js'],
+        files: [
+            '../../dist/TaplyticsKit.iife.js',
+            '../test-bundle.js',
+        ],
         reporters: ['progress'],
         port: 9876,
         colors: true,

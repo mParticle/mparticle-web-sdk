@@ -217,4 +217,23 @@ describe('KissMetrics Forwarder', function () {
 
         done();
     });
+
+    describe('Module exports', function() {
+        it('should export register from the CommonJS bundle and the IIFE global', function() {
+            var kit = require('../dist/KissMetricsForwarder.common.js');
+            (typeof kit.register).should.be.equal('function');
+            (typeof kit.default.register).should.be.equal('function');
+            (typeof window.mpKissMetricsKit.register).should.be.equal('function');
+        });
+
+        it('should register the kit on a config object from the CommonJS bundle and the IIFE global', function() {
+            var kit = require('../dist/KissMetricsForwarder.common.js');
+            [kit.register, window.mpKissMetricsKit.register].forEach(function(register) {
+                var config = {};
+                register(config);
+                Object.prototype.hasOwnProperty.call(config.kits.KISSmetricsForwarder, 'constructor').should.be.equal(true);
+                (typeof config.kits.KISSmetricsForwarder.constructor).should.be.equal('function');
+            });
+        });
+    });
 });

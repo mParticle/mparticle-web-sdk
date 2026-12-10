@@ -192,4 +192,23 @@ describe('SimpleReach Forwarder', function () {
         );
         window.__reach_config.should.have.property('title', 'init_title');
     });
+
+    describe('Module exports', function() {
+        it('should export register from the CommonJS bundle and the IIFE global', function() {
+            var kit = require('../dist/SimpleReach.common.js');
+            (typeof kit.register).should.be.equal('function');
+            (typeof kit.default.register).should.be.equal('function');
+            (typeof window.mpSimpleReachKit.register).should.be.equal('function');
+        });
+
+        it('should register the kit on a config object from the CommonJS bundle and the IIFE global', function() {
+            var kit = require('../dist/SimpleReach.common.js');
+            [kit.register, window.mpSimpleReachKit.register].forEach(function(register) {
+                var config = {};
+                register(config);
+                Object.prototype.hasOwnProperty.call(config.kits.SimpleReach, 'constructor').should.be.equal(true);
+                (typeof config.kits.SimpleReach.constructor).should.be.equal('function');
+            });
+        });
+    });
 });
