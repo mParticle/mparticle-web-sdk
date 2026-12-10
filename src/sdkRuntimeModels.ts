@@ -332,6 +332,9 @@ export interface SDKInitConfig
 
     aliasMaxWindow?: number;
     deviceId?: string;
+    /**
+     * @deprecated Ignored. The SDK always uses HTTPS.
+     */
     forceHttps?: boolean;
     aliasUrl?: string;
     configUrl?: string;

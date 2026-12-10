@@ -187,20 +187,8 @@ export default function Helpers(
         secureServiceUrl: string,
         devToken?: string
     ): string {
-        const serviceScheme =
-            window.mParticle && mpInstance._Store.SDKConfig.forceHttps
-                ? 'https://'
-                : window.location.protocol + '//';
-        let baseUrl;
-        if (mpInstance._Store.SDKConfig.forceHttps) {
-            baseUrl = 'https://' + secureServiceUrl;
-        } else {
-            baseUrl = serviceScheme + secureServiceUrl;
-        }
-        if (devToken) {
-            baseUrl = baseUrl + devToken;
-        }
-        return baseUrl;
+        const baseUrl = 'https://' + secureServiceUrl;
+        return devToken ? baseUrl + devToken : baseUrl;
     };
 
     this.createXHR = function(cb: () => void): XMLHttpRequest {

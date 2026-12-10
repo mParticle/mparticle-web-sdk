@@ -212,7 +212,6 @@ describe('Store', () => {
                 store.SDKConfig.flags.eventBatchingIntervalMillis,
                 'flags.eventBatchingIntervalMillis'
             ).to.eq(0);
-            expect(store.SDKConfig.forceHttps, 'forceHttps').to.eq(true);
 
             expect(store.SDKConfig.identityCallback, 'identityCallback').to.be
                 .undefined;

@@ -630,7 +630,6 @@ describe('core SDK', function() {
         mp.SDKConfig.identityCallback().should.equal(config.identityCallback());
         mp.SDKConfig.appVersion.should.equal(config.appVersion);
         mp.SDKConfig.sessionTimeout.should.equal(3000);
-        mp.SDKConfig.forceHttps.should.equal(config.forceHttps);
         mp.SDKConfig.customFlags.should.equal(config.customFlags);
         mp.SDKConfig.workspaceToken.should.equal(config.workspaceToken);
         mp.SDKConfig.requiredWebviewBridgeName.should.equal(

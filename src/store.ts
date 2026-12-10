@@ -46,6 +46,7 @@ import { CookieSyncDates, IPixelConfiguration } from './cookieSyncManager';
 import { IMParticleWebSDKInstance } from './mp-instance';
 import ForegroundTimer from './foregroundTimeTracker';
 import { normalizeRoktLauncherOptions } from './roktLauncherOptions';
+import { logDeprecatedMethodUsage } from './reporting/deprecatedMethodLogger';
 import Validators from './validators';
 
 const { Messages } = Constants;
@@ -84,7 +85,6 @@ export interface SDKConfig {
     sideloadedKits: MPForwarder[];
     aliasMaxWindow: number;
     deviceId?: string;
-    forceHttps?: boolean;
     aliasUrl?: string;
     configUrl?: string;
     identityUrl?: string;
@@ -467,10 +467,16 @@ export default function Store(
             this.SDKConfig.dataPlan = {};
         }
 
-        if (config.hasOwnProperty('forceHttps')) {
-            this.SDKConfig.forceHttps = config.forceHttps;
-        } else {
-            this.SDKConfig.forceHttps = true;
+        if (config.hasOwnProperty('forceHttps') && !config.forceHttps) {
+            logDeprecatedMethodUsage(
+                {
+                    methodName: 'forceHttps',
+                    warningMessage:
+                        'The forceHttps option is deprecated and ignored. The SDK always uses HTTPS.',
+                },
+                mpInstance.Logger,
+                mpInstance._ErrorReportingDispatcher
+            );
         }
 
         // Some forwarders require custom flags on initialization, so allow them to be set using config object
