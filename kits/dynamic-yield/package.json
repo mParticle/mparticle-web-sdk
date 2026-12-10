@@ -20,7 +20,7 @@
     },
     "devDependencies": {
         "chai": "^4.2.0",
-        "karma": "^5.1.0",
+        "karma": "^6.4.4",
         "karma-chai": "^0.1.0",
         "karma-chrome-launcher": "^3.1.0",
         "karma-firefox-launcher": "^2.1.0",
@@ -31,7 +31,7 @@
         "rollup-plugin-node-resolve": "^5.0.1",
         "shelljs": "^0.8.4",
         "should": "^7.1.0",
-        "terser": "5.22.0"
+        "terser": "5.51.3"
     },
     "dependencies": {
         "@mparticle/web-sdk": "^3.0.0"

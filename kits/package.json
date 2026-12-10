@@ -41,6 +41,9 @@
       "lodash": "4.18.1",
       "minimatch": "3.1.5"
     },
+    "@microsoft/tsdoc-config@0.16.2": {
+      "ajv": "6.14.0"
+    },
     "engine.io-client@3.2.1": {
       "ws": "5.2.8",
       "xmlhttprequest-ssl": "1.6.3"
@@ -66,13 +69,14 @@
     },
     "mocha@2.5.3": {
       "debug": "2.6.9",
-      "diff": "3.5.0",
+      "diff": "3.5.1",
       "growl": "1.10.5"
     },
     "mocha@5.2.0": {
       "minimatch": "3.1.5"
     },
     "mocha@9.2.2": {
+      "diff": "5.2.2",
       "js-yaml": "4.3.2",
       "minimatch@4.2.1": "4.2.6",
       "nanoid": "3.3.20",
