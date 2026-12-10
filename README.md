@@ -210,7 +210,15 @@ touches `dist/` or `kits/**/dist`.
    secrets. It must require a reviewer and admit only `main`; the tag job
    fails in an environment with no required reviewer. The tag is created with
    the built-in token, so a ruleset on `v3.*` tags must admit
-   `github-actions[bot]`; otherwise the run stops at the tag job.
+   `github-actions[bot]`; otherwise the run stops at the tag job. If more
+   than one release commit is waiting, approve one at a time, oldest first,
+   and approve the next only after the previous release's Step 1 run has
+   completed. Step 1 runs keep one pending slot, so a third dispatch can
+   replace a second that is still waiting. Once a newer release's Step 1 has
+   started, reject any older waiting run rather than approve it: that Step 1
+   may already have moved the staging branch past the older release, even if
+   it later fails, so Step 1 would refuse it, and approving it would still
+   create its tag.
 2. Once approved, it creates the `v3.X.Y` tag on the release commit and
    dispatches **V3 Release - Step 1** (`v3-release-step-1.yml`) on that tag
    with `dryRun=false`. A tag that already points to the release commit is
@@ -310,13 +318,27 @@ workflow output also identify a build. Step 1's summary alone does not print
 
 Approving **V3 Release - Tag and Dispatch Step 1** for a release commit
 dispatches Step 1 from its release tag with `dryRun=false`. To stop a release
-before that, reject the approval. Once it is approved, first cancel that
-**Tag and Dispatch Step 1** run, even if Step 1 has not appeared yet: a run
-left going can still dispatch Step 1 after the rollback. Then cancel its
-running Step 1 and any running candidate-upload or pointer-promotion
-workflows. Check for a child candidate run even if its dispatch reply was
-lost. Do not start or re-run Steps 1, 2 or 3 for that release while
-recovering.
+before that, reject the approval. Once it is approved, stop it in this order:
+
+1. Cancel that **Tag and Dispatch Step 1** run and wait until it shows as
+   completed. While it runs it can dispatch Step 1 at any moment, even just
+   after you checked; once it has completed, it cannot.
+2. Only then list the Step 1 runs from the release tag, and cancel every one
+   that has not completed:
+
+   ```sh
+   gh run list --workflow v3-release-step-1.yml --branch v3.X.Y
+   gh run cancel <run id>
+   ```
+
+   A run the tag run dispatched just before it completed can take a few
+   seconds to be listed, so list them again a minute later. Step 1 publishes
+   to npm only after its build, bundle check and tests pass, so a run
+   cancelled before then publishes nothing.
+3. Cancel any running candidate-upload or pointer-promotion workflows. Check
+   for a child candidate run even if its dispatch reply was lost.
+
+Do not start or re-run Steps 1, 2 or 3 for that release while recovering.
 
 After those runs have stopped, preview `v3-shadow-promote.yml` on `main` with
 `operation=rollback-all`, the target `version`, `pods=all-production`,

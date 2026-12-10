@@ -52,6 +52,7 @@ printf '%s|%s|%s\\n' "\${GH_TOKEN:-}" "\${GH_REPO:-}" "$*" >> '${calls}'
 case "$*" in
     *'/environments/'*) printf '%s\\n' "\${FAKE_RULES:-}" ;;
     *'/git/matching-refs/'*)
+        [ -z "\${FAKE_LOOKUP_STATUS:-}" ] || exit "\${FAKE_LOOKUP_STATUS}"
         if grep -q -- '--method POST' '${calls}'; then
             state="\${FAKE_REF_AFTER:-}"
         else
@@ -207,6 +208,19 @@ describe('V3 Release - Tag and Dispatch Step 1', () => {
                 expect(run.status).toBe(1);
                 expect(run.output).toEqual([]);
             }
+        });
+
+        it('refuses a VERSION file with blank lines after the version', () => {
+            const run = runStep(
+                versionStep.run,
+                { RELEASE_PLEASE_ENABLED: 'true' },
+                {
+                    VERSION: '3.43.1\n\n',
+                    'package.json': packageJson('3.43.1'),
+                }
+            );
+            expect(run.status).toBe(1);
+            expect(run.output).toEqual([]);
         });
 
         it('refuses when package.json holds another version', () => {
@@ -377,6 +391,15 @@ describe('V3 Release - Tag and Dispatch Step 1', () => {
             }
         });
 
+        it('refuses without creating the tag when the tag lookup fails', () => {
+            const run = runStep(tagStep.run, {
+                ...env,
+                FAKE_LOOKUP_STATUS: '1',
+            });
+            expect(run.status).toBe(1);
+            expect(run.calls).toEqual([lookup]);
+        });
+
         it('refuses a ref that is not a commit or a tag', () => {
             const run = runStep(tagStep.run, {
                 ...env,
@@ -451,5 +474,32 @@ describe('V3 Release - Tag and Dispatch Step 1', () => {
                 expect(run.calls).toEqual([]);
             }
         });
+    });
+
+    it('has the README stop a release by finishing the tag run before cancelling Step 1', () => {
+        const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
+        const start = readme.indexOf(
+            '##### Stop an in-flight release and roll back every channel'
+        );
+        const end = readme.indexOf('After those runs have stopped', start);
+        expect(start).toBeGreaterThan(-1);
+        expect(end).toBeGreaterThan(start);
+        const section = readme
+            .slice(start, end)
+            .replace(/\s+/g, ' ');
+        const cancelTagRun = section.indexOf(
+            'Cancel that **Tag and Dispatch Step 1** run and wait until it shows as completed.'
+        );
+        const listStepOne = section.indexOf(
+            'gh run list --workflow v3-release-step-1.yml --branch v3.X.Y'
+        );
+        const listAgain = section.indexOf('list them again a minute later');
+        const cancelCandidates = section.indexOf(
+            'Cancel any running candidate-upload or pointer-promotion workflows.'
+        );
+        expect(cancelTagRun).toBeGreaterThan(-1);
+        expect(listStepOne).toBeGreaterThan(cancelTagRun);
+        expect(listAgain).toBeGreaterThan(listStepOne);
+        expect(cancelCandidates).toBeGreaterThan(listAgain);
     });
 });
