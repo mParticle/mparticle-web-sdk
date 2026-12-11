@@ -222,8 +222,12 @@ touches `dist/` or `kits/**/dist`.
 2. Once approved, it creates the `v3.X.Y` tag on the release commit and
    dispatches **V3 Release - Step 1** (`v3-release-step-1.yml`) on that tag
    with `dryRun=false`. A tag that already points to the release commit is
-   left as it is, and a tag on any other commit fails the run. It publishes no
-   GitHub release.
+   left as it is, and a tag on any other commit fails the run. Alongside the
+   dispatch, it creates the `v3.X.Y` GitHub release with that version's
+   `CHANGELOG.md` entry as its notes, and leaves a release that already
+   exists. It marks the release Latest unless a newer version already is, so
+   a late or re-run job never moves Latest back. If that job fails, Step 1
+   still runs; fix the cause and re-run the failed job.
 3. **V3 Release - Step 1** checks that the tag is on `main`, builds the
    distribution bundle, rebuilds core and every kit and compares them with the
    tag's bundles, and runs the test suites. Once the build, bundle check and
@@ -445,6 +449,9 @@ before rolling forward to a new fix version.
   from it. If it refused the version,
   fix `VERSION` and `package.json` with a new release commit. If the tag was
   created but Step 1 was not dispatched, re-run the failed dispatch job.
+- **The tag exists, but no GitHub release appeared.** Re-run the failed
+  **Create the GitHub release** job. If it failed because `CHANGELOG.md` has
+  no entry for the version, create the release by hand on the existing tag.
 - **Abandon a release.** Before approval, reject the **V3 Release - Tag and
   Dispatch Step 1** run: no tag is created and Step 1 does not run. Setting
   `V3_RELEASE_PLEASE_ENABLED` to `false` also stops it, at the version check
@@ -454,8 +461,9 @@ before rolling forward to a new fix version.
   After approval, if a release must not ship, cancel the in-progress
   **V3 Release - Step 1** run if it is still running, do not run Steps 2 or 3
   for that tag, and do not re-dispatch Step 1 for it.
-  Leave the tag in place, never reuse the version, and
-  merge the fix to `main`. The next release commit then cuts the next
+  Leave the tag in place and never reuse the version. Mark its GitHub
+  release as a pre-release so it no longer shows as Latest, and merge the
+  fix to `main`. The next release commit then cuts the next
   version, and Step 1 from its tag moves `v3-staging` past the abandoned one.
   This roll-forward is how to replace a bad release.
 
@@ -697,8 +705,7 @@ candidates.
 
 ### Recover an incomplete v3 kit publication
 
-A real v3 Step 1 run can publish core and create the GitHub Release before all
-33 kits finish. If the kit job fails or reports an unconfirmed package:
+A real v3 Step 1 run can publish core before all 33 kits finish. If the kit job fails or reports an unconfirmed package:
 
 1. Do not start a newer release or run Step 2 or Step 3.
 2. Copy the exact release tag from the original Step 1 run.

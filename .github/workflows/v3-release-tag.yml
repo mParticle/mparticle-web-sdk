@@ -5,7 +5,9 @@ name: 'V3 Release - Tag and Dispatch Step 1'
 # changelog entry and the built dist/ and kits/**/dist. After a maintainer
 # approves the run in the v3-release-tag environment, this workflow tags that
 # commit v<VERSION> and dispatches v3-release-step-1.yml on the tag with
-# dryRun=false using the built-in token. Steps 2 and 3 are still run by hand.
+# dryRun=false using the built-in token. Alongside the dispatch, it creates
+# the v<VERSION> GitHub release with that version's changelog entry as its
+# notes. Steps 2 and 3 are still run by hand.
 #
 # The v3-release-tag environment holds no secrets. It should admit only main,
 # and it must require a reviewer: the tag job refuses to run in it otherwise.
@@ -163,6 +165,74 @@ jobs:
                       echo "${TAG_NAME} already points to ${EXISTING}, not to this commit ${RELEASE_SHA}"
                       exit 1
                   fi
+
+    github-release:
+        name: Create the GitHub release
+        needs:
+            - check-version
+            - tag
+        if: ${{ github.repository_owner == 'mParticle' }}
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        permissions:
+            contents: write # Creates the GitHub release with the built-in token.
+        steps:
+            - name: Checkout the release commit
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+                  ref: ${{ github.sha }}
+
+            - name: Create the GitHub release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  GH_REPO: ${{ github.repository }}
+                  TAG_NAME: ${{ needs.check-version.outputs.tag }}
+              run: |
+                  set -eu
+                  if [ "$(printf '%s\n' "${TAG_NAME:-}" | wc -l)" -ne 1 ] ||
+                      ! printf '%s\n' "${TAG_NAME:-}" |
+                          grep -Eq '^v3\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+                      echo "Invalid stable V3 release tag: ${TAG_NAME:-}"
+                      exit 1
+                  fi
+                  if gh release view "$TAG_NAME" --json tagName >/dev/null 2>&1; then
+                      echo "The ${TAG_NAME} GitHub release already exists; leaving it"
+                      exit 0
+                  fi
+
+                  # The notes are the version's CHANGELOG.md entry, from its
+                  # "## [X.Y.Z]" heading up to the next "## " heading.
+                  NOTES="${RUNNER_TEMP}/release-notes.md"
+                  awk -v heading="## [${TAG_NAME#v}]" '
+                      index($0, heading) == 1 { found = 1; print; next }
+                      found && /^## / { exit }
+                      found { print }
+                  ' CHANGELOG.md > "$NOTES"
+                  if [ ! -s "$NOTES" ]; then
+                      echo "CHANGELOG.md has no entry for ${TAG_NAME#v}"
+                      exit 1
+                  fi
+
+                  # A release created late, for example by re-running this job,
+                  # must not take Latest from a newer version that has shipped.
+                  LATEST_TAG="$(gh api "repos/${GH_REPO}/releases/latest" --jq .tag_name)"
+                  LATEST_FLAG='--latest'
+                  if printf '%s\n' "$LATEST_TAG" |
+                      grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' &&
+                      awk -v latest="${LATEST_TAG#v}" -v release="${TAG_NAME#v}" 'BEGIN {
+                          split(latest, l, "."); split(release, r, ".")
+                          for (i = 1; i <= 3; i++) {
+                              if (l[i] + 0 != r[i] + 0) { exit !(l[i] + 0 > r[i] + 0) }
+                          }
+                          exit 1
+                      }'; then
+                      echo "${LATEST_TAG} is already the latest release; ${TAG_NAME} will not replace it"
+                      LATEST_FLAG='--latest=false'
+                  fi
+                  gh release create "$TAG_NAME" --verify-tag --title "$TAG_NAME" \
+                      --notes-file "$NOTES" "$LATEST_FLAG"
+                  echo "Created the ${TAG_NAME} GitHub release"
 
     dispatch-step-1:
         name: Dispatch V3 Release - Step 1

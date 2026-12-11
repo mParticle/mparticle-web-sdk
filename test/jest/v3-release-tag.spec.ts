@@ -15,6 +15,7 @@ const WORKFLOW = yaml.load(
 const CHECK_JOB = WORKFLOW.jobs['check-version'];
 const TAG_JOB = WORKFLOW.jobs.tag;
 const DISPATCH_JOB = WORKFLOW.jobs['dispatch-step-1'];
+const RELEASE_JOB = WORKFLOW.jobs['github-release'];
 
 const RELEASE_SHA = 'a'.repeat(40);
 const OTHER_SHA = 'b'.repeat(40);
@@ -61,6 +62,12 @@ case "$*" in
         [ -z "$state" ] || printf '%s\\n' "$state"
         ;;
     *'/git/tags/'*) printf '%s\\n' "\${FAKE_TAG_TARGET:-}" ;;
+    *'/releases/latest'*)
+        [ -z "\${FAKE_LATEST_STATUS:-}" ] || exit "\${FAKE_LATEST_STATUS}"
+        printf '%s\\n' "\${FAKE_LATEST:-v3.43.0}"
+        ;;
+    'release view '*) exit "\${FAKE_RELEASE_VIEW_STATUS:-1}" ;;
+    'release create '*) exit "\${FAKE_RELEASE_CREATE_STATUS:-0}" ;;
     *'--method POST'*) exit "\${FAKE_POST_STATUS:-0}" ;;
 esac
 `,
@@ -80,6 +87,7 @@ esac
                     GH_REPO: 'mParticle/mparticle-web-sdk',
                     GITHUB_OUTPUT: output,
                     GITHUB_STEP_SUMMARY: summary,
+                    RUNNER_TEMP: root,
                     ...env,
                 },
             }
@@ -107,6 +115,9 @@ esac
             summary: fs.existsSync(summary)
                 ? fs.readFileSync(summary, 'utf8')
                 : '',
+            notes: fs.existsSync(path.join(root, 'release-notes.md'))
+                ? fs.readFileSync(path.join(root, 'release-notes.md'), 'utf8')
+                : '',
         };
     } finally {
         fs.rmSync(root, { force: true, recursive: true });
@@ -123,7 +134,7 @@ describe('V3 Release - Tag and Dispatch Step 1', () => {
             push: { branches: ['main'], paths: ['VERSION'] },
         });
         expect(WORKFLOW.concurrency).toBeUndefined();
-        for (const job of [CHECK_JOB, TAG_JOB, DISPATCH_JOB]) {
+        for (const job of [CHECK_JOB, TAG_JOB, RELEASE_JOB, DISPATCH_JOB]) {
             expect(job.concurrency).toBeUndefined();
         }
     });
@@ -136,10 +147,13 @@ describe('V3 Release - Tag and Dispatch Step 1', () => {
             contents: 'write',
         });
         expect(DISPATCH_JOB.permissions).toEqual({ actions: 'write' });
+        expect(RELEASE_JOB.permissions).toEqual({ contents: 'write' });
 
         expect(CHECK_JOB.environment).toBeUndefined();
         expect(TAG_JOB.environment).toBe('v3-release-tag');
         expect(DISPATCH_JOB.environment).toBeUndefined();
+        expect(RELEASE_JOB.environment).toBeUndefined();
+        expect(RELEASE_JOB.needs).toEqual(['check-version', 'tag']);
         expect(TAG_JOB.needs).toBe('check-version');
         expect(DISPATCH_JOB.needs).toEqual(['check-version', 'tag']);
         expect(
@@ -158,6 +172,7 @@ describe('V3 Release - Tag and Dispatch Step 1', () => {
             }
         }
         expect(CHECK_JOB.steps[0].with.ref).toBe('${{ github.sha }}');
+        expect(RELEASE_JOB.steps[0].with.ref).toBe('${{ github.sha }}');
     });
 
     describe('Read VERSION and package.json', () => {
@@ -421,6 +436,138 @@ describe('V3 Release - Tag and Dispatch Step 1', () => {
                     ...env,
                     TAG_NAME: badTag,
                 });
+                expect(run.status).toBe(1);
+                expect(run.calls).toEqual([]);
+            }
+        });
+    });
+
+    describe('Create the GitHub release', () => {
+        const releaseStep = step(RELEASE_JOB, 'Create the GitHub release');
+        const env = { TAG_NAME: 'v3.43.1' };
+        const view = 'release view v3.43.1 --json tagName';
+        const latest =
+            'api repos/mParticle/mparticle-web-sdk/releases/latest --jq .tag_name';
+        const changelog = [
+            '# Changelog',
+            '',
+            '## [Unreleased]',
+            '',
+            '## [3.43.10] - 2027-01-01',
+            '',
+            '- Not this one',
+            '',
+            '## [3.43.1] - 2026-12-11',
+            '',
+            '### Fixed',
+            '',
+            '- A fix',
+            '',
+            '## [3.43.0](https://example.test/compare) (2026-12-07)',
+            '',
+            '- An older fix',
+            '',
+        ].join('\n');
+
+        it('reads the tag from the check job with the built-in token', () => {
+            expect(releaseStep.env).toEqual({
+                GH_TOKEN: '${{ github.token }}',
+                GH_REPO: '${{ github.repository }}',
+                TAG_NAME: '${{ needs.check-version.outputs.tag }}',
+            });
+        });
+
+        it("creates the release on the tag with the version's changelog entry as its notes", () => {
+            const run = runStep(releaseStep.run, env, {
+                'CHANGELOG.md': changelog,
+            });
+            expect(run.status).toBe(0);
+            expect(run.notes).toBe(
+                '## [3.43.1] - 2026-12-11\n\n### Fixed\n\n- A fix\n\n'
+            );
+            expect(run.calls).toHaveLength(3);
+            expect(run.calls[0]).toBe(view);
+            expect(run.calls[1]).toBe(latest);
+            expect(run.calls[2]).toMatch(
+                /^release create v3\.43\.1 --verify-tag --title v3\.43\.1 --notes-file \S+\/release-notes\.md --latest$/
+            );
+            expect(run.tokens).toEqual(
+                Array(3).fill('ghs_builtin_token|mParticle/mparticle-web-sdk')
+            );
+        });
+
+        it('marks the release Latest unless a newer version already is', () => {
+            for (const [current, flag] of [
+                ['v3.43.0', '--latest'],
+                ['v3.43.1', '--latest'],
+                ['v3.9.9', '--latest'],
+                ['v2.83.0', '--latest'],
+                ['v3.43.2', '--latest=false'],
+                ['v3.44.0', '--latest=false'],
+                ['v3.100.0', '--latest=false'],
+                ['v4.0.0', '--latest=false'],
+            ]) {
+                const run = runStep(
+                    releaseStep.run,
+                    { ...env, FAKE_LATEST: current },
+                    { 'CHANGELOG.md': changelog }
+                );
+                expect(run.status).toBe(0);
+                expect(run.calls[2].endsWith(` ${flag}`)).toBe(true);
+            }
+        });
+
+        it('fails without creating a release when it cannot read the latest release', () => {
+            const run = runStep(
+                releaseStep.run,
+                { ...env, FAKE_LATEST_STATUS: '1' },
+                { 'CHANGELOG.md': changelog }
+            );
+            expect(run.status).toBe(1);
+            expect(run.calls).toEqual([view, latest]);
+        });
+
+        it('leaves a release that already exists', () => {
+            const run = runStep(
+                releaseStep.run,
+                { ...env, FAKE_RELEASE_VIEW_STATUS: '0' },
+                { 'CHANGELOG.md': changelog }
+            );
+            expect(run.status).toBe(0);
+            expect(run.calls).toEqual([view]);
+            expect(run.log).toContain(
+                'The v3.43.1 GitHub release already exists; leaving it'
+            );
+        });
+
+        it('fails without creating a release when the changelog has no entry for the version', () => {
+            const run = runStep(
+                releaseStep.run,
+                { TAG_NAME: 'v3.43.2' },
+                { 'CHANGELOG.md': changelog }
+            );
+            expect(run.status).toBe(1);
+            expect(run.calls).toEqual(['release view v3.43.2 --json tagName']);
+            expect(run.log).toContain('CHANGELOG.md has no entry for 3.43.2');
+        });
+
+        it('fails when the create fails', () => {
+            const run = runStep(
+                releaseStep.run,
+                { ...env, FAKE_RELEASE_CREATE_STATUS: '1' },
+                { 'CHANGELOG.md': changelog }
+            );
+            expect(run.status).toBe(1);
+            expect(run.log).not.toContain('Created the v3.43.1 GitHub release');
+        });
+
+        it('refuses a tag name that is not a stable v3.X.Y tag', () => {
+            for (const badTag of ['', 'v3.43.1-rc.1', 'v4.0.0', 'v3.43.1\nv3.43.2']) {
+                const run = runStep(
+                    releaseStep.run,
+                    { TAG_NAME: badTag },
+                    { 'CHANGELOG.md': changelog }
+                );
                 expect(run.status).toBe(1);
                 expect(run.calls).toEqual([]);
             }
