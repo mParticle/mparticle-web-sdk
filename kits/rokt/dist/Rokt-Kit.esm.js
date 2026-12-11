@@ -2571,7 +2571,7 @@ function un(t, e, i) {
   return p().generateHash([t, e, i].join(""));
 }
 function nc(t) {
-  let n = "mParticle_wsdkv_" + p().getVersion() + "_kitv_" + "3.43.1";
+  let n = "mParticle_wsdkv_" + p().getVersion() + "_kitv_" + "3.43.2";
   return t && (n += "_" + t), n;
 }
 function dn(t) {

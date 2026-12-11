@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [3.43.2] - 2026-12-11
+
+### Added
+
+- Count booking and verify-and-place order buttons as confirm clicks
+
+### Changed
+
+- Stabilize release-script SIGTERM coverage
+- Create the GitHub release for each tagged V3 release
+
 ## [3.43.1] - 2026-12-11
 
 ### Fixed
