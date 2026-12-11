@@ -1,5 +1,26 @@
 # Changelog
 
+## [Unreleased]
+
+## [3.43.1] - 2026-12-11
+
+### Fixed
+
+- Drain Web SDK v3 events after an integration delay expires ([#1953](https://github.com/mParticle/mparticle-web-sdk/pull/1953))
+- Keep order and payment keys to the call that passes them ([#2067](https://github.com/mParticle/mparticle-web-sdk/pull/2067))
+- Load the Rokt snippet only from an https ROKT_DOMAIN with a host ([#2064](https://github.com/mParticle/mparticle-web-sdk/pull/2064))
+- Always use HTTPS, and deprecate and ignore forceHttps
+- Keep saving the cart attribute for a Rokt kit that cannot name its profile keys
+
+### Changed
+
+- Restore the real API client before the core reset in a kit test ([#2070](https://github.com/mParticle/mparticle-web-sdk/pull/2070))
+- Tag V3 releases on a VERSION change and dispatch Step 1
+- Finish the tag run before cancelling Step 1 when stopping a release
+- Bump @babel/preset-env
+- Bump @babel/plugin-transform-runtime
+- Skip the release-script SIGTERM stop test until its race is found
+
 ## [3.43.0](https://github.com/mParticle/mparticle-web-sdk/compare/v3.42.0...v3.43.0) (2026-12-07)
 
 

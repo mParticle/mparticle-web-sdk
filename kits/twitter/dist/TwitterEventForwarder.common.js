@@ -1,5 +1,7 @@
 Object.defineProperty(exports, '__esModule', { value: true });
 
+var TwitterEventForwarder = {};
+
 //  Copyright 2015 mParticle, Inc.
 //
 //  Licensed under the Apache License, Version 2.0 (the "License");
@@ -161,10 +163,7 @@ function isObject(val) {
     );
 }
 
-var TwitterEventForwarder = {
-    register: register,
-};
-var TwitterEventForwarder_1 = TwitterEventForwarder.register;
+var register_1 = TwitterEventForwarder.register = register;
 
 exports.default = TwitterEventForwarder;
-exports.register = TwitterEventForwarder_1;
+exports.register = register_1;

@@ -1,5 +1,7 @@
 Object.defineProperty(exports, '__esModule', { value: true });
 
+var KissMetricsForwarder = {};
+
 /*!
  * isobject <https://github.com/jonschlinkert/isobject>
  *
@@ -26,7 +28,7 @@ function isObject(val) {
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 
-
+var isobject = isObject;
 
 var MessageType = {
         SessionStart: 1,
@@ -310,14 +312,14 @@ function register(config) {
         return;
     }
 
-    if (!isObject(config)) {
+    if (!isobject(config)) {
         console.log(
             "'config' must be an object. You passed in a " + typeof config
         );
         return;
     }
 
-    if (isObject(config.kits)) {
+    if (isobject(config.kits)) {
         config.kits[name] = {
             constructor: constructor,
         };
@@ -342,10 +344,7 @@ if (typeof window !== 'undefined') {
     }
 }
 
-var KissMetricsForwarder = {
-    register: register,
-};
-var KissMetricsForwarder_1 = KissMetricsForwarder.register;
+var register_1 = KissMetricsForwarder.register = register;
 
 exports.default = KissMetricsForwarder;
-exports.register = KissMetricsForwarder_1;
+exports.register = register_1;

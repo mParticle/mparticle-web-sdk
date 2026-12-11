@@ -1,5 +1,7 @@
 Object.defineProperty(exports, '__esModule', { value: true });
 
+var SimpleReach = {};
+
 /*!
  * isobject <https://github.com/jonschlinkert/isobject>
  *
@@ -26,7 +28,7 @@ function isObject(val) {
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 
-
+var isobject = isObject;
 
 var name = 'SimpleReach',
     moduleId = 87,
@@ -179,14 +181,14 @@ function register(config) {
         return;
     }
 
-    if (!isObject(config)) {
+    if (!isobject(config)) {
         window.console.log(
             "'config' must be an object. You passed in a " + typeof config
         );
         return;
     }
 
-    if (isObject(config.kits)) {
+    if (isobject(config.kits)) {
         config.kits[name] = {
             constructor: constructor,
         };
@@ -211,10 +213,7 @@ if (typeof window !== 'undefined') {
     }
 }
 
-var SimpleReach = {
-    register: register,
-};
-var SimpleReach_1 = SimpleReach.register;
+var register_1 = SimpleReach.register = register;
 
 exports.default = SimpleReach;
-exports.register = SimpleReach_1;
+exports.register = register_1;

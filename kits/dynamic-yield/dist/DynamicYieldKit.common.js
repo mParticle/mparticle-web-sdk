@@ -463,5 +463,5 @@ var DynamicYieldKit = {
 };
 var DynamicYieldKit_1 = DynamicYieldKit.register;
 
-exports.default = DynamicYieldKit;
+exports["default"] = DynamicYieldKit;
 exports.register = DynamicYieldKit_1;

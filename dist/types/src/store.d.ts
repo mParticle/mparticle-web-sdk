@@ -40,7 +40,6 @@ export interface SDKConfig {
     sideloadedKits: MPForwarder[];
     aliasMaxWindow: number;
     deviceId?: string;
-    forceHttps?: boolean;
     aliasUrl?: string;
     configUrl?: string;
     identityUrl?: string;

@@ -1,5 +1,7 @@
 Object.defineProperty(exports, '__esModule', { value: true });
 
+var Inspectlet = {};
+
 /*!
  * isobject <https://github.com/jonschlinkert/isobject>
  *
@@ -26,7 +28,7 @@ function isObject(val) {
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 
-
+var isobject = isObject;
 
 var MessageType = {
         SessionStart: 1,
@@ -184,14 +186,14 @@ function register(config) {
         return;
     }
 
-    if (!isObject(config)) {
+    if (!isobject(config)) {
         console.log(
             "'config' must be an object. You passed in a " + typeof config
         );
         return;
     }
 
-    if (isObject(config.kits)) {
+    if (isobject(config.kits)) {
         config.kits[name] = {
             constructor: constructor,
         };
@@ -216,10 +218,7 @@ if (typeof window !== 'undefined') {
     }
 }
 
-var Inspectlet = {
-    register: register,
-};
-var Inspectlet_1 = Inspectlet.register;
+var register_1 = Inspectlet.register = register;
 
 exports.default = Inspectlet;
-exports.register = Inspectlet_1;
+exports.register = register_1;

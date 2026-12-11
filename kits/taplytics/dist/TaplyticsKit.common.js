@@ -1,5 +1,7 @@
 Object.defineProperty(exports, '__esModule', { value: true });
 
+var TaplyticsKit = {};
+
 /*!
  * isobject <https://github.com/jonschlinkert/isobject>
  *
@@ -28,7 +30,7 @@ function isObject(val) {
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 
-
+var isobject = isObject;
 
 var name = 'Taplytics',
     moduleId = 129,
@@ -583,14 +585,14 @@ function register(config) {
         return;
     }
 
-    if (!isObject(config)) {
+    if (!isobject(config)) {
         console.log(
             "'config' must be an object. You passed in a " + typeof config
         );
         return;
     }
 
-    if (isObject(config.kits)) {
+    if (isobject(config.kits)) {
         config.kits[name] = {
             constructor: constructor,
         };
@@ -615,10 +617,7 @@ if (typeof window !== 'undefined') {
     }
 }
 
-var TaplyticsKit = {
-    register: register,
-};
-var TaplyticsKit_1 = TaplyticsKit.register;
+var register_1 = TaplyticsKit.register = register;
 
 exports.default = TaplyticsKit;
-exports.register = TaplyticsKit_1;
+exports.register = register_1;

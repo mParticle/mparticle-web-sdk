@@ -1,5 +1,7 @@
 Object.defineProperty(exports, '__esModule', { value: true });
 
+var IntercomEventForwarder = {};
+
 /*!
  * isobject <https://github.com/jonschlinkert/isobject>
  *
@@ -26,7 +28,7 @@ function isObject(val) {
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 
-
+var isobject = isObject;
 
 var name = 'IntercomEventForwarder',
     moduleId = 18,
@@ -246,14 +248,14 @@ function register(config) {
         return;
     }
 
-    if (!isObject(config)) {
+    if (!isobject(config)) {
         console.log(
             "'config' must be an object. You passed in a " + typeof config
         );
         return;
     }
 
-    if (isObject(config.kits)) {
+    if (isobject(config.kits)) {
         config.kits[name] = {
             constructor: constructor,
         };
@@ -278,10 +280,7 @@ if (typeof window !== 'undefined') {
     }
 }
 
-var IntercomEventForwarder = {
-    register: register,
-};
-var IntercomEventForwarder_1 = IntercomEventForwarder.register;
+var register_1 = IntercomEventForwarder.register = register;
 
 exports.default = IntercomEventForwarder;
-exports.register = IntercomEventForwarder_1;
+exports.register = register_1;

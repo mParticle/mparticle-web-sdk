@@ -226,6 +226,9 @@ export interface SDKInitConfig extends Omit<MPConfiguration, 'dataPlan' | 'logLe
     autoLogPageViewQueryParams?: string;
     aliasMaxWindow?: number;
     deviceId?: string;
+    /**
+     * @deprecated Ignored. The SDK always uses HTTPS.
+     */
     forceHttps?: boolean;
     aliasUrl?: string;
     configUrl?: string;
