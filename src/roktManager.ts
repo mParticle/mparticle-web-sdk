@@ -25,7 +25,7 @@ import IntegrationCapture from "./integrationCapture";
 import Constants from "./constants";
 import { ICookieConsentFlags, ICookieConsentManager } from "./cookieConsentManager";
 import { subscribeToRouteChange } from "./routeChangeMonitor";
-import { isRoktPerCallAttribute } from "./roktPerCallAttributes";
+import { isRoktPerCallAttribute, normalizeRoktAttributeKey } from "./roktPerCallAttributes";
 import type { CheckoutIntentKind, CheckoutIntentSource, ICheckoutIntentSelectors, PaymentFrameFamily } from "./buttonTracking/checkoutIntent";
 export type { ICheckoutIntentSelectors } from "./buttonTracking/checkoutIntent";
 
@@ -41,8 +41,122 @@ interface IRoktKitProfileKeys {
     isProfileKeptAttribute?: (key: string) => boolean;
 }
 
+// The listed name a page passes its cart under, once normalized (cartItems, cart_items).
+const CART_SOURCE_KEY = 'cartitems';
+
 function isNeverSavedToProfile(key: string): boolean {
     return ROKT_ONLY_ATTRIBUTES.indexOf(key.toLowerCase()) !== -1 || isRoktPerCallAttribute(key);
+}
+
+// An older kit cannot name the one key it reads back from the profile, its pre-selection cart attribute, so core
+// reads that name, in lower case, from the kit setting the older kit takes it from. Kept per manager here, not in
+// a field, so RoktManager's generated declarations stay the same.
+const olderKitCartAttributes = new WeakMap<object, string>();
+
+function isListOf(value: unknown, isItem: (item: string) => boolean, canBeEmpty = false): boolean {
+    return (
+        Array.isArray(value) &&
+        (canBeEmpty || value.length > 0) &&
+        value.every(item => typeof item === 'string' && isItem(item))
+    );
+}
+
+const isAnyString = (): boolean => true;
+const isNotEmpty = (value: string): boolean => value !== '';
+const isPath = (value: string): boolean => value.charAt(0) === '/';
+const isBoolean = (value: unknown): boolean => typeof value === 'boolean';
+const isAttributeKeyOf = (entry: Dictionary<unknown>) => (key: string): boolean =>
+    Array.isArray(entry.attributeKeys) && entry.attributeKeys.indexOf(key) !== -1;
+
+// The entry fields of the preselectionConfig setting that core checks by the older kit's own rules. That kit
+// rejects the whole setting, and then reads no cart attribute, when any entry breaks a rule. It has more fields
+// and rules than these; core does not repeat them, so an entry with any field not listed here gets no exception.
+const OLDER_KIT_ENTRY_RULES: Dictionary<(value: unknown, entry: Dictionary<unknown>, accountId: string) => boolean> = {
+    accountId: (value, _entry, accountId) => value === accountId,
+    pathname: value => typeof value === 'string' && isPath(value),
+    pathnames: value => isListOf(value, isPath),
+    targetPageIdentifier: value => typeof value === 'string' && isNotEmpty(value),
+    attributeKeys: value => isListOf(value, isAnyString),
+    optionalAttributeKeys: (value, entry) => isListOf(value, isAttributeKeyOf(entry), true),
+    identityKeys: (value, entry) => isListOf(value, isAttributeKeyOf(entry)),
+    dispatchDelayMs: value =>
+        typeof value === 'number' && isFinite(value) && Math.floor(value) === value && value >= 0 && value <= 60000,
+    triggerEventNames: value => isListOf(value, isNotEmpty),
+    releaseHoldOnRouteChange: isBoolean,
+    checkoutStepIntent: isBoolean,
+    cartIntent: isBoolean,
+    hosts: value => isListOf(value, host => isNotEmpty(host) && host === host.toLowerCase()),
+    // The older kit drops a value it cannot use here, and does not reject the entry for it.
+    cartUserAttribute: () => true,
+};
+const OLDER_KIT_REQUIRED_ENTRY_FIELDS = ['pathname', 'targetPageIdentifier', 'attributeKeys'];
+
+function isEntryTheOlderKitAccepts(entry: Dictionary<unknown>, accountId: string): boolean {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+        return false;
+    }
+    const fields = Object.keys(entry);
+    return (
+        OLDER_KIT_REQUIRED_ENTRY_FIELDS.every(field => fields.indexOf(field) !== -1) &&
+        fields.every(
+            field =>
+                Object.prototype.hasOwnProperty.call(OLDER_KIT_ENTRY_RULES, field) &&
+                OLDER_KIT_ENTRY_RULES[field](entry[field], entry, accountId)
+        )
+    );
+}
+
+// The cart attribute the older kit reads, in lower case, or undefined when core cannot tell that the kit took the
+// setting. The older kit takes a setting only with an account ID, schema version 1, entries that all pass its
+// rules and no target page identifier used twice; exactly one cartIntent entry then names the attribute.
+function readOlderKitCartAttribute(accountId: unknown, preselectionConfig: unknown): string | undefined {
+    if (typeof accountId !== 'string' || accountId === '' || typeof preselectionConfig !== 'string') {
+        return undefined;
+    }
+    try {
+        const payload = JSON.parse(preselectionConfig.replace(/&quot;/g, '"'));
+        if (!payload || payload.schemaVersion !== 1 || !Array.isArray(payload.entries)) {
+            return undefined;
+        }
+        const entries: Dictionary<unknown>[] = payload.entries;
+        const targetPageIdentifiers = entries.map(entry => entry && entry.targetPageIdentifier);
+        const isTaken = entries.every(
+            (entry, index) =>
+                isEntryTheOlderKitAccepts(entry, accountId) &&
+                targetPageIdentifiers.indexOf(entry.targetPageIdentifier) === index
+        );
+        if (!isTaken) {
+            return undefined;
+        }
+        const cartEntries = entries.filter(entry => entry.cartIntent === true);
+        const cartAttribute = cartEntries.length === 1 ? cartEntries[0].cartUserAttribute : undefined;
+        return typeof cartAttribute === 'string' && cartAttribute !== '' ? cartAttribute.toLowerCase() : undefined;
+    } catch (error) {
+        return undefined;
+    }
+}
+
+// Whether the kit reads this name back from the profile itself. A kit with isProfileKeptAttribute answers; a throw
+// or any answer but true counts as no. An older kit has no such method, and reads only its cart attribute. With
+// no kit attached, nothing reads the profile, so no name is exempt.
+function isReadFromProfileByKit(
+    kit: IRoktKitProfileKeys | null,
+    name: string,
+    olderKitCartAttribute: string | undefined,
+    logger: SDKLoggerApi
+): boolean {
+    if (!kit) {
+        return false;
+    }
+    if (typeof kit.isProfileKeptAttribute !== 'function') {
+        return olderKitCartAttribute !== undefined && name.toLowerCase() === olderKitCartAttribute;
+    }
+    try {
+        return (kit.isProfileKeptAttribute(name) as unknown) === true;
+    } catch (error) {
+        logger?.warning('RoktManager: isProfileKeptAttribute failed: ' + getErrorMessage(error));
+        return false;
+    }
 }
 
 // Own keys only, so a passed name like constructor or toString is never mapped to an inherited property. The
@@ -360,6 +474,13 @@ export default class RoktManager {
             filterUserAttributes: KitFilterHelper.filterUserAttributes,
             filteredUser: filteredUser,
         };
+
+        const olderKitCartAttribute = readOlderKitCartAttribute(settings?.accountId, settings?.preselectionConfig);
+        if (olderKitCartAttribute === undefined) {
+            olderKitCartAttributes.delete(this);
+        } else {
+            olderKitCartAttributes.set(this, olderKitCartAttribute);
+        }
 
         try {
             this.placementAttributesMapping = parseSettingsString(placementAttributesMapping);
@@ -989,8 +1110,10 @@ export default class RoktManager {
 
     // The attributes to save to the user's profile, under their mapped names. Where several passed
     // keys map to one name, the last wins, as on the call. A name is kept off when its winning passed
-    // name or the mapped name is one never saved, unless the kit reads that name from the profile
-    // itself (a pre-selection cart gate), which it never sends on.
+    // name or the mapped name is one never saved, unless the kit reads the mapped name from the profile
+    // itself (a pre-selection cart gate), which it never sends on. That exception covers a never-saved
+    // passed name only when it is the mapped name, in any letter case, or the cart's own name, so a
+    // payment or order field stays off even when a mapping renames it to the cart gate.
     private toUserAttributes(
         attributes: RoktAttributes,
         placementAttributesMapping: Dictionary<string>[]
@@ -1005,13 +1128,19 @@ export default class RoktManager {
         }
 
         const kit = this.kit as IRoktKitProfileKeys | null;
+        const olderKitCartAttribute = olderKitCartAttributes.get(this);
+        const isReadByKit = (name: string): boolean =>
+            isReadFromProfileByKit(kit, name, olderKitCartAttribute, this.logger);
+
         const filteredAttributes = {};
         for (const mappedKey in passedKeyByMappedKey) {
             const key = passedKeyByMappedKey[mappedKey];
-            const keptOff = isNeverSavedToProfile(key) || isNeverSavedToProfile(mappedKey);
-            const kitReadsFromProfile =
-                kit && typeof kit.isProfileKeptAttribute === 'function' && kit.isProfileKeptAttribute(mappedKey);
-            if (keptOff && !kitReadsFromProfile) {
+            const mappedIsSaved = !isNeverSavedToProfile(mappedKey) || isReadByKit(mappedKey);
+            const passedIsSaved =
+                key.toLowerCase() === mappedKey.toLowerCase() ||
+                !isNeverSavedToProfile(key) ||
+                (normalizeRoktAttributeKey(key) === CART_SOURCE_KEY && isReadByKit(mappedKey));
+            if (!mappedIsSaved || !passedIsSaved) {
                 continue;
             }
             const value = attributes[key];

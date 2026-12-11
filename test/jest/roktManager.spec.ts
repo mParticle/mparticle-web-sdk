@@ -1578,6 +1578,9 @@ describe('RoktManager', () => {
                     use: jest.fn(),
                     onShoppableAdsReady: jest.fn(),
                 };
+                // A kit from the release that keeps these keys to the call: it names the ones it reads back from the
+                // profile, here none.
+                (kit as Record<string, unknown>).isProfileKeptAttribute = () => false;
                 roktManager.kit = kit as IRoktKit;
             });
 
@@ -1759,6 +1762,473 @@ describe('RoktManager', () => {
 
                 expect(setUserAttributesSpy).toHaveBeenCalledWith({
                     email: 'test@example.com',
+                });
+            });
+
+            describe('with a kit that cannot name the keys it reads back from the profile', () => {
+                const cartSetting = (entries: unknown[], schemaVersion: unknown = 1) =>
+                    JSON.stringify({ schemaVersion, entries });
+                // The fields an earlier kit requires of every entry, then the two that make it the cart entry.
+                const cartEntry = {
+                    pathname: '/cart',
+                    targetPageIdentifier: 'cart',
+                    attributeKeys: ['email'],
+                    cartIntent: true,
+                    cartUserAttribute: 'cartItems',
+                };
+                const otherEntry = { pathname: '/pay', targetPageIdentifier: 'pay', attributeKeys: ['email'] };
+                const accountId = '1234';
+
+                const passed = {
+                    email: 'test@example.com',
+                    cartItems: ['sku-1'],
+                    ccbin: '411111',
+                    last4: '1111',
+                    orderid: 'O1',
+                    totalprice: 84.1,
+                    paymenttype: 'paypal',
+                    paypalpayerid: 'P1',
+                    paypal_payer_id: 'P2',
+                    'paypal-payer-id': 'P3',
+                    PayPalPayerId: 'P4',
+                    Sandbox: true,
+                };
+                const emailAndCart = {
+                    email: 'test@example.com',
+                    cartItems: JSON.stringify(['sku-1']),
+                };
+                const emailOnly = { email: 'test@example.com' };
+
+                // An earlier Rokt kit has no isProfileKeptAttribute. It reads its cart attribute from the profile, under
+                // the name the account's preselectionConfig kit setting gives.
+                const useEarlierKit = (preselectionConfig?: string) => {
+                    delete (kit as Record<string, unknown>).isProfileKeptAttribute;
+                    usePreselectionConfig(preselectionConfig);
+                };
+
+                const usePreselectionConfig = (preselectionConfig?: string) => {
+                    roktManager.init(
+                        { settings: { accountId, preselectionConfig } } as unknown as IKitConfigs,
+                        {} as IMParticleUser,
+                        mockMPInstance.Identity,
+                        mockMPInstance._Store,
+                        mockMPInstance.Logger,
+                        undefined,
+                    );
+                    roktManager['store'].identityCallInFlight = false;
+                };
+
+                it('saves the cart attribute an earlier kit reads from the profile, and no other listed key', async () => {
+                    useEarlierKit(cartSetting([cartEntry]));
+
+                    await roktManager.selectPlacements({ attributes: passed });
+
+                    expect(setUserAttributesSpy).toHaveBeenCalledTimes(1);
+                    expect(setUserAttributesSpy).toHaveBeenCalledWith(emailAndCart);
+                    expect((kit.selectPlacements as jest.Mock).mock.calls[0][0].attributes).toMatchObject(passed);
+                });
+
+                it('matches the cart attribute of an earlier kit in any letter case', async () => {
+                    useEarlierKit(cartSetting([{ ...cartEntry, cartUserAttribute: 'CARTITEMS' }]));
+
+                    await roktManager.selectPlacements({
+                        attributes: { email: 'test@example.com', cartitems: ['sku-1'], quantity: 2 },
+                    });
+
+                    expect(setUserAttributesSpy).toHaveBeenCalledWith({
+                        email: 'test@example.com',
+                        cartitems: JSON.stringify(['sku-1']),
+                    });
+                });
+
+                it('reads a setting whose quotes arrive as &quot;', async () => {
+                    useEarlierKit(cartSetting([cartEntry]).replace(/"/g, '&quot;'));
+
+                    await roktManager.selectPlacements({ attributes: passed });
+
+                    expect(setUserAttributesSpy).toHaveBeenCalledWith(emailAndCart);
+                });
+
+                it('saves under its mapped name a cart attribute a mapping renames, for an earlier kit', async () => {
+                    useEarlierKit(cartSetting([cartEntry]));
+                    roktManager['placementAttributesMapping'] = [
+                        { jsmap: null, map: 'basket', maptype: 'UserAttributeClass.Name', value: 'cartItems' },
+                        { jsmap: null, map: 'payer', maptype: 'UserAttributeClass.Name', value: 'paypal_payer_id' },
+                        { jsmap: null, map: 'order_id', maptype: 'UserAttributeClass.Name', value: 'ref' },
+                    ];
+
+                    await roktManager.selectPlacements({
+                        attributes: { email: 'test@example.com', basket: ['sku-1'], payer: 'P1', order_id: 'O1' },
+                    });
+
+                    expect(setUserAttributesSpy).toHaveBeenCalledWith(emailAndCart);
+                });
+
+                // A mapping can rename a payment or order field to the cart attribute. The kit reads the cart name from
+                // the profile, not the passed name, so the passed name's own exclusion still holds.
+                const paymentNames = ['ccbin', 'cc_bin', 'last4', 'paypalpayerid', 'paypal_payer_id', 'PayPalPayerId', 'orderid'];
+                const mapToCart = (passedName: string) => ({
+                    jsmap: null,
+                    map: passedName,
+                    maptype: 'UserAttributeClass.Name',
+                    value: 'cartItems',
+                });
+
+                it.each(paymentNames)(
+                    'keeps %s off the profile when a mapping renames it to the cart attribute of an earlier kit',
+                    async passedName => {
+                        useEarlierKit(cartSetting([cartEntry]));
+                        roktManager['placementAttributesMapping'] = [mapToCart(passedName)];
+
+                        await roktManager.selectPlacements({
+                            attributes: { email: 'test@example.com', [passedName]: '411111' },
+                        });
+
+                        expect(setUserAttributesSpy).toHaveBeenCalledTimes(1);
+                        expect(setUserAttributesSpy).toHaveBeenCalledWith(emailOnly);
+                        expect((kit.selectPlacements as jest.Mock).mock.calls[0][0].attributes).toMatchObject({
+                            cartItems: '411111',
+                        });
+                    },
+                );
+
+                it.each(paymentNames)(
+                    'keeps %s off the profile when a mapping renames it to a key the kit names',
+                    async passedName => {
+                        usePreselectionConfig(cartSetting([cartEntry]));
+                        (kit as Record<string, unknown>).isProfileKeptAttribute = (key: string) =>
+                            key.toLowerCase() === 'cartitems';
+                        roktManager['placementAttributesMapping'] = [mapToCart(passedName)];
+
+                        await roktManager.selectPlacements({
+                            attributes: { email: 'test@example.com', [passedName]: '411111' },
+                        });
+
+                        expect(setUserAttributesSpy).toHaveBeenCalledWith(emailOnly);
+                    },
+                );
+
+                it('keeps a payment field off the profile when it wins the cart name over the cart itself', async () => {
+                    useEarlierKit(cartSetting([cartEntry]));
+                    roktManager['placementAttributesMapping'] = [mapToCart('ccbin')];
+
+                    await roktManager.selectPlacements({
+                        attributes: { email: 'test@example.com', cartItems: ['sku-1'], ccbin: '411111' },
+                    });
+
+                    expect(setUserAttributesSpy).toHaveBeenCalledWith(emailOnly);
+                });
+
+                it('still saves the cart under the cart name, passed as it is or renamed from a name that is not listed', async () => {
+                    useEarlierKit(cartSetting([cartEntry]));
+                    roktManager['placementAttributesMapping'] = [mapToCart('ccbin'), mapToCart('basket')];
+
+                    await roktManager.selectPlacements({
+                        attributes: { email: 'test@example.com', cartItems: ['sku-1'] },
+                    });
+                    await roktManager.selectPlacements({
+                        attributes: { email: 'test@example.com', basket: ['sku-1'] },
+                    });
+
+                    expect(setUserAttributesSpy).toHaveBeenNthCalledWith(1, emailAndCart);
+                    expect(setUserAttributesSpy).toHaveBeenNthCalledWith(2, emailAndCart);
+                });
+
+                it.each(['cartItems', 'cart_items'])(
+                    'still saves the cart when a mapping renames %s to a cart attribute that is not listed',
+                    async passedName => {
+                        const basketEntry = { ...cartEntry, cartUserAttribute: 'basket' };
+                        const toBasket = { ...mapToCart(passedName), value: 'basket' };
+                        const toOther = { ...mapToCart(passedName), value: 'other' };
+                        const saved = { email: 'test@example.com', basket: JSON.stringify(['sku-1']) };
+                        const attributes = { email: 'test@example.com', [passedName]: ['sku-1'] };
+
+                        useEarlierKit(cartSetting([basketEntry]));
+                        roktManager['placementAttributesMapping'] = [toBasket];
+                        await roktManager.selectPlacements({ attributes });
+
+                        (kit as Record<string, unknown>).isProfileKeptAttribute = (key: string) => key === 'basket';
+                        await roktManager.selectPlacements({ attributes });
+
+                        // Renamed to a name the kit does not read, the cart stays off like any listed name.
+                        roktManager['placementAttributesMapping'] = [toOther];
+                        await roktManager.selectPlacements({ attributes });
+
+                        expect(setUserAttributesSpy).toHaveBeenNthCalledWith(1, saved);
+                        expect(setUserAttributesSpy).toHaveBeenNthCalledWith(2, saved);
+                        expect(setUserAttributesSpy).toHaveBeenNthCalledWith(3, emailOnly);
+                    },
+                );
+
+                it('keeps a payment field off the profile when a mapping renames it to a cart attribute that is not listed', async () => {
+                    useEarlierKit(cartSetting([{ ...cartEntry, cartUserAttribute: 'basket' }]));
+                    roktManager['placementAttributesMapping'] = [{ ...mapToCart('ccbin'), value: 'basket' }];
+
+                    await roktManager.selectPlacements({
+                        attributes: { email: 'test@example.com', ccbin: '411111' },
+                    });
+
+                    expect(setUserAttributesSpy).toHaveBeenCalledWith(emailOnly);
+                });
+
+                it('still saves a listed cart attribute when a mapping changes only its letter case', async () => {
+                    const quantityEntry = { ...cartEntry, cartUserAttribute: 'quantity' };
+                    const attributes = { email: 'test@example.com', Quantity: 2, ccbin: '411111' };
+                    const saved = { email: 'test@example.com', quantity: 2 };
+                    useEarlierKit(cartSetting([quantityEntry]));
+                    roktManager['placementAttributesMapping'] = [
+                        { jsmap: null, map: 'Quantity', maptype: 'UserAttributeClass.Name', value: 'quantity' },
+                    ];
+                    await roktManager.selectPlacements({ attributes });
+
+                    (kit as Record<string, unknown>).isProfileKeptAttribute = (key: string) =>
+                        key.toLowerCase() === 'quantity';
+                    await roktManager.selectPlacements({ attributes });
+
+                    // A payment field renamed to that cart attribute still stays off.
+                    roktManager['placementAttributesMapping'] = [{ ...mapToCart('ccbin'), value: 'quantity' }];
+                    await roktManager.selectPlacements({ attributes: { email: 'test@example.com', ccbin: '411111' } });
+
+                    expect(setUserAttributesSpy).toHaveBeenNthCalledWith(1, saved);
+                    expect(setUserAttributesSpy).toHaveBeenNthCalledWith(2, saved);
+                    expect(setUserAttributesSpy).toHaveBeenNthCalledWith(3, emailOnly);
+                });
+
+                it('saves a cart attribute an earlier kit reads under a name that is not listed, as any other', async () => {
+                    useEarlierKit(cartSetting([{ ...cartEntry, cartUserAttribute: 'basket' }]));
+
+                    await roktManager.selectPlacements({
+                        attributes: { email: 'test@example.com', basket: ['sku-1'], cartItems: ['sku-1'] },
+                    });
+
+                    expect(setUserAttributesSpy).toHaveBeenCalledWith({
+                        email: 'test@example.com',
+                        basket: JSON.stringify(['sku-1']),
+                    });
+                });
+
+                it.each([
+                    ['no preselectionConfig setting', undefined],
+                    ['an empty setting', ''],
+                    ['a setting that is not JSON', '{'],
+                    ['a setting that is not an object', '"cartItems"'],
+                    ['a setting with no entries', JSON.stringify({ schemaVersion: 1 })],
+                    ['a schema version an earlier kit does not read', cartSetting([cartEntry], 2)],
+                    ['no cartIntent entry', cartSetting([{ ...otherEntry, cartUserAttribute: 'cartItems' }])],
+                    ['two cartIntent entries', cartSetting([cartEntry, { ...otherEntry, cartIntent: true }])],
+                    [
+                        'a cartIntent entry that names no cart attribute',
+                        cartSetting([{ ...otherEntry, cartIntent: true }]),
+                    ],
+                    ['a cart attribute that is not a string', cartSetting([{ ...cartEntry, cartUserAttribute: ['cartItems'] }])],
+                    ['an entry that is not an object', cartSetting([null, 'cartItems'])],
+                ])('saves no listed key for an earlier kit with %s', async (_name, preselectionConfig) => {
+                    useEarlierKit(preselectionConfig);
+
+                    await roktManager.selectPlacements({ attributes: passed });
+
+                    expect(setUserAttributesSpy).toHaveBeenCalledWith(emailOnly);
+                    expect(kit.selectPlacements).toHaveBeenCalledTimes(1);
+                });
+
+                const everyCheckedFieldSetting = cartSetting([
+                    {
+                        ...cartEntry,
+                        accountId,
+                        pathnames: ['/bag'],
+                        attributeKeys: ['email', 'firstname'],
+                        optionalAttributeKeys: ['firstname'],
+                        identityKeys: ['email'],
+                        dispatchDelayMs: 500,
+                        triggerEventNames: ['add_to_cart'],
+                        releaseHoldOnRouteChange: true,
+                        checkoutStepIntent: false,
+                        hosts: ['shop.example.com'],
+                    },
+                    { ...otherEntry, optionalAttributeKeys: [], cartIntent: false, cartUserAttribute: 7 },
+                ]);
+
+                it('saves the cart attribute for a setting that uses every field core checks', async () => {
+                    useEarlierKit(everyCheckedFieldSetting);
+
+                    await roktManager.selectPlacements({ attributes: passed });
+
+                    expect(setUserAttributesSpy).toHaveBeenCalledWith(emailAndCart);
+                });
+
+                // An earlier kit rejects the whole setting when any entry breaks one of its rules, and then reads no
+                // cart attribute. Each setting here names cartItems on one cartIntent entry and breaks one rule.
+                const rejectedSettings: [string, string][] = [
+                    ['two entries with one targetPageIdentifier', cartSetting([cartEntry, { ...otherEntry, targetPageIdentifier: 'cart' }])],
+                    ['entries that are not all objects', cartSetting([cartEntry, null])],
+                    ['an entry for another account', cartSetting([cartEntry, { ...otherEntry, accountId: '5678' }])],
+                    ['an entry with no pathname', cartSetting([cartEntry, { ...otherEntry, pathname: undefined }])],
+                    ['a pathname that does not start with a slash', cartSetting([cartEntry, { ...otherEntry, pathname: 'pay' }])],
+                    ['an empty pathnames list', cartSetting([cartEntry, { ...otherEntry, pathnames: [] }])],
+                    ['a listed pathname that does not start with a slash', cartSetting([cartEntry, { ...otherEntry, pathnames: ['pay'] }])],
+                    ['an entry with no targetPageIdentifier', cartSetting([{ ...cartEntry, targetPageIdentifier: undefined }])],
+                    ['an empty targetPageIdentifier', cartSetting([cartEntry, { ...otherEntry, targetPageIdentifier: '' }])],
+                    ['an entry with no attributeKeys', cartSetting([{ ...cartEntry, attributeKeys: undefined }])],
+                    ['an empty attributeKeys list', cartSetting([cartEntry, { ...otherEntry, attributeKeys: [] }])],
+                    ['an attribute key that is not a string', cartSetting([cartEntry, { ...otherEntry, attributeKeys: [1] }])],
+                    ['an optional key outside attributeKeys', cartSetting([cartEntry, { ...otherEntry, optionalAttributeKeys: ['zip'] }])],
+                    ['an empty identityKeys list', cartSetting([cartEntry, { ...otherEntry, identityKeys: [] }])],
+                    ['an identity key outside attributeKeys', cartSetting([cartEntry, { ...otherEntry, identityKeys: ['zip'] }])],
+                    ['a negative dispatchDelayMs', cartSetting([cartEntry, { ...otherEntry, dispatchDelayMs: -1 }])],
+                    ['a fractional dispatchDelayMs', cartSetting([cartEntry, { ...otherEntry, dispatchDelayMs: 1.5 }])],
+                    ['a dispatchDelayMs over a minute', cartSetting([cartEntry, { ...otherEntry, dispatchDelayMs: 60001 }])],
+                    ['an empty triggerEventNames list', cartSetting([cartEntry, { ...otherEntry, triggerEventNames: [] }])],
+                    ['an empty trigger event name', cartSetting([cartEntry, { ...otherEntry, triggerEventNames: [''] }])],
+                    ['a releaseHoldOnRouteChange that is not a boolean', cartSetting([cartEntry, { ...otherEntry, releaseHoldOnRouteChange: 'yes' }])],
+                    ['a checkoutStepIntent that is not a boolean', cartSetting([cartEntry, { ...otherEntry, checkoutStepIntent: 1 }])],
+                    ['a cartIntent that is not a boolean', cartSetting([cartEntry, { ...otherEntry, cartIntent: 'yes' }])],
+                    ['an empty hosts list', cartSetting([cartEntry, { ...otherEntry, hosts: [] }])],
+                    ['a host that is not lower case', cartSetting([cartEntry, { ...otherEntry, hosts: ['Shop.example.com'] }])],
+                    ['a field set to null', cartSetting([cartEntry, { ...otherEntry, pathnames: null }])],
+                ];
+
+                // Core does not repeat an earlier kit's rules for these fields, so it cannot tell whether the kit took
+                // a setting that has one, and saves no listed key.
+                const uncheckedSettings: [string, string][] = [
+                    'targetPageIdentifierAttribute',
+                    'alternateTargetPageIdentifiers',
+                    'widenedOptionalAttributeKeys',
+                    'intentSelectors',
+                    'readEmailInput',
+                    'preselectAttributeDefaults',
+                    'preselectAttributeOverrides',
+                    'constructor',
+                    'aFieldFromALaterKit',
+                ].map(field => [`an entry with ${field}`, cartSetting([cartEntry, { ...otherEntry, [field]: true }])]);
+
+                describe.each([
+                    ['attached before the call', false],
+                    ['that attaches after the call', true],
+                ])('with an earlier kit %s', (_when, attachesAfterTheCall) => {
+                    it.each([...rejectedSettings, ...uncheckedSettings])(
+                        'saves no listed key for a setting with %s',
+                        async (_name, preselectionConfig) => {
+                            useEarlierKit(preselectionConfig);
+                            if (attachesAfterTheCall) {
+                                roktManager.kit = null;
+                            }
+
+                            const selection = roktManager.selectPlacements({ attributes: passed });
+                            if (attachesAfterTheCall) {
+                                await Promise.resolve();
+                                expect(setUserAttributesSpy).not.toHaveBeenCalled();
+                                roktManager.attachKit(kit as IRoktKit);
+                            }
+                            await selection;
+
+                            expect(setUserAttributesSpy).toHaveBeenCalledTimes(1);
+                            expect(setUserAttributesSpy).toHaveBeenCalledWith(emailOnly);
+                            expect(kit.selectPlacements).toHaveBeenCalledTimes(1);
+                        }
+                    );
+                });
+
+                it('saves no listed key for an earlier kit when the account has no account ID', async () => {
+                    delete (kit as Record<string, unknown>).isProfileKeptAttribute;
+                    roktManager.init(
+                        { settings: { preselectionConfig: cartSetting([cartEntry]) } } as unknown as IKitConfigs,
+                        {} as IMParticleUser,
+                        mockMPInstance.Identity,
+                        mockMPInstance._Store,
+                        mockMPInstance.Logger,
+                        undefined,
+                    );
+                    roktManager['store'].identityCallInFlight = false;
+
+                    await roktManager.selectPlacements({ attributes: passed });
+
+                    expect(setUserAttributesSpy).toHaveBeenCalledWith(emailOnly);
+                });
+
+                it('exempts no name from the profile filter while no kit is attached', () => {
+                    useEarlierKit(cartSetting([cartEntry]));
+                    roktManager.kit = null;
+
+                    expect(roktManager['toUserAttributes'](passed, [])).toEqual(emailOnly);
+                });
+
+                it('forgets the cart attribute when a later init has no such setting', async () => {
+                    useEarlierKit(cartSetting([cartEntry]));
+                    usePreselectionConfig(undefined);
+
+                    await roktManager.selectPlacements({ attributes: passed });
+
+                    expect(setUserAttributesSpy).toHaveBeenCalledWith(emailOnly);
+                });
+
+                it('saves nothing while no kit is attached', async () => {
+                    useEarlierKit(cartSetting([cartEntry]));
+                    roktManager.kit = null;
+
+                    roktManager.selectPlacements({ attributes: passed });
+                    await Promise.resolve();
+
+                    expect(setUserAttributesSpy).not.toHaveBeenCalled();
+                    expect(kit.selectPlacements).not.toHaveBeenCalled();
+                });
+
+                it('saves only the cart attribute when an earlier kit attaches after the call', async () => {
+                    useEarlierKit(cartSetting([cartEntry]));
+                    roktManager.kit = null;
+
+                    const selection = roktManager.selectPlacements({ attributes: passed });
+                    roktManager.attachKit(kit as IRoktKit);
+                    await selection;
+
+                    expect(setUserAttributesSpy).toHaveBeenCalledTimes(1);
+                    expect(setUserAttributesSpy).toHaveBeenCalledWith(emailAndCart);
+                });
+
+                it('takes the answer of a kit that names its keys when it attaches after the call', async () => {
+                    usePreselectionConfig(cartSetting([cartEntry]));
+                    (kit as Record<string, unknown>).isProfileKeptAttribute = (key: string) => key === 'orderid';
+                    roktManager.kit = null;
+
+                    const selection = roktManager.selectPlacements({ attributes: passed });
+                    roktManager.attachKit(kit as IRoktKit);
+                    await selection;
+
+                    // The kit's own answer, not the setting core read for earlier kits.
+                    expect(setUserAttributesSpy).toHaveBeenCalledTimes(1);
+                    expect(setUserAttributesSpy).toHaveBeenCalledWith({
+                        email: 'test@example.com',
+                        orderid: 'O1',
+                    });
+                });
+
+                it('saves no listed key, and still makes the call, when the kit throws instead of answering', async () => {
+                    usePreselectionConfig(cartSetting([cartEntry]));
+                    (kit as Record<string, unknown>).isProfileKeptAttribute = () => {
+                        throw new Error('no answer');
+                    };
+
+                    await expect(roktManager.selectPlacements({ attributes: passed })).resolves.toEqual({});
+
+                    expect(setUserAttributesSpy).toHaveBeenCalledWith(emailOnly);
+                    expect(kit.selectPlacements).toHaveBeenCalledTimes(1);
+                    expect(mockMPInstance.Logger.warning).toHaveBeenCalledWith(
+                        'RoktManager: isProfileKeptAttribute failed: no answer'
+                    );
+                });
+
+                it.each([
+                    ['undefined', undefined],
+                    ['null', null],
+                    ['a string', 'cartitems'],
+                    ['a number', 1],
+                    ['an object', {}],
+                ])('saves no listed key when the kit answers %s, not true or false', async (_name, answer) => {
+                    usePreselectionConfig(cartSetting([cartEntry]));
+                    (kit as Record<string, unknown>).isProfileKeptAttribute = () => answer;
+
+                    await roktManager.selectPlacements({ attributes: passed });
+
+                    expect(setUserAttributesSpy).toHaveBeenCalledWith(emailOnly);
                 });
             });
 
