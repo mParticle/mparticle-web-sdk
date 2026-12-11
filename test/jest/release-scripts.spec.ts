@@ -3279,16 +3279,19 @@ describe('build-v3-release.sh', () => {
         'if [ "$1" = -e ]; then cat "$STUB_DIR/inventory"; fi',
         '',
     ].join('\n');
+    // A forked shell can still have its parent's TERM trap until it execs
+    // sleep. Fork before installing that trap so TERM works even if sleep
+    // has not yet been scheduled when the test sees the ready file.
     const stubChild = [
         '#!/bin/sh',
-        'SLEEP_PID=',
         'if [ "${STUB_IGNORE_TERM:-}" = true ]; then',
         "    trap '' TERM",
-        'else',
-        '    trap \'if [ -n "$SLEEP_PID" ]; then kill -TERM "$SLEEP_PID" 2>/dev/null || :; wait "$SLEEP_PID" 2>/dev/null || :; fi; printf "%s\\n" "$$" > "$STUB_DIR/term/$1"; exit 143\' 15',
         'fi',
         'sleep "$STUB_SLEEP" &',
         'SLEEP_PID=$!',
+        'if [ "${STUB_IGNORE_TERM:-}" != true ]; then',
+        '    trap \'trap "" 15; printf "%s\\n" "$$" > "$STUB_DIR/term/$1" || :; wait "$SLEEP_PID" 2>/dev/null || :; exit 143\' 15',
+        'fi',
         'printf "%s\\n%s\\n" "$$" "$SLEEP_PID" > "$STUB_DIR/ready/$1.tmp"',
         'mv "$STUB_DIR/ready/$1.tmp" "$STUB_DIR/ready/$1"',
         'wait "$SLEEP_PID" || :',
@@ -3312,7 +3315,10 @@ describe('build-v3-release.sh', () => {
         'if [ "${STUB_IGNORE_TERM:-}" = true ]; then',
         "    trap '' TERM",
         'else',
-        '    trap \'printf "%s\\n" "$$" > "$STUB_DIR/npm-term/$STEP_KEY"; exit 143\' 15',
+        // On group shutdown, reap the child before exiting. Don't relay TERM:
+        // the group signal itself must reach the child. Direct-PID tests only
+        // exercise the leader and clean up the descendants separately.
+        '    trap \'trap "" 15; printf "%s\\n" "$$" > "$STUB_DIR/npm-term/$STEP_KEY" || :; if [ "${STUB_WAIT_FOR_GROUP_CHILD:-}" = true ]; then wait; fi; exit 143\' 15',
         'fi',
         'if [ -n "${STUB_BARRIER:-}" ] && [ ! -f "$STUB_DIR/barrier-met" ]; then',
         '    TRIES=0',
@@ -3542,6 +3548,9 @@ describe('build-v3-release.sh', () => {
                   }`,
             STUB_DIR: fixtureRoot,
             STUB_SLEEP: '30',
+            STUB_WAIT_FOR_GROUP_CHILD: String(
+                !options.withoutSetsid && !options.noProcessGroupSetsid
+            ),
             KIT_BUILD_CONCURRENCY: '2',
         };
         delete env.GITHUB_ACTIONS;
@@ -3905,13 +3914,24 @@ describe('build-v3-release.sh', () => {
         30000
     );
 
-    it.skip('stops every running kit process group on SIGTERM without starting later steps', async () => {
+    it('gracefully stops every running kit process group on SIGTERM without starting later steps', async () => {
         await withCancelledBuild(
             {},
             ({allTrackedPids, code, nestedChildPids, npmPids, stopDurationMs}) => {
                 expect(typeof code).toBe('number');
                 expect(code).not.toBe(0);
-                expect(stopDurationMs).toBeLessThan(5000);
+                if (stopDurationMs >= 5000) {
+                    const groups = ['a-ci', 'b-ci'].map((name, index) => ({
+                        name,
+                        groupPid: npmPids[index],
+                        npmTerm: lines(`npm-term/${name}`),
+                        childTerm: lines(`term/${name}`),
+                    }));
+                    throw new Error(
+                        `Expected shutdown in under 5000 ms; took ${stopDurationMs} ms. ` +
+                        `Recorded SIGTERM markers: ${JSON.stringify(groups)}`
+                    );
+                }
                 expect(lines('npm-term/a-ci')).toEqual([String(npmPids[0])]);
                 expect(lines('npm-term/b-ci')).toEqual([String(npmPids[1])]);
                 expect(lines('term/a-ci')).toEqual([
