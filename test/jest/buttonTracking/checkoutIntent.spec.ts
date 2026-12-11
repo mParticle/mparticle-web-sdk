@@ -352,6 +352,111 @@ describe('checkoutIntent', () => {
         });
     });
 
+    describe('order and booking buttons', () => {
+        // [control markup, pathname, expected kind]
+        it.each([
+            ['<button>Confirm and Pay $54.10</button>', '/checkout/review', 'commit'],
+            ['<button type="submit">Confirm &amp; Place Order</button>', '/order/review', 'commit'],
+            ['<button type="button">place order secure payment</button>', '/funnel/step-2', 'commit'],
+            ['<button type="button">Place your order <small>Secure payment</small></button>', '/funnel/step-2', 'commit'],
+            ['<button type="button">Place your order <small>Secure checkout</small></button>', '/funnel/step-2', 'commit'],
+            ['<button type="button">Place your order securely</button>', '/funnel/step-2', 'commit'],
+            ['<button type="button">Place your order <small>Secure</small></button>', '/funnel/step-2', 'commit'],
+            ['<input type="submit" value="Verify &amp; Place order">', '/menu/checkout.aspx', 'commit'],
+            ['<button>Book now</button>', '/reservation/guest-details', 'commit'],
+            ['<button type="submit">Book now</button>', '/en/reservation/review-details', 'commit'],
+            ['<button type="submit">Book reservation</button>', '/en/book/payment', 'commit'],
+            ['<button>Book your reservation</button>', '/booking/guest', 'commit'],
+            ['<button>Book now</button>', '/book/reservation/payment', 'commit'],
+            ['<button>Book now</button>', '/reservation/reviewdetails', 'commit'],
+            ['<button>Book now</button>', '/booking/checkout', 'commit'],
+            ['<input type="submit" value="Reserve for Free">', '/storage/city/reserve/101/0f8e2c4a-1b2c-4d5e-8f90-a1b2c3d4e5f6/', 'commit'],
+        ])('reads %s on %s as %s', (html, pathname, expected) => {
+            expect(classify([control(html)], pathname)).toBe(expected);
+        });
+
+        it.each([
+            ['<button>Book now</button>', '/hotels/new-york'],
+            ['<button>Book now</button>', '/experiences/123'],
+            ['<button>Book now</button>', '/tours/checkout'],
+            ['<button>Book now</button>', '/reservation/confirmation.html'],
+            ['<button>Book now</button>', '/booking/checkout/success.aspx'],
+            ['<button>Book now</button>', '/booking/payment/complete.html'],
+            ['<button>Book now</button>', '/booking/checkout/completed.aspx'],
+            ['<button>Book now</button>', '/reservations'],
+            ['<button>Book now</button>', '/reservations/'],
+            ['<button>Book now</button>', '/book'],
+            ['<button>Reserve for free</button>', '/booking/'],
+            ['<button>Book now</button>', '/reservation/rates'],
+            ['<button>Book now</button>', '/booking/rooms'],
+            ['<button>Book now</button>', '/booking/search'],
+            ['<button>Book now</button>', '/reservations/select-room'],
+            ['<button>Book now</button>', '/book/grand-hotel'],
+            ['<button>Book now</button>', '/book/grand-hotel/details'],
+            ['<button>Book now</button>', '/booking/guests'],
+            ['<button>Reserve for free</button>', '/storage/city/reserve/units/'],
+            ['<button>Book now</button>', '/booking/checkout/rooms'],
+            ['<button>Book now</button>', '/booking/review-rates'],
+            ['<button>Book now</button>', '/booking/reviews'],
+            ['<button>Reserve for free</button>', '/storage/city/reserve/101/select-unit'],
+            ['<button>Reserve for free</button>', '/storage/city/reserve/1st-floor'],
+            ['<button>Book now</button>', '/account/reservations/'],
+            ['<a href="/reservation/review">Book now</a>', '/reservation/rates'],
+            ['<button>Book reservation</button>', '/hotel/overview'],
+            ['<button>Book a reservation</button>', '/reservations/'],
+            ['<button>Reserve for free</button>', '/storage/city/101.html'],
+            ['<a href="/storage/city/reserve/101/0f8e2c4a-1b2c-4d5e-8f90-a1b2c3d4e5f6/">Reserve For Free</a>', '/storage/city/101.html'],
+            ['<a href="/storage/city/reserve/101/0f8e2c4a-1b2c-4d5e-8f90-a1b2c3d4e5f6/">Reserve For Free</a>', '/storage/city/reserve/101/0f8e2c4a-1b2c-4d5e-8f90-a1b2c3d4e5f6/'],
+            ['<button>Reserve</button>', '/reservation/rates'],
+            ['<button>Reserve now</button>', '/storage/city/reserve/101/0f8e2c4a-1b2c-4d5e-8f90-a1b2c3d4e5f6/'],
+            ['<button>Select</button>', '/reservation/rates'],
+            ['<button>Attend</button>', '/events/123/checkout'],
+            ['<button>Verify &amp; Continue</button>', '/menu/checkout.aspx'],
+            ['<button aria-expanded="false">Checkout</button>', '/cart'],
+            [
+                '<button>Complete order <span>Try it free for 30 days with a money back guarantee</span></button>',
+                '/funnel/checkout',
+            ],
+        ])('gives no commit for %s on %s', (html, pathname) => {
+            expect(classify([control(html)], pathname)).not.toBe('commit');
+        });
+
+        it('leaves a confirm label followed by a promotional line out, even when it is short enough to be read', () => {
+            const short = control('<button>COMPLETE ORDER / TRY IT RISK FREE!</button>');
+            expect(classify([short], '/funnel/checkout')).toBeUndefined();
+            const long = control(
+                '<button>COMPLETE ORDER <span>TRY IT RISK FREE! 30 DAY MONEY BACK GUARANTEE</span></button>'
+            );
+            expect(classify([long], '/funnel/checkout')).toBeUndefined();
+        });
+
+        it('keeps the steps before the order button as steps', () => {
+            expect(classify([control('<button>Proceed to payment</button>')], '/checkout')).toBe('checkout_step');
+            expect(classify([control('<button type="submit">Continue to Review</button>')], '/check-out/pay')).toBe(
+                'checkout_step'
+            );
+            expect(classify([control('<button>Proceed to payment</button>')], '/reservation/rates')).toBe(
+                'checkout_step'
+            );
+        });
+
+        it('gives no intent at all for a checkout button that opens a menu', () => {
+            expect(classify([control('<button aria-expanded="false">Checkout</button>')], '/checkout')).toBeUndefined();
+        });
+
+        it('reads Attend as nothing, since it also opens free sign-ups', () => {
+            expect(classify([control('<button>Attend</button>')], '/events/123')).toBeUndefined();
+            expect(classify([control('<button>Attend</button>')], '/events/123/checkout')).toBeUndefined();
+        });
+
+        it('does not count a buy-now button on a confirmation page whose name has a file extension', () => {
+            expect(classify([control('<button>Buy now</button>')], '/checkout/confirmation.aspx')).toBeUndefined();
+            expect(classify([control('<button>Buy now</button>')], '/checkout/success.aspx')).toBeUndefined();
+            expect(classify([control('<button>Buy now</button>')], '/checkout/complete.html')).toBeUndefined();
+            expect(classify([control('<button>Buy now</button>')], '/checkout/payment.aspx')).toBe('commit');
+        });
+    });
+
     describe('quiet guards', () => {
         it.each([
             ['a payment method row acting as a radio', '<button role="radio" aria-checked="false"><span>PayPal</span></button>'],

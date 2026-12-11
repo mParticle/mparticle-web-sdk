@@ -43,7 +43,7 @@ const checkoutSegmentPath = new RegExp('(?:^|\\/)' + CHECKOUT_SEGMENT + '(?:\\/|
 // A confirmation page under a checkout route, such as /checkout/thankyou/<order> or /checkouts/<token>/thank_you, comes
 // after the confirm click. "Complete" and "success" mark one only as the last word of a segment, so /complete-checkout
 // and /checkout/complete-registration stay checkout routes.
-const confirmationPath = /(?:^|[\/_-])(?:thank[-_]?you|thanks|confirmation|confirmed|receipt|received)(?:[\/_-]|$)|(?:^|[\/_-])(?:complete|completed|success)(?:\/|$)/i;
+const confirmationPath = /(?:^|[\/_-])(?:thank[-_]?you|thanks|confirmation|confirmed|receipt|received)(?:[\/_.-]|$)|(?:^|[\/_-])(?:complete|completed|success)(?:[\/.]|$)/i;
 // A bare "Register" creates an account, rather than placing the order, on a checkout's sign-in or account step or in a
 // form that asks for a password.
 const bareRegister = /^register(?: now)?$/;
@@ -66,10 +66,10 @@ const otherExclusions = new RegExp(
     ].join('|')
 );
 const englishCommits =
-    '(?:(?:agree|accept|review) and )?(?:place|submit|complete|confirm|finali[sz]e)' +
+    '(?:(?:agree|accept|review|verify) and )?(?:place|submit|complete|confirm|finali[sz]e)' +
     '(?!(?: [^ ]+){0,2} (?:another|new|next)(?: |$))(?! (?:[^ ]+ )?gift card)' +
     '(?: [^ ]+){0,2} (?:order|purchase|booking|reservation|payment|checkout|transaction)' +
-    '(?: now| securely| and pay| (?:with|using) [^ ]+(?: [^ ]+)?)?(?: (?:total|subtotal|items?|tickets?))?' +
+    '(?: now| secure(?:ly| payment| checkout)?| and pay| (?:with|using) [^ ]+(?: [^ ]+)?)?(?: (?:total|subtotal|items?|tickets?))?' +
     '|pay(?: securely)?(?: now)?|(?:confirm|agree|accept|submit|order|book) and pay' +
     '|pay and place (?:my |your )?order|order with obligation to pay';
 const otherCommits = [
@@ -100,6 +100,12 @@ const routeGatedCommits = new RegExp(
         // 'comprar ahora|acquista ora|nu kopen|今すぐ購入|購入する|この内容で申し込む)$'
         'comprar ahora|acquista ora|nu kopen|\\u4ECA\\u3059\\u3050\\u8CFC\\u5165|\\u8CFC\\u5165\\u3059\\u308B|\\u3053\\u306E\\u5185\\u5BB9\\u3067\\u7533\\u3057\\u8FBC\\u3080)$'
 );
+// These also start a booking from a listing, a property page, a booking landing page or a rate or room picker, so they
+// count only when the path ends on a booking's review, guest, payment or checkout step, or on a /reserve/<site>/<unit id>
+// page. A bare "Details" step is left out, since a property's or a room's details page reads the same.
+const routeGatedBookings = /^(?:book now|book (?:my |your )?reservation|reserve for free)$/;
+const bookingPath =
+    /(?:^|\/)(?:book|booking|reservations?)\/(?:[^/]+\/)*(?:review(?:[-_]?details)?|(?:review[-_]?)?guest(?:[-_]?(?:info|information|details))?|payment|checkout)(?:\.[a-z]+)?\/?$|(?:^|\/)reserve\/\d+\/[0-9a-f][0-9a-f-]{7,}\/?$/i;
 const steps = new RegExp(
     '^(?:' +
         [
@@ -362,8 +368,9 @@ function createsAccount(control: Element, pathname: string): boolean {
     );
 }
 
-// "Buy now", "Purchase" and "Register" count only on a checkout route that isn't a
-// confirmation page, and never on a plain link, which is navigation.
+// "Buy now", "Purchase" and "Register" count only on a checkout route, and "Book now",
+// "Book reservation" and "Reserve for free" only on a booking route, that isn't a
+// confirmation page. None counts on a plain link, which is navigation.
 function isCommitLabel(text: string, isLink: boolean, pathname: string, control: Element): boolean {
     if (isLink) {
         return linkCommits.test(text);
@@ -372,7 +379,11 @@ function isCommitLabel(text: string, isLink: boolean, pathname: string, control:
         commits.test(text) ||
         (routeGatedCommits.test(text) &&
             getIntentRouteClass(pathname) === 'checkout_path' &&
-            !(bareRegister.test(text) && createsAccount(control, pathname)))
+            !(bareRegister.test(text) && createsAccount(control, pathname))) ||
+        (routeGatedBookings.test(text) &&
+            bookingPath.test(pathname) &&
+            !accountAreaPath.test(pathname) &&
+            !confirmationPath.test(pathname))
     );
 }
 
