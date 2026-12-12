@@ -21,9 +21,9 @@ if (window.optimizely && !common.useFullStack`) {
 
 // OR
 
-if (window.optimizelyClientInstance && this.common.useFullStack) {
+if (this.common.fullStackClient && this.common.useFullStack) {
     // Perform mapping for Optimizely Full Stack
-    // window.optimizelyClientInstance checks for existence of Optimizely Full Stack's API
+    // this.common.fullStackClient holds the project-scoped Full Stack client instance
     // common.useFullStack is an explicit check for if the connection is for Full Stack
 }
 ```

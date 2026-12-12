@@ -1,5 +1,4 @@
 var optimizelyWebXEvents = require('./optimizely-x-defined-events');
-var optimizelyFullStackEvents = require('./optimizely-fs-defined-events');
 var helpers = require('./helpers');
 
 function EventHandler(common) {
@@ -28,37 +27,55 @@ EventHandler.prototype.logEvent = function(event) {
     }
 
     // if optimizely full stack is being used
-    if (
-        this.common.useFullStack &&
-        window.optimizelyClientInstance &&
-        optimizelyFullStackEvents.events[event.EventName]
-    ) {
-        var eventKey = event.EventName,
-            userId,
-            userAttributes = this.common.userAttributes,
-            eventTags = {};
-
-        if (window.mParticle && window.mParticle.Identity) {
-            userId = helpers.getUserId(this.common.userIdField);
+    if (this.common.useFullStack) {
+        var self = this;
+        if (helpers.isForwardingDisabled(self.common)) {
+            return;
+        }
+        if (!self.common.fullStackClient) {
+            if (
+                self.common.fullStackInitializing &&
+                self.common.pendingFullStackEvents &&
+                self.common.pendingFullStackEvents.length < 100 &&
+                helpers.getUserId(self.common.userIdField, event)
+            ) {
+                self.common.pendingFullStackEvents.push(function() {
+                    self.logEvent(event);
+                });
+            }
+            return;
         }
 
-        if (event.EventAttributes) {
-            eventTags = event.EventAttributes;
-        }
+        var fullStackEvents = this.common.fullStackEvents || {};
+        if (helpers.hasOwn(fullStackEvents, event.EventName)) {
+            var userId = helpers.getUserId(this.common.userIdField, event);
+            if (!userId) {
+                return;
+            }
 
-        if (
-            event.CustomFlags &&
-            event.CustomFlags['OptimizelyFullStack.Value']
-        ) {
-            eventTags.value = event.CustomFlags['OptimizelyFullStack.Value'];
-        }
+            var eventKey = event.EventName,
+                userAttributes = helpers.getUserAttributes(event),
+                eventTags = {};
 
-        window['optimizelyClientInstance'].track(
-            eventKey,
-            userId,
-            userAttributes,
-            eventTags
-        );
+            if (event.EventAttributes) {
+                eventTags = event.EventAttributes;
+            }
+
+            if (
+                event.CustomFlags &&
+                event.CustomFlags['OptimizelyFullStack.Value']
+            ) {
+                eventTags.value =
+                    event.CustomFlags['OptimizelyFullStack.Value'];
+            }
+
+            this.common.fullStackClient.track(
+                eventKey,
+                userId,
+                userAttributes,
+                eventTags
+            );
+        }
     }
 };
 

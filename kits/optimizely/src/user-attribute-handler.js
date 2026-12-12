@@ -11,11 +11,6 @@ UserAttributeHandler.prototype.onRemoveUserAttribute = function(key) {
             attributes: attribute,
         });
     }
-    if (this.common.useFullStack && window.optimizelyClientInstance) {
-        if (this.common.userAttributes[key]) {
-            delete this.common.userAttributes[key];
-        }
-    }
 };
 UserAttributeHandler.prototype.onSetUserAttribute = function(key, value) {
     if (!this.common.useFullStack && window.optimizely) {
@@ -25,10 +20,6 @@ UserAttributeHandler.prototype.onSetUserAttribute = function(key, value) {
             type: 'user',
             attributes: attribute,
         });
-    }
-    if (this.common.useFullStack && window.optimizelyClientInstance) {
-        var self = this;
-        self.common.userAttributes[key] = value;
     }
 };
 

@@ -6,10 +6,76 @@ var helpers = {
         }, {});
         return newObj;
     },
-    loadScript: function(src, callback, integrity) {
+    hasOwn: function(obj, key) {
+        return Boolean(obj && Object.prototype.hasOwnProperty.call(obj, key));
+    },
+    isOptedOut: function(common) {
+        if (common && common.isOptedOut === true) {
+            return true;
+        }
+        if (common && common.isOptedOut === false) {
+            return false;
+        }
+        if (typeof window !== 'undefined' && window.mParticle) {
+            if (
+                window.mParticle._Store &&
+                window.mParticle._Store.isEnabled === false
+            ) {
+                return true;
+            }
+            if (typeof window.mParticle.getInstance === 'function') {
+                var instances = window.mParticle._instances;
+                if (
+                    !instances ||
+                    typeof instances !== 'object' ||
+                    Object.keys(instances).length <= 1
+                ) {
+                    try {
+                        var instance = window.mParticle.getInstance();
+                        if (
+                            instance &&
+                            instance._Store &&
+                            instance._Store.isEnabled === false
+                        ) {
+                            return true;
+                        }
+                    } catch (e) {}
+                }
+            }
+        }
+        return false;
+    },
+    isForwardingDisabled: function(common) {
+        return Boolean(
+            (common && common.isConsentDisabled) || helpers.isOptedOut(common)
+        );
+    },
+    cloneAttributes: function(attributes) {
+        var copy = {};
+        if (
+            !attributes ||
+            typeof attributes !== 'object' ||
+            Array.isArray(attributes)
+        ) {
+            return copy;
+        }
+        for (var key in attributes) {
+            if (Object.prototype.hasOwnProperty.call(attributes, key)) {
+                copy[key] = attributes[key];
+            }
+        }
+        return copy;
+    },
+    getUserAttributes: function(event) {
+        return helpers.cloneAttributes(event && event.UserAttributes);
+    },
+    loadScript: function(src, callback, integrity, onError) {
         var script = document.createElement('script');
         script.type = 'text/javascript';
         script.onload = callback;
+        if (onError) {
+            script.onerror = onError;
+        }
         if (integrity) {
             // The browser runs the script only if its bytes match this hash.
             script.integrity = integrity;
@@ -17,47 +83,45 @@ var helpers = {
         }
         script.src = src;
         document.head.appendChild(script);
+        return script;
     },
-    getUserId: function(userIdField) {
-        var identities = window.mParticle.Identity.getCurrentUser().getUserIdentities();
-        var userIdentities = identities['userIdentities'];
-        var userId;
-        switch (userIdField) {
-            // The server returns `customerId` as part of the `userIdField` setting
-            // but the API for identity requies it to be cased as `customerid`
-            case 'customerId':
-                userId = userIdentities['customerid'];
-                break;
-            case 'email':
-                userId = userIdentities['email'];
-                break;
-            case 'mpid':
-                userId = window.mParticle.Identity.getCurrentUser().getMPID();
-                break;
-            case 'other':
-                userId = userIdentities['other'];
-                break;
-            case 'other2':
-                userId = userIdentities['other2'];
-                break;
-            case 'other3':
-                userId = userIdentities['other3'];
-                break;
-            case 'other4':
-                userId = userIdentities['other4'];
-                break;
-            case 'deviceApplicationStamp':
-                userId = window.mParticle.getDeviceId();
-                break;
-            default:
-                // this should never hit, since a user is required to select from a userId type from the userIdField dropdown
-                userId = null;
+    getUserId: function(userIdField, event) {
+        if (!event) {
+            return null;
+        }
+        if (userIdField === 'mpid') {
+            return event.MPID || event.DeviceId;
         }
 
-        if (!userId) {
-            userId = window.mParticle.getDeviceId();
+        var types = window.mParticle && window.mParticle.IdentityType;
+        var identityTypeMap = types
+            ? {
+                  customerId: types.CustomerId,
+                  email: types.Email,
+                  other: types.Other,
+                  other2: types.Other2,
+                  other3: types.Other3,
+                  other4: types.Other4,
+              }
+            : null;
+        var identityType =
+            identityTypeMap && helpers.hasOwn(identityTypeMap, userIdField)
+                ? identityTypeMap[userIdField]
+                : null;
+        var identities = event.UserIdentities || [];
+        if (typeof identityType === 'number') {
+            for (var i = 0; i < identities.length; i++) {
+                if (
+                    identities[i] &&
+                    identities[i].Type === identityType &&
+                    identities[i].Identity
+                ) {
+                    return identities[i].Identity;
+                }
+            }
         }
-        return userId;
+
+        return event.DeviceId;
     },
 };
 

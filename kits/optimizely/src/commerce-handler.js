@@ -1,17 +1,136 @@
 var optimizelyWebXEvents = require('./optimizely-x-defined-events');
-var optimizelyFullStackEvents = require('./optimizely-fs-defined-events');
 var helpers = require('./helpers');
 
 function CommerceHandler(common) {
     this.common = common || {};
 }
 
+function trackExpandedFullStackCommerce(
+    fullStackClient,
+    fullStackEvents,
+    event,
+    expandedEcommerceEvents,
+    fullStackUserId,
+    fullStackUserAttributes
+) {
+    if (!fullStackClient || !fullStackUserId) {
+        return;
+    }
+
+    var customEventName =
+        event.CustomFlags && event.CustomFlags['OptimizelyFullStack.EventName'];
+
+    expandedEcommerceEvents.forEach(function(expandedEvent) {
+        if (
+            helpers.hasOwn(fullStackEvents, expandedEvent.EventName) ||
+            (customEventName &&
+                helpers.hasOwn(fullStackEvents, customEventName))
+        ) {
+            var eventKey = expandedEvent.EventName,
+                userAttributes = helpers.cloneAttributes(
+                    fullStackUserAttributes
+                ),
+                eventTags = expandedEvent.EventAttributes || {};
+
+            if (
+                event.EventCategory ===
+                    mParticle.CommerceEventType.ProductPurchase ||
+                event.EventCategory ===
+                    mParticle.CommerceEventType.ProductRefund
+            ) {
+                if (expandedEvent.EventName.indexOf('Total') > -1) {
+                    if (customEventName) {
+                        eventKey = customEventName;
+                    } else {
+                        eventKey = expandedEvent.EventName;
+                    }
+
+                    // Overall purchase event
+                    if (
+                        expandedEvent.EventAttributes &&
+                        expandedEvent.EventAttributes['Total Amount']
+                    ) {
+                        eventTags.revenue =
+                            expandedEvent.EventAttributes['Total Amount'] * 100;
+                    }
+                    // other individual product events should not have revenue tags
+                    // which are added via the expandCommerceEvent method above
+                } else {
+                    if (customEventName) {
+                        eventKey = customEventName;
+                    }
+                    if (eventTags.revenue) {
+                        delete eventTags.revenue;
+                    }
+                }
+            } else {
+                eventKey = expandedEvent.EventName;
+                if (customEventName) {
+                    eventKey = customEventName;
+                }
+            }
+            fullStackClient.track(
+                eventKey,
+                fullStackUserId,
+                userAttributes,
+                eventTags
+            );
+        }
+    });
+}
+
 CommerceHandler.prototype.logCommerceEvent = function(event) {
     var self = this;
+    var fullStackDisabled = helpers.isForwardingDisabled(self.common);
+    var fullStackClient =
+        self.common.useFullStack && !fullStackDisabled
+            ? self.common.fullStackClient
+            : null;
+    var isBufferingFullStack = Boolean(
+        self.common.useFullStack &&
+            !fullStackDisabled &&
+            !fullStackClient &&
+            self.common.fullStackInitializing &&
+            self.common.pendingFullStackEvents
+    );
+    // Expansion can repopulate identities and attributes from mutable user state;
+    // capture both from the original filtered event before expanding.
+    var fullStackUserId =
+        fullStackClient || isBufferingFullStack
+            ? helpers.getUserId(self.common.userIdField, event)
+            : null;
+    var fullStackUserAttributes = fullStackUserId
+        ? helpers.getUserAttributes(event)
+        : null;
 
     var expandedEcommerceEvents = mParticle.eCommerce.expandCommerceEvent(
         event
     );
+    if (!expandedEcommerceEvents) {
+        return;
+    }
+
+    if (isBufferingFullStack) {
+        if (
+            fullStackUserId &&
+            self.common.pendingFullStackEvents.length < 100
+        ) {
+            self.common.pendingFullStackEvents.push(function() {
+                if (helpers.isForwardingDisabled(self.common)) {
+                    return;
+                }
+                trackExpandedFullStackCommerce(
+                    self.common.fullStackClient,
+                    self.common.fullStackEvents || {},
+                    event,
+                    expandedEcommerceEvents,
+                    fullStackUserId,
+                    fullStackUserAttributes
+                );
+            });
+        }
+        return;
+    }
 
     expandedEcommerceEvents.forEach(function(expandedEvent) {
         if (
@@ -80,89 +199,18 @@ CommerceHandler.prototype.logCommerceEvent = function(event) {
                 window['optimizely'].push(eventCopy);
             }
         }
-
-        // if optimizely full stack is being used
-        if (self.common.useFullStack && window.optimizelyClientInstance) {
-            if (
-                optimizelyFullStackEvents.events[expandedEvent.EventName] ||
-                optimizelyFullStackEvents.events[
-                    event.CustomFlags['OptimizelyFullStack.EventName']
-                ]
-            ) {
-                var eventKey = expandedEvent.EventName,
-                    userId,
-                    userAttributes = self.common.userAttributes,
-                    eventTags = {};
-
-                eventTags = expandedEvent.EventAttributes || {};
-
-                if (window.mParticle && window.mParticle.Identity) {
-                    userId = helpers.getUserId(self.common.userIdField);
-                }
-
-                if (
-                    event.EventCategory ===
-                        mParticle.CommerceEventType.ProductPurchase ||
-                    event.EventCategory ===
-                        mParticle.CommerceEventType.ProductRefund
-                ) {
-                    if (expandedEvent.EventName.indexOf('Total') > -1) {
-                        if (
-                            event.CustomFlags &&
-                            event.CustomFlags['OptimizelyFullStack.EventName']
-                        ) {
-                            eventKey =
-                                event.CustomFlags[
-                                    'OptimizelyFullStack.EventName'
-                                ];
-                        } else {
-                            eventKey = expandedEvent.EventName;
-                        }
-
-                        // Overall purchase event
-                        if (
-                            expandedEvent.EventAttributes &&
-                            expandedEvent.EventAttributes['Total Amount']
-                        ) {
-                            eventTags.revenue =
-                                expandedEvent.EventAttributes['Total Amount'] *
-                                100;
-                        }
-                        // other individual product events should not have revenue tags
-                        // which are added via the expandCommerceEvent method above
-                    } else {
-                        if (
-                            event.CustomFlags &&
-                            event.CustomFlags['OptimizelyFullStack.EventName']
-                        ) {
-                            eventKey =
-                                event.CustomFlags[
-                                    'OptimizelyFullStack.EventName'
-                                ];
-                        }
-                        if (eventTags.revenue) {
-                            delete eventTags.revenue;
-                        }
-                    }
-                } else {
-                    eventKey = expandedEvent.EventName;
-                    if (
-                        event.CustomFlags &&
-                        event.CustomFlags['OptimizelyFullStack.EventName']
-                    ) {
-                        eventKey =
-                            event.CustomFlags['OptimizelyFullStack.EventName'];
-                    }
-                }
-                window['optimizelyClientInstance'].track(
-                    eventKey,
-                    userId,
-                    userAttributes,
-                    eventTags
-                );
-            }
-        }
     });
+
+    if (fullStackClient && fullStackUserId) {
+        trackExpandedFullStackCommerce(
+            fullStackClient,
+            self.common.fullStackEvents || {},
+            event,
+            expandedEcommerceEvents,
+            fullStackUserId,
+            fullStackUserAttributes
+        );
+    }
 };
 
 module.exports = CommerceHandler;
