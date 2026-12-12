@@ -13611,6 +13611,52 @@ describe('Rokt Forwarder', () => {
         });
       });
 
+      describe('mapped from an element attribute on the page', () => {
+        const pushAttributeDefault = () =>
+          pushDefaultsConfig({
+            preselectAttributeDefaults: {
+              placementType: {
+                value: 'overlay',
+                byPageAttribute: { selector: '#site-theme', attribute: 'data-theme', values: { gray: 'gray' } },
+              },
+            },
+          });
+        const addThemeElement = (theme: string) => {
+          const element = document.createElement('div');
+          element.id = 'site-theme';
+          element.setAttribute('data-theme', theme);
+          document.body.appendChild(element);
+        };
+
+        afterEach(() => {
+          const element = document.getElementById('site-theme');
+          if (element) element.remove();
+        });
+
+        it("sends the mapped value of the element's attribute as a default", async () => {
+          pushAttributeDefault();
+          addThemeElement('Gray');
+
+          firePreselectPageview();
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+
+          expect(selectPlacementsCalls[0].attributes.placementType).toBe('gray');
+          expect(selectPlacementsCalls[0].attributes['rokt.preselectdefaulted']).toBe('placementType');
+          expect(JSON.stringify(selectPlacementsCalls[0])).not.toContain('Gray');
+        });
+
+        it('sends the plain value for an unmapped attribute value, and nothing from the page', async () => {
+          pushAttributeDefault();
+          addThemeElement('shopper@example.com');
+
+          firePreselectPageview();
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+
+          expect(selectPlacementsCalls[0].attributes.placementType).toBe('overlay');
+          expect(JSON.stringify(selectPlacementsCalls[0])).not.toContain('shopper@example.com');
+        });
+      });
+
       it('holds on a required key the trigger event sets in another casing, even with skipRemembered', async () => {
         pushDefaultsConfig({
           preselectAttributeDefaults: { placementType: { value: 'overlay', skipRemembered: true } },

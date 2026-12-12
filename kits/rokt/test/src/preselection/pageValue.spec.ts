@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { isPageValuePath, readPageValue, readPageValueFill } from '../../../src/preselection/pageValue';
+import {
+  isPageAttributeName,
+  isPageAttributeSelector,
+  isPageValuePath,
+  readPageAttributeFill,
+  readPageValue,
+  readPageValueFill,
+} from '../../../src/preselection/pageValue';
 
 const win = window as unknown as Record<string, unknown>;
 
@@ -130,5 +137,94 @@ describe('readPageValueFill', () => {
 
   it('sends nothing when the page holds no value', () => {
     expect(readPageValueFill(PAGE_VALUE)).toBeUndefined();
+  });
+});
+
+describe('readPageAttributeFill', () => {
+  const PAGE_ATTRIBUTE = { selector: '#site-theme', attribute: 'data-theme', values: { gray: 'gray', blue: 'blue' } };
+  const addElement = (attributes: Record<string, string>, id = 'site-theme') => {
+    const element = document.createElement('div');
+    element.id = id;
+    Object.entries(attributes).forEach(([name, value]) => element.setAttribute(name, value));
+    document.body.appendChild(element);
+    return element;
+  };
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it("sends the mapped value for the element's attribute in any casing and spacing", () => {
+    addElement({ 'data-theme': ' Gray ' });
+
+    expect(readPageAttributeFill(PAGE_ATTRIBUTE)).toBe('gray');
+  });
+
+  it('reads the first element the selector matches', () => {
+    addElement({ 'data-theme': 'blue' });
+    addElement({ 'data-theme': 'gray' });
+
+    expect(readPageAttributeFill(PAGE_ATTRIBUTE)).toBe('blue');
+  });
+
+  it.each([
+    ['an unmapped value', { 'data-theme': 'shopper@example.com' }],
+    ['an empty value', { 'data-theme': '' }],
+    ['no such attribute', { 'data-mode': 'gray' }],
+  ])('sends nothing for %s', (_label, attributes) => {
+    addElement(attributes);
+
+    expect(readPageAttributeFill(PAGE_ATTRIBUTE)).toBeUndefined();
+  });
+
+  it('sends nothing when no element matches', () => {
+    addElement({ 'data-theme': 'gray' }, 'other');
+
+    expect(readPageAttributeFill(PAGE_ATTRIBUTE)).toBeUndefined();
+  });
+
+  it('never reads an attribute outside data-*, even one the setting names', () => {
+    const input = document.createElement('input');
+    input.id = 'site-theme';
+    input.setAttribute('value', 'gray');
+    document.body.appendChild(input);
+
+    expect(readPageAttributeFill({ ...PAGE_ATTRIBUTE, attribute: 'value' })).toBeUndefined();
+  });
+
+  it('sends nothing for a selector that does not parse, without throwing', () => {
+    addElement({ 'data-theme': 'gray' });
+
+    expect(readPageAttributeFill({ ...PAGE_ATTRIBUTE, selector: '#site-theme[' })).toBeUndefined();
+  });
+});
+
+describe('isPageAttributeName', () => {
+  it.each([
+    ['a data attribute', 'data-theme', true],
+    ['digits, _, . and - after data-', 'data-color_mode.v-2', true],
+    ['no data- prefix', 'theme', false],
+    ['value', 'value', false],
+    ['an upper-case name', 'data-Theme', false],
+    ['data- alone', 'data-', false],
+    ['a space', 'data-color mode', false],
+    ['a name over 64 characters after data-', `data-${'a'.repeat(65)}`, false],
+    ['a non-string', 42, false],
+  ])('%s: %s', (_label, attribute, expected) => {
+    expect(isPageAttributeName(attribute)).toBe(expected);
+  });
+});
+
+describe('isPageAttributeSelector', () => {
+  it.each([
+    ['an id', '#site-theme', true],
+    ['an attribute selector', 'div[data-theme]', true],
+    ['an empty selector', '', false],
+    ['whitespace', '  ', false],
+    ['a selector that does not parse', 'div[', false],
+    ['a selector over 200 characters', `#${'a'.repeat(200)}`, false],
+    ['a non-string', 42, false],
+  ])('%s: %s', (_label, selector, expected) => {
+    expect(isPageAttributeSelector(selector)).toBe(expected);
   });
 });

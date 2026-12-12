@@ -4721,6 +4721,115 @@ describe('preselection', () => {
             });
           });
 
+          describe('byPageAttribute', () => {
+            const win = window as unknown as Record<string, unknown>;
+            const ATTRIBUTE_DEFAULT = {
+              value: 'registered',
+              byPageAttribute: { selector: '#site-theme', attribute: 'data-status', values: { guest: 'guest' } },
+            };
+            const setStatus = (status: string) => {
+              document.body.innerHTML = '';
+              const element = document.createElement('div');
+              element.id = 'site-theme';
+              element.setAttribute('data-status', status);
+              document.body.appendChild(element);
+            };
+
+            afterEach(() => {
+              document.body.innerHTML = '';
+              delete win.siteData;
+            });
+
+            it.each(['guest', 'Guest', ' GUEST '])(
+              "fills the mapped value when the element's value is %s",
+              (status) => {
+                setStatus(status);
+                useEntry({ preselectAttributeDefaults: { [DEFAULTED_KEY]: ATTRIBUTE_DEFAULT } });
+
+                expect(getPreselectAttributeDefaults(host, mockConfig.current[0], {})).toEqual({
+                  [DEFAULTED_KEY]: 'guest',
+                });
+              },
+            );
+
+            it.each([
+              ['another value', 'Registered'],
+              ['an email', 'shopper@example.com'],
+            ])('falls back to the value, never sending the page value, for %s', (_label, status) => {
+              setStatus(status);
+              useEntry({ preselectAttributeDefaults: { [DEFAULTED_KEY]: ATTRIBUTE_DEFAULT } });
+
+              expect(getPreselectAttributeDefaults(host, mockConfig.current[0], {})).toEqual({
+                [DEFAULTED_KEY]: 'registered',
+              });
+            });
+
+            it('falls back to the value when no element matches', () => {
+              useEntry({ preselectAttributeDefaults: { [DEFAULTED_KEY]: ATTRIBUTE_DEFAULT } });
+
+              expect(getPreselectAttributeDefaults(host, mockConfig.current[0], {})).toEqual({
+                [DEFAULTED_KEY]: 'registered',
+              });
+            });
+
+            it("never overrides the shopper's own value from the call or the saved attributes", () => {
+              setStatus('guest');
+              useEntry({ preselectAttributeDefaults: { [DEFAULTED_KEY]: ATTRIBUTE_DEFAULT } });
+              const entry = mockConfig.current[0];
+
+              expect(getPreselectAttributeDefaults(host, entry, { [DEFAULTED_KEY]: 'registered' })).toEqual({});
+              host.userAttributes = { [ATTRIBUTE_KEY]: 'gold', [DEFAULTED_KEY]: 'registered' };
+              expect(getPreselectAttributeDefaults(host, entry, {})).toEqual({});
+            });
+
+            it('fills over a saved value when the default skips remembered values', () => {
+              setStatus('guest');
+              useEntry({
+                preselectAttributeDefaults: { [DEFAULTED_KEY]: { ...ATTRIBUTE_DEFAULT, skipRemembered: true } },
+              });
+              host.userAttributes = { [ATTRIBUTE_KEY]: 'gold', [DEFAULTED_KEY]: 'registered' };
+
+              expect(getPreselectAttributeDefaults(host, mockConfig.current[0], {})).toEqual({
+                [DEFAULTED_KEY]: 'guest',
+              });
+            });
+
+            it('fills the window value over the element value, and the element value over the payment pick', () => {
+              setStatus('guest');
+              vi.mocked(readPreselectPaymentPick).mockReturnValue('paypal');
+              useEntry({
+                preselectAttributeDefaults: {
+                  [DEFAULTED_KEY]: { ...ATTRIBUTE_DEFAULT, byPaymentPick: { paypal: 'PayPal' } },
+                },
+              });
+              expect(getPreselectAttributeDefaults(host, mockConfig.current[0], {})).toEqual({
+                [DEFAULTED_KEY]: 'guest',
+              });
+
+              win.siteData = { visitor: { status: 'member' } };
+              useEntry({
+                preselectAttributeDefaults: {
+                  [DEFAULTED_KEY]: {
+                    ...ATTRIBUTE_DEFAULT,
+                    byPageValue: { path: 'siteData.visitor.status', values: { member: 'member' } },
+                  },
+                },
+              });
+              expect(getPreselectAttributeDefaults(host, mockConfig.current[0], {})).toEqual({
+                [DEFAULTED_KEY]: 'member',
+              });
+            });
+
+            it('reads the element each time the call is built, not once', () => {
+              useEntry({ preselectAttributeDefaults: { [DEFAULTED_KEY]: ATTRIBUTE_DEFAULT } });
+              const entry = mockConfig.current[0];
+
+              expect(getPreselectAttributeDefaults(host, entry, {})).toEqual({ [DEFAULTED_KEY]: 'registered' });
+              setStatus('Guest');
+              expect(getPreselectAttributeDefaults(host, entry, {})).toEqual({ [DEFAULTED_KEY]: 'guest' });
+            });
+          });
+
           it('fills nothing over a value the attributes hold in another casing', () => {
             useEntry();
             const attributes = { placementtype: 'embed' };

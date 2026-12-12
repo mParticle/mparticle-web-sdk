@@ -1,6 +1,11 @@
-import { PRESELECT_SKIP_DEFAULT, type PreselectionConfigEntry, type PreselectPageValue } from './preselectionConfig';
+import {
+  PRESELECT_SKIP_DEFAULT,
+  type PreselectionConfigEntry,
+  type PreselectPageAttribute,
+  type PreselectPageValue,
+} from './preselectionConfig';
 import { isObject, isString, parseKitSettingJson } from '../utils';
-import { isPageValuePath } from './pageValue';
+import { isPageAttributeName, isPageAttributeSelector, isPageValuePath } from './pageValue';
 import { isPaymentFamily } from '../paymentFamily';
 import { isLegacyPersistenceDenied } from '../selectPlacementsAttributePersistence';
 
@@ -68,15 +73,26 @@ function isIntentSelectors(value: unknown): boolean {
 }
 
 // Keyed in lower case and trimmed, as the page's value is read.
-function isPageValueDefault(value: unknown): boolean {
+function isPageValueMap(values: unknown): boolean {
   return (
-    isObject(value) &&
-    isPageValuePath(value.path) &&
-    isObject(value.values) &&
-    Object.keys(value.values).length > 0 &&
-    Object.entries(value.values).every(
+    isObject(values) &&
+    Object.keys(values).length > 0 &&
+    Object.entries(values).every(
       ([pageValue, fill]) => pageValue !== '' && pageValue === pageValue.trim().toLowerCase() && isNonEmptyString(fill),
     )
+  );
+}
+
+function isPageValueDefault(value: unknown): boolean {
+  return isObject(value) && isPageValuePath(value.path) && isPageValueMap(value.values);
+}
+
+function isPageAttributeDefault(value: unknown): boolean {
+  return (
+    isObject(value) &&
+    isPageAttributeSelector(value.selector) &&
+    isPageAttributeName(value.attribute) &&
+    isPageValueMap(value.values)
   );
 }
 
@@ -90,11 +106,14 @@ function isAttributeDefault(value: unknown): boolean {
   }
 
   const { byClientType, byHostname, byPaymentPick, skipRemembered, skipValues, matchGroups, matchPaymentFamily } = value;
-  const { byPageValue } = value;
+  const { byPageValue, byPageAttribute } = value;
   if (value.value !== undefined && !isNonEmptyString(value.value)) {
     return false;
   }
   if (byPageValue !== undefined && !isPageValueDefault(byPageValue)) {
+    return false;
+  }
+  if (byPageAttribute !== undefined && !isPageAttributeDefault(byPageAttribute)) {
     return false;
   }
   if (
@@ -150,6 +169,7 @@ function isAttributeDefault(value: unknown): boolean {
       ...Object.values(byHostname ?? {}),
       ...Object.values(byPaymentPick ?? {}),
       ...Object.values((byPageValue as PreselectPageValue | undefined)?.values ?? {}),
+      ...Object.values((byPageAttribute as PreselectPageAttribute | undefined)?.values ?? {}),
     ];
     if (filled.some((fill) => isString(fill) && skipped.includes(fill.toLowerCase()))) {
       return false;
@@ -158,7 +178,8 @@ function isAttributeDefault(value: unknown): boolean {
   if (matchGroups !== undefined && !isMatchGroups(matchGroups, skipValues)) {
     return false;
   }
-  // byPageValue never counts: kits that predate it ignore it, and a default with nothing else would fail them.
+  // byPageValue and byPageAttribute never count: kits that predate them ignore them, and a default with nothing else
+  // would fail them.
   return (
     value.value !== undefined || byClientType !== undefined || byHostname !== undefined || byPaymentPick !== undefined
   );

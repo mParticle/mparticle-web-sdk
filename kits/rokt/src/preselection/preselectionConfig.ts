@@ -11,11 +11,22 @@ export interface PreselectPageValue {
   values: Record<string, string>;
 }
 
+export interface PreselectPageAttribute {
+  // The first element on the page that matches this CSS selector.
+  selector: string;
+  // A data-* attribute of that element, in lower case.
+  attribute: string;
+  // Keyed by the attribute's value, trimmed and in lower case. The call sends the mapped value, never the page's own.
+  values: Record<string, string>;
+}
+
 export interface PreselectAttributeDefault {
   value?: string;
   // Read when the call goes out. Beats byPaymentPick, byHostname, byClientType and value; a device's skip still wins.
   // A page value the map doesn't name, or none, falls through to the rest of the default.
   byPageValue?: PreselectPageValue;
+  // As byPageValue, for a value the page keeps on an element rather than on window. byPageValue wins when both map one.
+  byPageAttribute?: PreselectPageAttribute;
   // PRESELECT_SKIP_DEFAULT leaves the key empty on that device, whatever value or byHostname say.
   byClientType?: Partial<Record<PreselectClientType, string>>;
   // Keyed by the exact, lowercase host of the page the call fires from.

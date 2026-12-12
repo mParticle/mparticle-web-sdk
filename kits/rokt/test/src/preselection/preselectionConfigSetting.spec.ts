@@ -639,12 +639,29 @@ describe('parsePreselectionConfigSetting', () => {
     const pageDefault = (byPageValue: unknown, skipValues?: string[]) => ({
       segment: { value: 'r', byPageValue, ...(skipValues ? { skipValues } : {}) },
     });
+    const PAGE_ATTRIBUTE = { selector: '#site-theme', attribute: 'data-theme', values: { gray: 'g' } };
+    const attributeDefault = (byPageAttribute: unknown, skipValues?: string[]) => ({
+      segment: { value: 'r', byPageAttribute, ...(skipValues ? { skipValues } : {}) },
+    });
 
     it('parses a value mapped from the page beside the value it falls back to', () => {
       const preselectAttributeDefaults = {
         segment: {
           value: 'registered',
           byPageValue: { path: 'siteData.visitor.status', values: { guest: 'guest', 'not signed in': 'guest' } },
+        },
+      };
+
+      expect(
+        parsePreselectionConfigSetting(ACCOUNT_ID, buildSetting([{ ...DEFAULTS_ENTRY, preselectAttributeDefaults }])),
+      ).toEqual({ entries: [{ accountId: ACCOUNT_ID, ...DEFAULTS_ENTRY, preselectAttributeDefaults }] });
+    });
+
+    it('parses a value mapped from an element attribute beside the value it falls back to', () => {
+      const preselectAttributeDefaults = {
+        segment: {
+          value: 'red',
+          byPageAttribute: { selector: '#site-theme', attribute: 'data-theme', values: { gray: 'gray', red: 'red' } },
         },
       };
 
@@ -746,6 +763,16 @@ describe('parsePreselectionConfigSetting', () => {
       ['an empty page fill', pageDefault({ path: 'a.b', values: { guest: '' } })],
       ['a non-string page fill', pageDefault({ path: 'a.b', values: { guest: 1 } })],
       ['a skip value the default fills from the page', pageDefault({ path: 'a.b', values: { guest: 'g' } }, ['G'])],
+      ['a page attribute with nothing else to fill', { segment: { byPageAttribute: PAGE_ATTRIBUTE } }],
+      ['a page attribute that is not an object', attributeDefault('#site-theme')],
+      ['a page attribute selector that does not parse', attributeDefault({ ...PAGE_ATTRIBUTE, selector: 'div[' })],
+      ['an empty page attribute selector', attributeDefault({ ...PAGE_ATTRIBUTE, selector: '' })],
+      ['a page attribute outside data-*', attributeDefault({ ...PAGE_ATTRIBUTE, attribute: 'value' })],
+      ['a page attribute name in upper case', attributeDefault({ ...PAGE_ATTRIBUTE, attribute: 'data-Theme' })],
+      ['empty page attribute values', attributeDefault({ ...PAGE_ATTRIBUTE, values: {} })],
+      ['a page attribute value key in upper case', attributeDefault({ ...PAGE_ATTRIBUTE, values: { Gray: 'g' } })],
+      ['an empty page attribute fill', attributeDefault({ ...PAGE_ATTRIBUTE, values: { gray: '' } })],
+      ['a skip value the default fills from a page attribute', attributeDefault(PAGE_ATTRIBUTE, ['G'])],
       ['a default on email', { email: 'x' }],
       ['a default on email in another casing', { EMAIL: 'x' }, ['EMAIL']],
       ['a default on a hashed email', { emailSha256: 'x' }, ['emailSha256']],
