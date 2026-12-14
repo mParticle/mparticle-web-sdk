@@ -60,6 +60,16 @@ const SIGNALS = {
 
 const DEFAULT_CONVERSION_EVENT_NAME = 'conversion';
 
+// Origins the kit posts to when allowedParentOrigins is not configured: the Rokt-hosted origins
+// that serve the Pay+ placement. A placement served from any other origin (a custom domain, a
+// first-party proxy or a test environment) needs allowedParentOrigins set to its origin.
+const DEFAULT_ALLOWED_PARENT_ORIGINS: ReadonlyArray<string> = [
+  'https://apps.rokt.com',
+  'https://apps.rokt-api.com',
+  'https://wsdk.rokt.com',
+  'https://apps-demo.rokt.com',
+];
+
 // Custom event settings: each maps a custom event name (or comma-separated list) to a signal.
 const EVENT_SETTING_TO_SIGNAL: ReadonlyArray<{ setting: keyof RoktPayPlusKitSettings; signal: string }> = [
   { setting: 'approvedEventName', signal: SIGNALS.APPROVED },
@@ -95,6 +105,9 @@ interface RoktPayPlusKitSettings {
   conversionEventName?: string;
   // Custom event name(s) that signal a gift-with-purchase conversion.
   gwpApprovedEventName?: string;
+  // Comma-separated exact origins (scheme://host[:port]) of the window that frames this page.
+  // Signals are posted only to these origins. Unset or blank uses DEFAULT_ALLOWED_PARENT_ORIGINS.
+  allowedParentOrigins?: string;
 }
 
 interface KitConfig {
@@ -103,6 +116,7 @@ interface KitConfig {
   eventNameToSignal: Record<string, string>;
   eventConfigured: boolean;
   defaultConversionEventName: string;
+  allowedParentOrigins: string[];
 }
 
 interface RoktSignalMessage {
@@ -126,6 +140,31 @@ function parseList(value?: string): string[] {
     .filter(Boolean);
 }
 
+// Keep only entries written as an origin, optionally followed by one '/': no path, query, fragment
+// or credentials (http is accepted for localhost only, for local testing). Host case and a default
+// port are normalised, and duplicates are removed so no signal is delivered twice. Anything else,
+// '*' included, is dropped, so a bad entry can never widen where signals go.
+function parseOrigins(value?: string): string[] {
+  const origins: string[] = [];
+  for (const entry of parseList(value)) {
+    // A backslash is excluded too: URL parsing treats it as a path separator in http(s) URLs.
+    if (!/^https?:\/\/[^/\\?#@]+\/?$/i.test(entry)) {
+      continue;
+    }
+    let url: URL;
+    try {
+      url = new URL(entry);
+    } catch (_e) {
+      continue;
+    }
+    const isLocalHttp = url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1');
+    if ((url.protocol === 'https:' || isLocalHttp) && origins.indexOf(url.origin) === -1) {
+      origins.push(url.origin);
+    }
+  }
+  return origins;
+}
+
 function buildConfig(settings: RoktPayPlusKitSettings): KitConfig {
   const progressionScreens = parseList(settings.progressionScreenNames);
 
@@ -142,6 +181,10 @@ function buildConfig(settings: RoktPayPlusKitSettings): KitConfig {
     eventNameToSignal,
     eventConfigured: Object.keys(eventNameToSignal).length > 0,
     defaultConversionEventName: settings.conversionEventName || DEFAULT_CONVERSION_EVENT_NAME,
+    allowedParentOrigins:
+      parseList(settings.allowedParentOrigins).length > 0
+        ? parseOrigins(settings.allowedParentOrigins)
+        : DEFAULT_ALLOWED_PARENT_ORIGINS.slice(),
   };
 }
 
@@ -167,12 +210,31 @@ function getEmbeddingTarget(): Window | null {
   return null;
 }
 
+// The origins to post a signal to. Where the browser reports the framing window's origin
+// (location.ancestorOrigins), post only when that origin is allowed, and only to it. Where it
+// does not (Firefox, or an opaque 'null' origin), post to each allowed origin: the browser
+// delivers a message only when its target origin matches the receiving window, so the
+// message still reaches no other origin.
+function resolveTargetOrigins(allowed: string[]): string[] {
+  const ancestors = window.location.ancestorOrigins;
+  const parentOrigin = ancestors && ancestors.length > 0 ? ancestors[0] : undefined;
+  if (parentOrigin && parentOrigin !== 'null') {
+    return allowed.indexOf(parentOrigin) !== -1 ? [parentOrigin] : [];
+  }
+  return allowed;
+}
+
 // Emit a Pay+ signal to the embedding parent (the Rokt plugin). No-ops when the page is not
 // framed, so the SDK running on a standalone advertiser page never makes postMessage calls.
-function emitSignal(type: string, detail?: Record<string, unknown>, trigger?: string): void {
+// Returns false when the page is framed by an origin that is not allowed.
+function emitSignal(allowedOrigins: string[], type: string, detail?: Record<string, unknown>, trigger?: string): boolean {
   const target = getEmbeddingTarget();
   if (!target || typeof target.postMessage !== 'function') {
-    return;
+    return true;
+  }
+  const origins = resolveTargetOrigins(allowedOrigins);
+  if (origins.length === 0) {
+    return false;
   }
   const message: RoktSignalMessage = { source: 'rokt-payplus-kit', type };
   if (detail !== undefined) {
@@ -181,8 +243,16 @@ function emitSignal(type: string, detail?: Record<string, unknown>, trigger?: st
   if (trigger !== undefined) {
     message.trigger = trigger;
   }
-  // Demo/POC uses '*'. Production should target the plugin's known origin.
-  target.postMessage(message, '*');
+  for (const origin of origins) {
+    target.postMessage(message, origin);
+  }
+  return true;
+}
+
+// The allow-listed part of a custom event's attributes: a string `step`, or nothing.
+function stepDetail(event: SDKEvent): { step: string } | undefined {
+  const step = event.EventAttributes && event.EventAttributes.step;
+  return typeof step === 'string' ? { step } : undefined;
 }
 
 function isObject(val: unknown): val is Record<string, unknown> {
@@ -197,15 +267,18 @@ class RoktPayPlusKit implements KitInterface {
   public name = name;
   public id = moduleId;
   public isInitialized = false;
+  // Set by the mParticle SDK before init(); honours the SDK's logging configuration.
+  public logger?: { warning?: (message: string) => void };
 
   private config: KitConfig = buildConfig({});
+  private warnedOrigin = false;
 
   public init(settings: Record<string, unknown>): string {
     this.config = buildConfig((settings || {}) as RoktPayPlusKitSettings);
 
     // Initialization is the reliable "app loaded and ready" moment. The session-start event
     // is not consistently forwarded to a kit that registers during init, so we emit here.
-    emitSignal(SIGNALS.INITIATED, undefined, 'SDK forwarder init (app loaded)');
+    this.emit(SIGNALS.INITIATED, undefined, 'SDK forwarder init (app loaded)');
     this.isInitialized = true;
 
     return 'Successfully initialized forwarder: ' + name;
@@ -239,11 +312,13 @@ class RoktPayPlusKit implements KitInterface {
     }
     const isStep = !this.config.progressionConfigured || this.config.progressionScreens.indexOf(screen) !== -1;
     if (isStep) {
-      emitSignal(SIGNALS.STEP_COMPLETE, { step: screen }, "logPageView('" + screen + "')");
+      this.emit(SIGNALS.STEP_COMPLETE, { step: screen }, "logPageView('" + screen + "')");
     }
   }
 
-  // Custom events carry the conversion and other outcomes, matched on the event name.
+  // Custom events carry the conversion and other outcomes, matched on the event name. Of the
+  // event's attributes (which can include order and personal details) only a string `step` is
+  // forwarded, as detail.step: the placement's progress header can advance on it. Nothing else is.
   private handleCustomEvent(event: SDKEvent): void {
     const eventName = event.EventName;
     if (!eventName) {
@@ -252,12 +327,23 @@ class RoktPayPlusKit implements KitInterface {
 
     const mapped = this.config.eventNameToSignal[eventName];
     if (mapped) {
-      emitSignal(mapped, event.EventAttributes || {}, "logEvent('" + eventName + "')");
+      this.emit(mapped, stepDetail(event), "logEvent('" + eventName + "')");
       return;
     }
 
     if (!this.config.eventConfigured && eventName === this.config.defaultConversionEventName) {
-      emitSignal(SIGNALS.APPROVED, event.EventAttributes || {}, "logEvent('" + eventName + "', Transaction)");
+      this.emit(SIGNALS.APPROVED, stepDetail(event), "logEvent('" + eventName + "', Transaction)");
+    }
+  }
+
+  // Warn once, through the SDK logger, when the framing origin is not allowed, so a missing
+  // allowedParentOrigins entry shows up in the log instead of signals going missing without a trace.
+  private emit(type: string, detail?: Record<string, unknown>, trigger?: string): void {
+    if (!emitSignal(this.config.allowedParentOrigins, type, detail, trigger) && !this.warnedOrigin) {
+      this.warnedOrigin = true;
+      if (this.logger && typeof this.logger.warning === 'function') {
+        this.logger.warning(name + ': not sending Pay+ signals because the framing origin is not in allowedParentOrigins');
+      }
     }
   }
 }
