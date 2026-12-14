@@ -22,6 +22,31 @@ const FORWARDING_RULE_MESSAGE_TYPES: number[] = [
     Types.MessageType.Commerce,
 ];
 
+const privateForwardingRuleAttributes = new WeakMap<
+    SDKEvent,
+    Record<string, unknown>
+>();
+
+/** @internal */
+export function setPrivateForwardingRuleAttributes(
+    event: SDKEvent,
+    attributes: Record<string, unknown>
+): void {
+    privateForwardingRuleAttributes.set(event, attributes);
+}
+
+/** @internal */
+export function getPrivateForwardingRuleAttributes(
+    event: SDKEvent
+): Record<string, unknown> | undefined {
+    return privateForwardingRuleAttributes.get(event);
+}
+
+/** @internal */
+export function clearPrivateForwardingRuleAttributes(event: SDKEvent): void {
+    privateForwardingRuleAttributes.delete(event);
+}
+
 function inFilteredList(
     filterList: number[] | undefined,
     hash: number
@@ -125,10 +150,14 @@ export function isEventForwarded(
         return false;
     }
 
+    const ruleAttributes =
+        getPrivateForwardingRuleAttributes(plannedEvent) ||
+        plannedEvent.EventAttributes;
+
     if (
         isBlockedByForwardingRule(
             plannedEvent.EventDataType,
-            plannedEvent.EventAttributes,
+            ruleAttributes,
             forwarder
         )
     ) {

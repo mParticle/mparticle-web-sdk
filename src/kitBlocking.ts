@@ -1,4 +1,8 @@
 import { convertEvent } from './sdkToEventsApiConverter';
+import {
+    getPrivateForwardingRuleAttributes,
+    setPrivateForwardingRuleAttributes,
+} from './forwarder-utils';
 import { SDKEvent, MParticleWebSDK, KitBlockerDataPlan, SDKProduct } from './sdkRuntimeModels';
 import { BaseEvent, EventTypeEnum, CommerceEvent, ScreenViewEvent, CustomEvent } from '@mparticle/event-models';
 import Types from './types'
@@ -345,13 +349,23 @@ export default class KitBlocker {
         event: SDKEvent,
         onFailure: (event: SDKEvent) => SDKEvent
     ): SDKEvent {
+        const privateRuleAttributes = getPrivateForwardingRuleAttributes(event);
+        let result: SDKEvent;
         try {
-            return step.call(this, event);
+            result = step.call(this, event);
         } catch (stepError) {
-            const fallbackEvent = onFailure(event);
+            result = onFailure(event);
             this.reportFailedStep(filteredData, stepError);
-            return fallbackEvent;
         }
+        if (
+            privateRuleAttributes &&
+            result &&
+            result !== event &&
+            !getPrivateForwardingRuleAttributes(result)
+        ) {
+            setPrivateForwardingRuleAttributes(result, privateRuleAttributes);
+        }
+        return result;
     }
 
     reportFailedStep(filteredData: string, stepError: unknown): void {
@@ -399,6 +413,16 @@ export default class KitBlocker {
                         }
                     }
                     clonedEvent.EventAttributes = plannedEventAttributes;
+                }
+                const privateRuleAttributes = getPrivateForwardingRuleAttributes(event);
+                if (privateRuleAttributes) {
+                    const plannedRuleAttributes: Record<string, unknown> = {};
+                    for (const key of Object.keys(privateRuleAttributes)) {
+                        if (matchedEvent[key] === true) {
+                            plannedRuleAttributes[key] = privateRuleAttributes[key];
+                        }
+                    }
+                    setPrivateForwardingRuleAttributes(clonedEvent, plannedRuleAttributes);
                 }
                 return clonedEvent;
             } else {

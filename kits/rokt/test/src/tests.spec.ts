@@ -133,11 +133,33 @@ describe('Rokt Forwarder', () => {
   };
   // Mock for logEvent to capture custom event logging
   mParticle.loggedEvents = [];
+  mParticle.loggedForwardingRuleEvents = [];
   mParticle.logEvent = function (eventName: any, eventType: any, eventAttributes: any) {
     mParticle.loggedEvents.push({
       eventName: eventName,
       eventType: eventType,
       eventAttributes: eventAttributes,
+    });
+  };
+  mParticle.getInstance = function () {
+    return mParticle;
+  };
+  mParticle._logEventWithForwardingRuleAttributes = function (
+    eventName: any,
+    eventType: any,
+    eventAttributes: any,
+    forwardingRuleAttributes: any,
+  ) {
+    mParticle.loggedEvents.push({
+      eventName: eventName,
+      eventType: eventType,
+      eventAttributes: eventAttributes,
+    });
+    mParticle.loggedForwardingRuleEvents.push({
+      eventName: eventName,
+      eventType: eventType,
+      eventAttributes: eventAttributes,
+      forwardingRuleAttributes: forwardingRuleAttributes,
     });
   };
   // -------------------START EDITING BELOW:-----------------------
@@ -966,6 +988,7 @@ describe('Rokt Forwarder', () => {
         return Promise.resolve();
       };
       mParticle.loggedEvents = [];
+      mParticle.loggedForwardingRuleEvents = [];
       (window as any).mParticle.sessionManager = {
         getSession: function () {
           return 'test-mp-session-id';
@@ -4623,10 +4646,10 @@ describe('Rokt Forwarder', () => {
               label_source: 'rokt_placement',
               hostname: window.location.hostname,
               rokt_response: 'positive',
-              rokt_placement_id: 'p1',
             },
           },
         ]);
+        expect(clicks()[0].eventAttributes).not.toHaveProperty('rokt_placement_id');
       });
 
       it('logs a press with no positive response as negative', async () => {
@@ -4658,10 +4681,21 @@ describe('Rokt Forwarder', () => {
         emit('POSITIVE_ENGAGEMENT', 'p2');
         vi.advanceTimersByTime(600);
 
-        expect(clicks().map((e: any) => [e.eventAttributes.rokt_placement_id, e.eventAttributes.rokt_response])).toEqual([
+        const ruleClicks = mParticle.loggedForwardingRuleEvents.filter(
+          (e: any) => e.eventName === 'Auto Button Click',
+        );
+        expect(
+          ruleClicks.map((e: any) => [
+            e.forwardingRuleAttributes.rokt_placement_id,
+            e.eventAttributes.rokt_response,
+          ]),
+        ).toEqual([
           ['p2', 'positive'],
           ['p1', 'negative'],
         ]);
+        clicks().forEach((e: any) => {
+          expect(e.eventAttributes).not.toHaveProperty('rokt_placement_id');
+        });
       });
 
       it('pairs presses and closes the selection replays from before it subscribed', async () => {
@@ -4688,11 +4722,22 @@ describe('Rokt Forwarder', () => {
         await waitForCondition(() => pool.length === 0);
         vi.advanceTimersByTime(600);
 
-        expect(clicks().map((e: any) => [e.eventAttributes.rokt_placement_id, e.eventAttributes.rokt_response])).toEqual([
+        const ruleClicks = mParticle.loggedForwardingRuleEvents.filter(
+          (e: any) => e.eventName === 'Auto Button Click',
+        );
+        expect(
+          ruleClicks.map((e: any) => [
+            e.forwardingRuleAttributes.rokt_placement_id,
+            e.eventAttributes.rokt_response,
+          ]),
+        ).toEqual([
           ['p1', 'positive'],
           ['p2', 'negative'],
           ['p2', 'close'],
         ]);
+        clicks().forEach((e: any) => {
+          expect(e.eventAttributes).not.toHaveProperty('rokt_placement_id');
+        });
       });
 
       it('logs two replayed positive presses on one placement as two positive clicks', async () => {
@@ -4765,9 +4810,99 @@ describe('Rokt Forwarder', () => {
           hostname: window.location.hostname,
           link_type: 'external',
           link_domain: 'example.com',
-          rokt_placement_id: 'p1',
         });
+        expect(links[0].eventAttributes).not.toHaveProperty('rokt_placement_id');
         expect(clicks()).toHaveLength(0);
+      });
+
+      it('passes rokt_placement_id privately to forwarding rules on placement clicks while keeping shared telemetry clean', async () => {
+        const privateLogSpy = vi.fn();
+        const originalGetInstance = (window as any).mParticle.getInstance;
+        const baseInstance = originalGetInstance();
+        (window as any).mParticle.getInstance = () => ({
+          ...baseInstance,
+          _logEventWithForwardingRuleAttributes: privateLogSpy,
+        });
+
+        try {
+          await setUp();
+
+          emit('OFFER_ENGAGEMENT', 'p1');
+          emit('POSITIVE_ENGAGEMENT', 'p1');
+          emit('LINK_ENGAGEMENT', 'p1', { domain: 'example.com' });
+
+          const buttonCall = privateLogSpy.mock.calls.find((c: any[]) => c[0] === 'Auto Button Click');
+          const linkCall = privateLogSpy.mock.calls.find((c: any[]) => c[0] === 'Auto Link Click');
+
+          expect(buttonCall).toBeDefined();
+          expect(buttonCall![2]).not.toHaveProperty('rokt_placement_id');
+          expect(buttonCall![2]).toMatchObject({
+            is_rokt_placement_click: true,
+            label_source: 'rokt_placement',
+            rokt_response: 'positive',
+          });
+          expect(buttonCall![3]).toMatchObject({
+            is_rokt_placement_click: true,
+            label_source: 'rokt_placement',
+            rokt_response: 'positive',
+            rokt_placement_id: 'p1',
+          });
+
+          expect(linkCall).toBeDefined();
+          expect(linkCall![2]).not.toHaveProperty('rokt_placement_id');
+          expect(linkCall![2]).toMatchObject({
+            is_rokt_placement_click: true,
+            label_source: 'rokt_placement',
+            link_domain: 'example.com',
+          });
+          expect(linkCall![3]).toMatchObject({
+            is_rokt_placement_click: true,
+            label_source: 'rokt_placement',
+            link_domain: 'example.com',
+            rokt_placement_id: 'p1',
+          });
+        } finally {
+          (window as any).mParticle.getInstance = originalGetInstance;
+        }
+      });
+
+      it('falls back to logEvent with rokt_placement_id on older core lacking _logEventWithForwardingRuleAttributes', async () => {
+        const originalGetInstance = (window as any).mParticle.getInstance;
+        const baseInstance = originalGetInstance();
+        const olderCoreInstance = { ...baseInstance };
+        delete olderCoreInstance._logEventWithForwardingRuleAttributes;
+        (window as any).mParticle.getInstance = () => olderCoreInstance;
+
+        try {
+          await setUp();
+
+          emit('OFFER_ENGAGEMENT', 'p1');
+          emit('POSITIVE_ENGAGEMENT', 'p1');
+          emit('LINK_ENGAGEMENT', 'p1', { domain: 'example.com' });
+
+          const buttonEvents = clicks();
+          const linkEvents = mParticle.loggedEvents.filter((e: any) => e.eventName === 'Auto Link Click');
+
+          expect(buttonEvents).toHaveLength(1);
+          expect(buttonEvents[0].eventAttributes).toMatchObject({
+            is_rokt_placement_click: true,
+            label_source: 'rokt_placement',
+            rokt_response: 'positive',
+            rokt_placement_id: 'p1',
+          });
+
+          expect(linkEvents).toHaveLength(1);
+          expect(linkEvents[0].eventAttributes).toMatchObject({
+            is_rokt_placement_click: true,
+            label_source: 'rokt_placement',
+            link_domain: 'example.com',
+            rokt_placement_id: 'p1',
+          });
+
+          expect(mParticle.loggedForwardingRuleEvents).toHaveLength(0);
+        } finally {
+          (window as any).mParticle.getInstance = originalGetInstance;
+        }
       });
 
       it.each([
@@ -11991,6 +12126,7 @@ describe('Rokt Forwarder', () => {
       selectPlacementsCalls = [];
       PRESELECTION_CONFIG.length = 0;
       mParticle.loggedEvents = [];
+      mParticle.loggedForwardingRuleEvents = [];
       window.localStorage.clear();
       window.sessionStorage.clear();
 

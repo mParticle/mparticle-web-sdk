@@ -1311,6 +1311,34 @@ class RoktKit implements KitInterface {
     return newUserIdentities;
   }
 
+  private logEventWithPrivateRuleAttributes(
+    eventName: string,
+    eventType: number,
+    eventInfo: Record<string, unknown>,
+    forwardingRuleAttributes: Record<string, unknown>,
+  ): void {
+    const instance =
+      typeof mp().getInstance === 'function'
+        ? (mp().getInstance() as unknown as {
+            _logEventWithForwardingRuleAttributes?: (
+              name: string,
+              type: number,
+              info: Record<string, unknown>,
+              ruleAttributes: Record<string, unknown>,
+            ) => void;
+          })
+        : undefined;
+
+    if (instance && typeof instance._logEventWithForwardingRuleAttributes === 'function') {
+      instance._logEventWithForwardingRuleAttributes(eventName, eventType, eventInfo, forwardingRuleAttributes);
+      return;
+    }
+
+    // Older core SDK versions evaluate conditional forwarding rules only against eventInfo,
+    // so preserve the prior payload there to avoid reversing include/exclude rules.
+    mp().logEvent(eventName, eventType, forwardingRuleAttributes);
+  }
+
   private logSelectPlacementsEvent(attributes: unknown): void {
     if (!window.mParticle || typeof mp().logEvent !== 'function') {
       return;
@@ -3094,7 +3122,7 @@ class RoktKit implements KitInterface {
     if (!this.canLogPlacementClick()) {
       return;
     }
-    mp().logEvent(AUTO_BUTTON_CLICK_EVENT_NAME, mp().EventType.Other, {
+    const attributes: Record<string, string | boolean> = {
       is_auto_button_click: true,
       is_rokt_placement_click: true,
       element: 'button',
@@ -3102,6 +3130,9 @@ class RoktKit implements KitInterface {
       label_source: ROKT_PLACEMENT_LABEL_SOURCE,
       hostname: window.location.hostname,
       rokt_response: response,
+    };
+    this.logEventWithPrivateRuleAttributes(AUTO_BUTTON_CLICK_EVENT_NAME, mp().EventType.Other, attributes, {
+      ...attributes,
       rokt_placement_id: placementId,
     });
   }
@@ -3119,12 +3150,14 @@ class RoktKit implements KitInterface {
       label_source: ROKT_PLACEMENT_LABEL_SOURCE,
       hostname: window.location.hostname,
       link_type: 'external',
-      rokt_placement_id: placementId,
     };
     if (domain) {
       attributes.link_domain = domain;
     }
-    mp().logEvent(AUTO_LINK_CLICK_EVENT_NAME, mp().EventType.Other, attributes);
+    this.logEventWithPrivateRuleAttributes(AUTO_LINK_CLICK_EVENT_NAME, mp().EventType.Other, attributes, {
+      ...attributes,
+      rokt_placement_id: placementId,
+    });
   }
 
   /**

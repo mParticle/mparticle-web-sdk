@@ -125,6 +125,15 @@ export interface IMParticleWebSDKInstance extends MParticleWebSDK {
     _instanceName: string;
     _preInit: IPreInit;
     _timeOnSiteTimer: ForegroundTimer;
+    /** @internal */
+    _logEventWithForwardingRuleAttributes: (
+        eventName: string,
+        eventType: valueof<typeof EventType>,
+        eventInfo: SDKEventAttrs,
+        forwardingRuleAttributes?: Record<string, unknown>,
+        customFlags?: Dictionary<any>,
+        eventOptions?: Dictionary<any>
+    ) => void;
     setLauncherInstanceGuid: () => void;
     getLauncherInstanceGuid: () => string;
     captureTiming(metricName: string);
@@ -548,29 +557,22 @@ export default function mParticleInstance(this: IMParticleWebSDKInstance, instan
 
         self._Events.logEvent(event, eventOptions);
     };
-    /**
-     * Logs an event to mParticle's servers
-     * @method logEvent
-     * @param {String} eventName The name of the event
-     * @param {Number} [eventType] The eventType as seen [here](http://docs.mparticle.com/developers/sdk/web/event-tracking#event-type)
-     * @param {Object} [eventInfo] Attributes for the event
-     * @param {Object} [customFlags] Additional customFlags
-     * @param {Object} [eventOptions] For Event-level Configuration Options
-     */
-    this.logEvent = function(
+    const logEventInternal = function(
         eventName,
         eventType,
         eventInfo,
         customFlags,
-        eventOptions
+        eventOptions,
+        forwardingRuleAttributes?: Record<string, unknown>
     ) {
         const queued = queueIfNotInitialized(function() {
-            self.logEvent(
+            logEventInternal(
                 eventName,
                 eventType,
                 eventInfo,
                 customFlags,
-                eventOptions
+                eventOptions,
+                forwardingRuleAttributes
             );
         }, self);
 
@@ -601,7 +603,12 @@ export default function mParticleInstance(this: IMParticleWebSDKInstance, instan
             return;
         }
 
-        self._Events.logEvent(
+        (self._Events.logEvent as (
+            event: BaseEvent,
+            options?: Dictionary<any>,
+            capturedAt?: number,
+            ruleAttributes?: Record<string, unknown>
+        ) => void)(
             {
                 messageType: MessageType.PageEvent,
                 name: eventName,
@@ -609,9 +616,56 @@ export default function mParticleInstance(this: IMParticleWebSDKInstance, instan
                 eventType: eventType,
                 customFlags: customFlags,
             } as BaseEvent,
+            eventOptions,
+            undefined,
+            forwardingRuleAttributes
+        );
+    };
+
+    /**
+     * Logs an event to mParticle's servers
+     * @method logEvent
+     * @param {String} eventName The name of the event
+     * @param {Number} [eventType] The eventType as seen [here](http://docs.mparticle.com/developers/sdk/web/event-tracking#event-type)
+     * @param {Object} [eventInfo] Attributes for the event
+     * @param {Object} [customFlags] Additional customFlags
+     * @param {Object} [eventOptions] For Event-level Configuration Options
+     */
+    this.logEvent = function(
+        eventName,
+        eventType,
+        eventInfo,
+        customFlags,
+        eventOptions
+    ) {
+        logEventInternal(
+            eventName,
+            eventType,
+            eventInfo,
+            customFlags,
             eventOptions
         );
     };
+
+    /** @internal */
+    this._logEventWithForwardingRuleAttributes = function(
+        eventName,
+        eventType,
+        eventInfo,
+        forwardingRuleAttributes,
+        customFlags,
+        eventOptions
+    ) {
+        logEventInternal(
+            eventName,
+            eventType,
+            eventInfo,
+            customFlags,
+            eventOptions,
+            forwardingRuleAttributes
+        );
+    };
+
     /**
      * Used to log custom errors
      *

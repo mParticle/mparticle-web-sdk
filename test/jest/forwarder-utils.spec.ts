@@ -4,11 +4,14 @@ import {
     isEventForwarded,
     filterEventAttributes,
     filterUserIdentities,
+    setPrivateForwardingRuleAttributes,
+    getPrivateForwardingRuleAttributes,
+    clearPrivateForwardingRuleAttributes,
 } from '../../src/forwarder-utils';
+import KitBlocker from '../../src/kitBlocking';
 import KitFilterHelper from '../../src/kitFilterHelper';
 import Types, { EventType, IdentityType } from '../../src/types';
-import type { SDKEvent } from '../../src/sdkRuntimeModels';
-import type KitBlocker from '../../src/kitBlocking';
+import type { KitBlockerDataPlan, SDKEvent } from '../../src/sdkRuntimeModels';
 
 const { MessageType, CommerceEventType } = Types;
 
@@ -501,6 +504,183 @@ describe('forwarder-utils', () => {
             const identities = [{ Type: IdentityType.Email }];
 
             expect(filterUserIdentities(identities, [])).toEqual(identities);
+        });
+    });
+
+    describe('private forwarding-rule attributes', () => {
+        const makeBlocker = (dataPlan: unknown) =>
+            new KitBlocker(
+                dataPlan as KitBlockerDataPlan,
+                { Logger: { error: jest.fn() } } as any
+            );
+
+        it('honors includeOnMatch rules using private attributes while EventAttributes stays empty', () => {
+            const forwarder = forwardingRule('tier', 'gold', true);
+
+            const matchingEvent = buildEvent({
+                EventName: 'selectPlacements',
+                EventCategory: EventType.Other,
+                EventAttributes: {},
+            });
+            setPrivateForwardingRuleAttributes(matchingEvent, { tier: 'gold' });
+
+            const nonMatchingEvent = buildEvent({
+                EventName: 'selectPlacements',
+                EventCategory: EventType.Other,
+                EventAttributes: {},
+            });
+            setPrivateForwardingRuleAttributes(nonMatchingEvent, {
+                tier: 'silver',
+            });
+
+            const absentAttrEvent = buildEvent({
+                EventName: 'selectPlacements',
+                EventCategory: EventType.Other,
+                EventAttributes: {},
+            });
+            setPrivateForwardingRuleAttributes(absentAttrEvent, {
+                other: 'value',
+            });
+
+            expect(isEventForwarded(matchingEvent, forwarder)).toBe(true);
+            expect(isEventForwarded(nonMatchingEvent, forwarder)).toBe(false);
+            expect(isEventForwarded(absentAttrEvent, forwarder)).toBe(false);
+            expect(matchingEvent.EventAttributes).toEqual({});
+            expect(JSON.stringify(matchingEvent)).not.toContain('gold');
+        });
+
+        it('honors exclude (includeOnMatch: false) rules using private attributes while EventAttributes stays empty', () => {
+            const forwarder = forwardingRule('tier', 'gold', false);
+
+            const matchingEvent = buildEvent({
+                EventName: 'selectPlacements',
+                EventCategory: EventType.Other,
+                EventAttributes: {},
+            });
+            setPrivateForwardingRuleAttributes(matchingEvent, { tier: 'gold' });
+
+            const nonMatchingEvent = buildEvent({
+                EventName: 'selectPlacements',
+                EventCategory: EventType.Other,
+                EventAttributes: {},
+            });
+            setPrivateForwardingRuleAttributes(nonMatchingEvent, {
+                tier: 'silver',
+            });
+
+            const absentAttrEvent = buildEvent({
+                EventName: 'selectPlacements',
+                EventCategory: EventType.Other,
+                EventAttributes: {},
+            });
+            setPrivateForwardingRuleAttributes(absentAttrEvent, {});
+
+            expect(isEventForwarded(matchingEvent, forwarder)).toBe(false);
+            expect(isEventForwarded(nonMatchingEvent, forwarder)).toBe(true);
+            expect(isEventForwarded(absentAttrEvent, forwarder)).toBe(true);
+            expect(nonMatchingEvent.EventAttributes).toEqual({});
+        });
+
+        it('applies data-plan event and attribute blocking to private rule attributes', () => {
+            const dataPlanBlocker = makeBlocker({
+                document: {
+                    dtpn: {
+                        blok: { ev: true, ea: true, ua: false, id: false },
+                        vers: {
+                            version_document: {
+                                data_points: [
+                                    {
+                                        match: {
+                                            type: 'custom_event',
+                                            criteria: {
+                                                event_name: 'selectPlacements',
+                                                custom_event_type: 'other',
+                                            },
+                                        },
+                                        validator: {
+                                            type: 'json_schema',
+                                            definition: {
+                                                additionalProperties: false,
+                                                properties: {
+                                                    data: {
+                                                        properties: {
+                                                            custom_attributes: {
+                                                                additionalProperties: false,
+                                                                properties: {
+                                                                    tier: {},
+                                                                },
+                                                            },
+                                                        },
+                                                    },
+                                                },
+                                            },
+                                        },
+                                    },
+                                ],
+                            },
+                        },
+                    },
+                },
+            });
+
+            const event = buildEvent({
+                EventName: 'selectPlacements',
+                EventCategory: EventType.Other,
+                EventAttributes: {},
+            });
+            setPrivateForwardingRuleAttributes(event, {
+                tier: 'gold',
+                unplannedKey: 'secret',
+            });
+
+            expect(
+                isEventForwarded(
+                    event,
+                    forwardingRule('tier', 'gold', true),
+                    dataPlanBlocker
+                )
+            ).toBe(true);
+            expect(
+                isEventForwarded(
+                    event,
+                    forwardingRule('unplannedKey', 'secret', true),
+                    dataPlanBlocker
+                )
+            ).toBe(false);
+
+            const unplannedEvent = buildEvent({
+                EventName: 'unplannedEvent',
+                EventCategory: EventType.Other,
+                EventAttributes: {},
+            });
+            setPrivateForwardingRuleAttributes(unplannedEvent, {
+                tier: 'gold',
+            });
+            expect(
+                isEventForwarded(
+                    unplannedEvent,
+                    forwardingRule('tier', 'gold', true),
+                    dataPlanBlocker
+                )
+            ).toBe(false);
+        });
+
+        it('clears private forwarding-rule attributes when requested', () => {
+            const event = buildEvent({
+                EventName: 'selectPlacements',
+                EventCategory: EventType.Other,
+                EventAttributes: {},
+            });
+            setPrivateForwardingRuleAttributes(event, { tier: 'gold' });
+            expect(getPrivateForwardingRuleAttributes(event)).toEqual({
+                tier: 'gold',
+            });
+
+            clearPrivateForwardingRuleAttributes(event);
+            expect(getPrivateForwardingRuleAttributes(event)).toBeUndefined();
+            expect(
+                isEventForwarded(event, forwardingRule('tier', 'gold', true))
+            ).toBe(false);
         });
     });
 });

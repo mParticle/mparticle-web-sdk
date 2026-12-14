@@ -20,7 +20,8 @@ import {
     SDKEventOptions,
     TransactionAttributes,
 } from '@mparticle/web-sdk';
-import { getHref, valueof, isObject } from './utils';
+import { getHref, valueof, isObject, isEmpty } from './utils';
+import { setPrivateForwardingRuleAttributes } from './forwarder-utils';
 import {
     allowedQueryParams,
     autoPageViewAttribute,
@@ -51,7 +52,8 @@ export default function Events(
     this.logEvent = function(
         event: BaseEvent,
         options?: SDKEventOptions,
-        capturedAt?: number
+        capturedAt?: number,
+        forwardingRuleAttributes?: Record<string, unknown>
     ): void {
         mpInstance.Logger.verbose(
             Messages.InformationMessages.StartingLogEvent + ': ' + event.name
@@ -68,6 +70,23 @@ export default function Events(
                 undefined,
                 capturedAt
             );
+            if (
+                forwardingRuleAttributes &&
+                uploadObject &&
+                !isEmpty(uploadObject) &&
+                isObject(forwardingRuleAttributes)
+            ) {
+                const sanitizedRuleAttributes = mpInstance._Helpers.sanitizeAttributes(
+                    forwardingRuleAttributes as SDKEventAttrs,
+                    event.name
+                );
+                if (sanitizedRuleAttributes) {
+                    setPrivateForwardingRuleAttributes(
+                        uploadObject,
+                        sanitizedRuleAttributes
+                    );
+                }
+            }
             mpInstance._APIClient.sendEventToServer(uploadObject, options);
         } else {
             mpInstance.Logger.verbose(

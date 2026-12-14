@@ -10,6 +10,7 @@ import { AsyncUploader, FetchUploader, XHRUploader } from './uploaders';
 import { IMParticleWebSDKInstance } from './mp-instance';
 import { appendUserInfo } from './user-utils';
 import { isNoFunctionalWithoutId } from './identity-utils';
+import { clearPrivateForwardingRuleAttributes } from './forwarder-utils';
 
 const eventsWithoutServerUpload = new WeakSet<SDKEvent>();
 
@@ -116,8 +117,15 @@ export default function APIClient(
             forwarderEvent = kitBlocker.createBlockedEvent(event);
         }
         if (forwarderEvent) {
-            mpInstance._Forwarders.sendEventToForwarders(forwarderEvent);
-            event.AlreadySentToForwarders = true;
+            try {
+                mpInstance._Forwarders.sendEventToForwarders(forwarderEvent);
+                event.AlreadySentToForwarders = true;
+            } finally {
+                clearPrivateForwardingRuleAttributes(forwarderEvent);
+                clearPrivateForwardingRuleAttributes(event);
+            }
+        } else {
+            clearPrivateForwardingRuleAttributes(event);
         }
         mpInstance.Logger.verbose(
             'noFunctional event forwarded to kits and queued for MP server upload when MPID is available.'
@@ -134,6 +142,7 @@ export default function APIClient(
         const options = extend(defaultOptions, _options);
 
         if (mpInstance._Store.webviewBridgeEnabled) {
+            clearPrivateForwardingRuleAttributes(event);
             mpInstance._NativeSdkHelpers.sendToNative(
                 Constants.NativeSdkPaths.LogEvent,
                 JSON.stringify(event)
@@ -194,6 +203,7 @@ export default function APIClient(
         eventsWithoutServerUpload.delete(event);
 
         if (isEmpty(event)) {
+            clearPrivateForwardingRuleAttributes(event);
             return;
         }
 
@@ -206,16 +216,24 @@ export default function APIClient(
         // While Event Name is 'usually' a string, there are some cases where it is a number
         // in that it could be a type of MessageType Enum
         if (event.EventName !== String(Types.MessageType.AppStateTransition)) {
-            if (kitBlocker && kitBlocker.kitBlockingEnabled) {
-                event = kitBlocker.createBlockedEvent(event);
-            }
+            const originalEvent = event;
+            try {
+                if (kitBlocker && kitBlocker.kitBlockingEnabled) {
+                    event = kitBlocker.createBlockedEvent(event);
+                }
 
-            // We need to check event again, because kitblocking
-            // can nullify the event.
-            // Skip if forwarders were already called in the noFunctional pre-MPID path
-            // to prevent double-sending when the event queue is later flushed.
-            if (event && !event.AlreadySentToForwarders) {
-                mpInstance._Forwarders.sendEventToForwarders(event);
+                // We need to check event again, because kitblocking
+                // can nullify the event.
+                // Skip if forwarders were already called in the noFunctional pre-MPID path
+                // to prevent double-sending when the event queue is later flushed.
+                if (event && !event.AlreadySentToForwarders) {
+                    mpInstance._Forwarders.sendEventToForwarders(event);
+                }
+            } finally {
+                if (event) {
+                    clearPrivateForwardingRuleAttributes(event);
+                }
+                clearPrivateForwardingRuleAttributes(originalEvent);
             }
         }
     };
