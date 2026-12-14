@@ -1845,6 +1845,85 @@ describe('Rokt Forwarder', () => {
         expect((window as any).mParticle.forwarder.userAttributes).toEqual({});
       });
 
+      it("should not send an earlier session's total_time_on_site_ms on a call core sends none with", async () => {
+        await (window as any).mParticle.forwarder.init(
+          {
+            accountId: '123456',
+          },
+          reportService.cb,
+          true,
+          null,
+          {},
+        );
+
+        await (window as any).mParticle.forwarder.selectPlacements({
+          identifier: 'test-placement',
+          attributes: {
+            total_time_on_site_ms: 1800000,
+            page: 'checkout',
+          },
+        });
+
+        // Core sends no total while no session is running, as after a session times out.
+        await (window as any).mParticle.forwarder.selectPlacements({
+          identifier: 'test-placement',
+          attributes: {
+            page: 'confirmation',
+          },
+        });
+
+        expect((window as any).Rokt.selectPlacementsOptions).toEqual({
+          identifier: 'test-placement',
+          attributes: {
+            page: 'confirmation',
+            mparticle_session_id: 'test-mp-session-id',
+            mparticle_device_id: 'test-mp-device-id',
+            mpid: '123',
+          },
+        });
+        expect((window as any).mParticle.forwarder.userAttributes).toEqual({ page: 'confirmation' });
+      });
+
+      it.each([
+        {
+          source: 'the attributes the kit starts with',
+          carry: async (attributes: Record<string, unknown>) => {
+            await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, true, null, attributes);
+          },
+        },
+        {
+          source: 'setUserAttribute',
+          carry: async (attributes: Record<string, unknown>) => {
+            Object.keys(attributes).forEach((key) => {
+              (window as any).mParticle.forwarder.setUserAttribute(key, attributes[key]);
+            });
+          },
+        },
+        ...['onUserIdentified', 'onLoginComplete', 'onLogoutComplete', 'onModifyComplete'].map((callback) => ({
+          source: callback,
+          carry: async (attributes: Record<string, unknown>) => {
+            (window as any).mParticle.forwarder[callback](
+              {
+                getMPID: () => '123',
+                getUserIdentities: () => ({ userIdentities: {} }),
+                getAllUserAttributes: () => attributes,
+              },
+              { userIdentities: {} },
+            );
+          },
+        })),
+      ])('should not carry total_time_on_site_ms from $source into a later call', async ({ carry }) => {
+        await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, true, null, {});
+
+        await carry({ total_time_on_site_ms: 1800000, favoriteStore: 'test-store' });
+        await (window as any).mParticle.forwarder.selectPlacements({ identifier: 'test-placement', attributes: {} });
+
+        const sent = (window as any).Rokt.selectPlacementsOptions.attributes;
+        expect(sent.favoriteStore).toBe('test-store');
+        expect(sent).not.toHaveProperty('total_time_on_site_ms');
+        expect((window as any).mParticle.forwarder.userAttributes).not.toHaveProperty('total_time_on_site_ms');
+      });
+
       it('should not cache denylisted commerce attributes set through setUserAttribute', async () => {
         await (window as any).mParticle.forwarder.init(
           {

@@ -327,7 +327,7 @@ describe('parsePreselectionConfigSetting', () => {
 
   // The kit never saves these, so a fire recovered after a navigation, and a target call read from saved attributes,
   // could never find the value.
-  it.each(['country', 'Language', ' currency ', 'SHIPPINGCOUNTRY', 'totalprice'])(
+  it.each(['country', 'Language', ' currency ', 'SHIPPINGCOUNTRY', 'totalprice', 'total_time_on_site_ms', ' Total_Time_On_Site_Ms '])(
     'rejects a targetPageIdentifierAttribute %j the kit never persists, in any casing',
     (targetPageIdentifierAttribute) => {
       expect(

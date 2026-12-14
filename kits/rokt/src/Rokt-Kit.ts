@@ -2886,15 +2886,14 @@ class RoktKit implements KitInterface {
     }
 
     const persistedAttributes = this.withoutCarryDeniedAttributes(filteredAttributes);
-    // A form value and a pre-selection call's timers are never cached: each key keeps whatever it held before this call.
-    const uncachedKeys = [...(formEmailKey ? [formEmailKey] : []), ...(timeOnSite ? TIME_ON_SITE_KEYS : [])];
-    uncachedKeys.forEach((key) => {
-      if (Object.prototype.hasOwnProperty.call(cachedUserAttributes, key)) {
-        persistedAttributes[key] = cachedUserAttributes[key];
+    // A form value is never cached: the key keeps whatever it held before this call.
+    if (formEmailKey) {
+      if (Object.prototype.hasOwnProperty.call(cachedUserAttributes, formEmailKey)) {
+        persistedAttributes[formEmailKey] = cachedUserAttributes[formEmailKey];
       } else {
-        delete persistedAttributes[key];
+        delete persistedAttributes[formEmailKey];
       }
-    });
+    }
     this.userAttributes = persistedAttributes;
 
     const optimizelyAttributes = this._onboardingExpProvider === 'Optimizely' ? this.fetchOptimizely() : {};

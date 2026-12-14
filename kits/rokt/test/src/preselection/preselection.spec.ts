@@ -4071,10 +4071,13 @@ describe('preselection', () => {
           expect(setPendingPreselect).not.toHaveBeenCalled();
         });
 
-        it('strips deny-listed attributes from the persisted snapshot, even though they still count toward completeness', () => {
+        it.each([
+          { key: 'billingzipcode', value: '10001' },
+          { key: 'total_time_on_site_ms', value: 1800000 },
+        ])('strips deny-listed $key from the persisted snapshot, even though it still counts toward completeness', ({ key, value }) => {
           host.isKitReady = () => false;
-          mockConfig.current = [{ ...CONFIG_ENTRY, attributeKeys: [ATTRIBUTE_KEY, 'billingzipcode'] }];
-          host.userAttributes = { [ATTRIBUTE_KEY]: 'gold', billingzipcode: '10001' };
+          mockConfig.current = [{ ...CONFIG_ENTRY, attributeKeys: [ATTRIBUTE_KEY, key] }];
+          host.userAttributes = { [ATTRIBUTE_KEY]: 'gold', [key]: value };
 
           maybeFirePreselect(state, host, buildEvent(), PATHNAME);
 
@@ -7433,6 +7436,27 @@ describe('preselection', () => {
       expect(selectPlacementsCalls).toHaveLength(0);
       expect(setActivePreselect).not.toHaveBeenCalled();
       expect(clearPendingPreselect).toHaveBeenCalledWith(ACCOUNT_ID);
+    });
+
+    it('sends no total time on site saved in an attempt from an earlier kit', () => {
+      vi.mocked(getPendingPreselect).mockReturnValue({
+        expiresAt: Date.now() + 60_000,
+        pathname: PATHNAME,
+        identifier: TARGET_PAGE_IDENTIFIER,
+        attributes: { [ATTRIBUTE_KEY]: 'gold', total_time_on_site_ms: 1800000 },
+        mpid: MPID,
+      });
+
+      maybeFirePersistedPreselect(state, host);
+
+      expect(selectPlacementsCalls).toEqual([
+        {
+          attributes: tagged({ [ATTRIBUTE_KEY]: 'gold' }, 'recovered'),
+          preselect: true,
+          identifier: TARGET_PAGE_IDENTIFIER,
+          omitUrl: true,
+        },
+      ]);
     });
 
     it('drops a saved attempt whose required cart attributes were excluded from persistence', () => {
