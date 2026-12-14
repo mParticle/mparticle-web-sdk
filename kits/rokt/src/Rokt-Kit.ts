@@ -986,8 +986,11 @@ class RoktKit implements KitInterface {
   private _lastPreselectPathname?: string;
   public onRouteChange?: () => void;
   public onCheckoutIntent?: (signal: PreselectIntentSignal) => void;
-  // The account's configured confirm and checkout-step button selectors, read by the core SDK on each click.
-  public checkoutIntentSelectors?: { commit?: string[]; checkout_step?: string[] };
+  // Read by the core SDK on each click, before the click can move the route, so an entry's commit labels apply only on
+  // its own pathnames.
+  public get checkoutIntentSelectors(): ReturnType<typeof getPreselectIntentSelectors> {
+    return getPreselectIntentSelectors(this.accountId, window.location.pathname);
+  }
   public onPaymentPick?: (signal: PreselectPaymentPickSignal) => void;
   // Flag set by the Workspace IDSync flow on a 200 response. Stored on the
   // kit instance and merged into placement attributes inside selectPlacements.
@@ -1482,7 +1485,6 @@ class RoktKit implements KitInterface {
           }
         }
       : undefined;
-    this.checkoutIntentSelectors = getPreselectIntentSelectors(this.accountId);
     this.onPaymentPick = hasPreselectionConfigForAccount(this.accountId)
       ? (signal: PreselectPaymentPickSignal): void => {
           try {

@@ -130,6 +130,27 @@ describe('parsePreselectionConfigSetting', () => {
     });
   });
 
+  it('parses intentLabels, ignoring a kind this kit does not know', () => {
+    const entry = {
+      ...ENTRY,
+      intentLabels: { commit: ['Book now', 'Buy', 'Buy for $5', "Let's go", 'Save and Buy'], checkoutStep: [1] },
+    };
+
+    expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildSetting([entry]))).toEqual({
+      entries: [{ accountId: ACCOUNT_ID, ...entry }],
+    });
+  });
+
+  it('rejects a label that arrived HTML-escaped rather than letting it silently never match', () => {
+    const entry = { ...ENTRY, intentLabels: { commit: ['Save and Buy'] } };
+    const setting = buildSetting([entry]).replace('Save and Buy', 'Save &amp; Buy').replace(/"/g, '&quot;');
+
+    expect(parsePreselectionConfigSetting(ACCOUNT_ID, setting)).toEqual({ error: 'entry 1 intentLabels' });
+    expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildSetting([entry]).replace(/"/g, '&quot;'))).toEqual({
+      entries: [{ accountId: ACCOUNT_ID, ...entry }],
+    });
+  });
+
   it('keeps a selector the browser could not parse, since it is skipped when a click is matched', () => {
     const entry = { ...ENTRY, intentSelectors: { commit: ['button[['] } };
 
@@ -518,6 +539,26 @@ describe('parsePreselectionConfigSetting', () => {
       'intentSelectors',
     ],
     ['a selector over 256 characters', { ...ENTRY, intentSelectors: { commit: ['#' + 'a'.repeat(256)] } }, 'intentSelectors'],
+    ['a list as intentLabels', { ...ENTRY, intentLabels: ['buy'] }, 'intentLabels'],
+    ['intentLabels without commit', { ...ENTRY, intentLabels: { checkoutStep: ['next'] } }, 'intentLabels'],
+    ['an empty label list', { ...ENTRY, intentLabels: { commit: [] } }, 'intentLabels'],
+    ['a blank label', { ...ENTRY, intentLabels: { commit: [' '] } }, 'intentLabels'],
+    ['a non-string label', { ...ENTRY, intentLabels: { commit: [1] } }, 'intentLabels'],
+    [
+      'more than 10 labels',
+      { ...ENTRY, intentLabels: { commit: Array.from({ length: 11 }, (_, i) => `buy ${i}`) } },
+      'intentLabels',
+    ],
+    ['a label over 128 characters', { ...ENTRY, intentLabels: { commit: ['b'.repeat(129)] } }, 'intentLabels'],
+    ['a label with &', { ...ENTRY, intentLabels: { commit: ['Save & Buy'] } }, 'intentLabels'],
+    ['a label with < or >', { ...ENTRY, intentLabels: { commit: ['buy', 'a<b>'] } }, 'intentLabels'],
+    ['a non-ASCII label', { ...ENTRY, intentLabels: { commit: ['R\u00e9server'] } }, 'intentLabels'],
+    ['a label with a control character', { ...ENTRY, intentLabels: { commit: ['buy\nnow'] } }, 'intentLabels'],
+    [
+      'intentLabels on a cartIntent entry',
+      { ...ENTRY, cartIntent: true, intentLabels: { commit: ['buy'] } },
+      'intentLabels',
+    ],
     ['a string as hosts', { ...ENTRY, hosts: 'shop.example.test' }, 'hosts'],
     ['an empty hosts list', { ...ENTRY, hosts: [] }, 'hosts'],
     ['an empty host', { ...ENTRY, hosts: [''] }, 'hosts'],

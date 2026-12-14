@@ -72,6 +72,30 @@ function isIntentSelectors(value: unknown): boolean {
   );
 }
 
+const MAX_INTENT_LABELS = 10;
+// The core SDK reads a label of at most 128 characters.
+const MAX_INTENT_LABEL_LENGTH = 128;
+// Kit settings arrive HTML-escaped and only quotes are unescaped, so a label holding one of these would arrive as an
+// entity and never match.
+const UNSAFE_LABEL_CHARACTER = /[&<>]|[^ -~]/;
+
+// Other keys are ignored so a later kit can add a kind.
+function isIntentLabels(value: unknown): boolean {
+  if (!isObject(value)) {
+    return false;
+  }
+  const labels = value.commit;
+  return (
+    isStringArray(labels) &&
+    labels.length > 0 &&
+    labels.length <= MAX_INTENT_LABELS &&
+    labels.every(
+      (label) =>
+        label.trim() !== '' && label.length <= MAX_INTENT_LABEL_LENGTH && !UNSAFE_LABEL_CHARACTER.test(label),
+    )
+  );
+}
+
 // Keyed in lower case and trimmed, as the page's value is read.
 function isPageValueMap(values: unknown): boolean {
   return (
@@ -238,7 +262,7 @@ function parseEntry(accountId: string, raw: unknown): PreselectionConfigEntry | 
 
   const { pathname, pathnames, targetPageIdentifier, attributeKeys, optionalAttributeKeys, identityKeys, dispatchDelayMs } = raw;
   const { triggerEventNames, releaseHoldOnRouteChange, readEmailInput, cartIntent, cartUserAttribute } = raw;
-  const { checkoutStepIntent, intentSelectors, hosts } = raw;
+  const { checkoutStepIntent, intentSelectors, intentLabels, hosts } = raw;
   // The older name for the same field, read until every setting has moved to the new one.
   const legacyDefaults = raw.preselectAttributeOverrides;
   const defaults = raw.preselectAttributeDefaults !== undefined ? raw.preselectAttributeDefaults : legacyDefaults;
@@ -336,6 +360,9 @@ function parseEntry(accountId: string, raw: unknown): PreselectionConfigEntry | 
   if (intentSelectors !== undefined && !isIntentSelectors(intentSelectors)) {
     return 'intentSelectors';
   }
+  if (intentLabels !== undefined && (cartIntent === true || !isIntentLabels(intentLabels))) {
+    return 'intentLabels';
+  }
   // A page's host always reads in lower case, so any other value could never match.
   if (
     hosts !== undefined &&
@@ -421,6 +448,7 @@ function parseEntry(accountId: string, raw: unknown): PreselectionConfigEntry | 
     'releaseHoldOnRouteChange',
     'checkoutStepIntent',
     'intentSelectors',
+    'intentLabels',
     'hosts',
     'readEmailInput',
   ]);

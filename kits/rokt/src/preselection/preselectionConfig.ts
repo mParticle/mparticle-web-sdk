@@ -56,6 +56,10 @@ export interface PreselectIntentSelectors {
   checkoutStep?: string[];
 }
 
+export interface PreselectIntentLabels {
+  commit: string[];
+}
+
 // Fallback for an account whose connection has no valid preselectionConfig kit setting.
 export interface PreselectionConfigEntry {
   accountId: string;
@@ -115,6 +119,12 @@ export interface PreselectionConfigEntry {
   // add-to-cart click, which then counts as that click; a checkout step still fires only an entry with
   // checkoutStepIntent. Each selector must match the button itself, not a container.
   intentSelectors?: PreselectIntentSelectors;
+  // Labels of the page's own confirm buttons that the core SDK's label rules don't read as one, such as "Buy". While
+  // checkout intent is active, a click on a button, never a plain link, whose whole label is one of these counts as a
+  // confirm, but only on this entry's own pathnames. The core SDK compares labels in its own reading, in lower case
+  // with any amount dropped and "&" read as "and". Printable ASCII only, without &, < or >: write "and" for "&". Not
+  // for a cartIntent entry, whose route answers cart clicks only.
+  intentLabels?: PreselectIntentLabels;
   // Values the speculative call sends only for a key it has no value for, from the trigger event, the
   // shopper's saved attributes or an identity, in any casing; the shopper's own value wins unless the default
   // skips remembered values. A defaulted key counts as resolved and is never written to the saved attributes. On a

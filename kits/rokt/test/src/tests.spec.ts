@@ -7117,6 +7117,42 @@ describe('Rokt Forwarder', () => {
         checkout_step: ['#to-checkout', '#next'],
       });
     });
+    it("hands the core an entry's commit labels only on that entry's own pathnames", async () => {
+      await reinit({
+        accountId: 'intent-entry',
+        preselectionConfig: JSON.stringify({
+          schemaVersion: 1,
+          entries: [
+            {
+              pathname: '/intent-checkout',
+              pathnames: ['/intent-checkout/*/pay'],
+              targetPageIdentifier: 'confirmation',
+              attributeKeys: ['tier'],
+              intentLabels: { commit: ['book now', 'buy'] },
+            },
+            {
+              pathname: '/intent-cart',
+              targetPageIdentifier: 'cart_page',
+              attributeKeys: ['tier'],
+              intentSelectors: { commit: ['#buy'] },
+            },
+          ],
+        }),
+      });
+      expect(kit.checkoutIntentSelectors).toEqual({ commit: ['#buy'], commit_labels: ['book now', 'buy'] });
+      window.history.replaceState({}, '', '/intent-checkout/123/pay/');
+      expect(kit.checkoutIntentSelectors).toEqual({ commit: ['#buy'], commit_labels: ['book now', 'buy'] });
+      window.history.replaceState({}, '', '/intent-cart');
+      expect(kit.checkoutIntentSelectors).toEqual({ commit: ['#buy'] });
+      window.history.replaceState({}, '', '/intent-checkout/123');
+      expect(kit.checkoutIntentSelectors).toEqual({ commit: ['#buy'] });
+    });
+    it('hands the core no commit labels off the route of the only entry that lists them', async () => {
+      await reinit(buildSettings({ intentLabels: { commit: ['buy'] } }));
+      expect(kit.checkoutIntentSelectors).toEqual({ commit_labels: ['buy'] });
+      window.history.replaceState({}, '', '/intent-list');
+      expect(kit.checkoutIntentSelectors).toBeUndefined();
+    });
     it('fires on a selector-matched commit the same as a label-matched one', async () => {
       await reinit(buildSettings({ intentSelectors: { commit: ['button.place-order'] } }));
       kit.onCheckoutIntent!({ kind: 'commit', t: Date.now(), source: 'selector', pathname: '/intent-checkout' });

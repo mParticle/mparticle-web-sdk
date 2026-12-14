@@ -206,12 +206,12 @@ const EDGE =
     '\\uFF01-\\uFF0F\\uFF1A-\\uFF20\\uFF3B-\\uFF40\\uFF5B-\\uFF65]+';
 const EDGE_SYMBOLS = new RegExp('^' + EDGE + '|' + EDGE + '$', 'g');
 
-function getIntentRouteClass(pathname: string): 'checkout_path' | 'other' {
-    return (checkoutPath.test(pathname) ||
-        (orderFlowPath.test(pathname) && !accountAreaPath.test(pathname))) &&
+function isCheckoutRoute(pathname: string): boolean {
+    return (
+        (checkoutPath.test(pathname) ||
+            (orderFlowPath.test(pathname) && !accountAreaPath.test(pathname))) &&
         !confirmationPath.test(pathname)
-        ? 'checkout_path'
-        : 'other';
+    );
 }
 
 const SEPARATORS = /[-_|\u00B7\u2022]/g;
@@ -286,15 +286,15 @@ function labels(element: Element): string[] {
 // does. Only the cart rule reads the title. Opening the cart counts only for a
 // control that opens it on the page, such as a flyout: one that leads to the cart
 // page unloads before a call made on the click can return.
-function cartControlAction(control: Element, cores: string[]): 'add' | 'open' | undefined {
+function cartIntent(control: Element, cores: string[]): ICheckoutIntent | undefined {
     const title = cores.length ? undefined : normalize(control.getAttribute('title'));
     const texts = title ? [coreLabel(title)] : cores;
     if (texts.some(text => addToCartLabels.test(text))) {
-        return 'add';
+        return { kind: 'cart', source: 'label', adds: true };
     }
     return (control.hasAttribute('aria-expanded') || control.hasAttribute('aria-haspopup')) &&
         texts.some(text => openCartLabels.test(text))
-        ? 'open'
+        ? { kind: 'cart', source: 'label' }
         : undefined;
 }
 
@@ -313,12 +313,15 @@ export type CheckoutIntentSource =
     | 'selector';
 
 // CSS selectors a kit supplies for the page's own confirm and checkout-step
-// buttons. A control matching one counts as that kind before any label rule,
-// except that a confirm, wallet or add-to-cart label beats a checkout-step
-// selector.
+// buttons, and confirm labels it supplies for the page it is on. A control
+// matching one counts as that kind before any label rule, except that a
+// confirm, wallet or add-to-cart label beats a checkout-step selector. A
+// supplied label is compared as the label rules read it, so "Buy for $12" and
+// "Buy for" are one label, and never counts on a plain link.
 export interface ICheckoutIntentSelectors {
     commit?: readonly string[];
     checkout_step?: readonly string[];
+    commit_labels?: readonly string[];
 }
 
 // A selector the browser can't parse is skipped rather than thrown.
@@ -378,7 +381,7 @@ function isCommitLabel(text: string, isLink: boolean, pathname: string, control:
     return (
         commits.test(text) ||
         (routeGatedCommits.test(text) &&
-            getIntentRouteClass(pathname) === 'checkout_path' &&
+            isCheckoutRoute(pathname) &&
             !(bareRegister.test(text) && createsAccount(control, pathname))) ||
         (routeGatedBookings.test(text) &&
             bookingPath.test(pathname) &&
@@ -392,7 +395,8 @@ function isCommitLabel(text: string, isLink: boolean, pathname: string, control:
 // button keeps its vendor kind; a control matching a kit-supplied commit
 // selector counts as a commit before any label rule, and one matching a
 // checkout-step selector as a step unless its labels make it a confirm, a
-// wallet or an add-to-cart click; a confirm label on any source
+// wallet or an add-to-cart click; a kit-supplied confirm label counts before
+// the label rules; a confirm label on any source
 // counts before the look-alike exclusions veto; then a wallet-named control,
 // wallet phrases and steps. An add-to-cart label, links included, or a control
 // that opens the cart on the page counts only where none of those do.
@@ -417,7 +421,7 @@ export function classifyIntent(
         if (matchesAnySelector(control, selectors.checkout_step)) {
             // A confirm, wallet or add-to-cart label still wins, so a class those
             // buttons share with a step button can't turn their clicks into steps.
-            const byLabel = classifyLabels(control, pathname);
+            const byLabel = classifyLabels(control, pathname, selectors);
             return byLabel &&
                 (byLabel.kind === 'commit' ||
                     byLabel.kind === 'wallet' ||
@@ -426,23 +430,18 @@ export function classifyIntent(
                 : { kind: 'checkout_step', source: 'selector' };
         }
     }
-    return classifyLabels(control, pathname);
+    return classifyLabels(control, pathname, selectors);
 }
 
 // The label rules, read once the vendor and selector checks have passed.
 function classifyLabels(
     control: Element,
-    pathname: string
+    pathname: string,
+    selectors?: ICheckoutIntentSelectors
 ): ICheckoutIntent | undefined {
     const texts = labels(control);
     const cores = texts.map(coreLabel);
-    const cartAction = cartControlAction(control, cores);
-    let cart: ICheckoutIntent | undefined;
-    if (cartAction === 'add') {
-        cart = { kind: 'cart', source: 'label', adds: true };
-    } else if (cartAction === 'open') {
-        cart = { kind: 'cart', source: 'label' };
-    }
+    const cart = cartIntent(control, cores);
     if (isQuietIntentControl(control, false, !!cart)) {
         return undefined;
     }
@@ -451,6 +450,18 @@ function classifyLabels(
         return cart;
     }
     const isLink = control.matches('a[href]:not([role="button"])');
+    const supplied = selectors && selectors.commit_labels;
+    if (
+        !isLink &&
+        !cart &&
+        supplied &&
+        supplied.some(text => {
+            const core = coreLabel(normalize(text) || '');
+            return !!core && cores.indexOf(core) > -1;
+        })
+    ) {
+        return { kind: 'commit', source: 'selector' };
+    }
     if (cores.some(text => isCommitLabel(text, isLink, pathname, control))) {
         return { kind: 'commit', source: 'label' };
     }

@@ -214,6 +214,124 @@ describe('checkoutIntent', () => {
         });
     });
 
+    describe('kit-supplied commit labels', () => {
+        const listed = { commit_labels: ['book now', 'buy', 'Close tab'] };
+        const commitBySelector = { kind: 'commit', source: 'selector' };
+
+        it('counts a button or submit input whose label is listed as a commit', () => {
+            expect(classifyIntent(control('<button>Book now</button>'), '/checkout/123', listed)).toEqual(
+                commitBySelector
+            );
+            expect(classifyIntent(control('<input type="submit" value="BUY">'), '/tickets', listed)).toEqual(
+                commitBySelector
+            );
+            expect(
+                classifyIntent(control('<div role="button" aria-label="Close tab"><span>x</span></div>'), '/tab', listed)
+            ).toEqual(commitBySelector);
+            expect(classifyIntent(control('<a href="#" role="button">Buy</a>'), '/tickets', listed)).toEqual(
+                commitBySelector
+            );
+        });
+
+        it('tells apart buttons with identical markup by their listed label alone', () => {
+            const markup = (label: string) =>
+                control(`<button type="button" class="tab-row__action btn">${label}</button>`);
+            const closeTab = { commit_labels: ['close tab'] };
+            expect(classifyIntent(markup('Close tab'), '/tab', closeTab)).toEqual(commitBySelector);
+            expect(classifyIntent(markup('Add item'), '/tab', closeTab)).toBeUndefined();
+            expect(classifyIntent(markup('Split tab'), '/tab', closeTab)).toBeUndefined();
+        });
+
+        it('reads an ampersand on the page as the "and" in a listed label', () => {
+            const setPassword = { commit_labels: ['set password and continue'] };
+            expect(
+                classifyIntent(control('<button type="submit">Set password &amp; continue</button>'), '/set-password', setPassword)
+            ).toEqual(commitBySelector);
+        });
+
+        it('leaves the same labels alone without the list', () => {
+            expect(classifyIntent(control('<button>Buy</button>'), '/checkout/123')).toBeUndefined();
+            expect(classifyIntent(control('<button>Close tab</button>'), '/tab', {})).toBeUndefined();
+            expect(
+                classifyIntent(control('<button>Buy</button>'), '/checkout/123', { commit: ['#other'] })
+            ).toBeUndefined();
+        });
+
+        it('never counts a listed label on a plain link', () => {
+            expect(classifyIntent(control('<a href="/tickets/9">Buy</a>'), '/tickets', listed)).toBeUndefined();
+        });
+
+        it('compares amounts, currency, ampersands and case as the label rules read them', () => {
+            const amounts = { commit_labels: ['Buy for $5', 'Save and Buy'] };
+            expect(classifyIntent(control('<button>Buy for $1,234.50</button>'), '/play', amounts)).toEqual(
+                commitBySelector
+            );
+            expect(classifyIntent(control('<button>buy for CA$ 12</button>'), '/play', amounts)).toEqual(
+                commitBySelector
+            );
+            expect(classifyIntent(control('<button>SAVE AND BUY</button>'), '/play', amounts)).toEqual(
+                commitBySelector
+            );
+            expect(classifyIntent(control('<button>Save + buy -</button>'), '/play', amounts)).toEqual(
+                commitBySelector
+            );
+            expect(classifyIntent(control('<button>Save &amp; Buy</button>'), '/play', amounts)).toEqual(
+                commitBySelector
+            );
+        });
+
+        it('matches the whole label, never a part of it', () => {
+            expect(classifyIntent(control('<button>Buy tickets</button>'), '/tickets', listed)).toBeUndefined();
+            expect(classifyIntent(control('<button>Book now or later</button>'), '/tickets', listed)).toBeUndefined();
+        });
+
+        it('never matches a listed label that reads as nothing', () => {
+            const blank = { commit_labels: ['$5', '!!!'] };
+            expect(classifyIntent(control('<button>!!!</button>'), '/play', blank)).toBeUndefined();
+            expect(classifyIntent(control('<button>$5</button>'), '/play', blank)).toBeUndefined();
+        });
+
+        it('beats a checkout-step selector on the same control', () => {
+            const both = { checkout_step: ['.btn-primary'], commit_labels: ['buy'] };
+            expect(classifyIntent(control('<button class="btn-primary">Buy</button>'), '/checkout', both)).toEqual(
+                commitBySelector
+            );
+        });
+
+        it('never counts a picker whose label is listed', () => {
+            const radio = control('<input type="radio" name="pay" aria-label="Buy">');
+            expect(classifyIntent(radio, '/checkout', listed)).toBeUndefined();
+        });
+
+        it('counts a listed label that a look-alike exclusion would veto', () => {
+            const button = control('<button>Sign up and pay</button>');
+            expect(classifyIntent(button, '/checkout')).toBeUndefined();
+            expect(classifyIntent(button, '/checkout', { commit_labels: ['sign up and pay'] })).toEqual(
+                commitBySelector
+            );
+        });
+
+        it.each(['aria-expanded="false"', 'aria-haspopup="dialog"'])(
+            'keeps a cart flyout button (%s) a cart click when its label is listed',
+            attr => {
+                const bag = control(`<button ${attr}>Bag</button>`);
+                expect(classifyIntent(bag, '/checkout', { commit_labels: ['bag'] })).toEqual({
+                    kind: 'cart',
+                    source: 'label',
+                });
+            }
+        );
+
+        it('keeps an add-to-cart button that opens a flyout a cart click when its label is listed', () => {
+            const add = control('<button aria-haspopup="dialog">Add to bag</button>');
+            expect(classifyIntent(add, '/checkout', { commit_labels: ['add to bag'] })).toEqual({
+                kind: 'cart',
+                source: 'label',
+                adds: true,
+            });
+        });
+    });
+
     describe('English grammar', () => {
         // [visible text, aria-label or null, expected kind]
         it.each([
