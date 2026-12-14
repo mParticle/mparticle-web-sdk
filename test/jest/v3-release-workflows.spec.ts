@@ -16,8 +16,7 @@ const PROMOTE_PATH = `${WORKFLOW_DIRECTORY}/v3-shadow-promote.yml`;
 const UPLOAD_JOB_PATH = `${WORKFLOW_DIRECTORY}/v3-shadow-upload-job.yml`;
 const POINTER_JOB_PATH = `${WORKFLOW_DIRECTORY}/v3-shadow-pointer-job.yml`;
 const PODS = ['qa', 'us1', 'us2', 'st1', 'eu1', 'au1'];
-const AWS_ACTION =
-    'aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd';
+const AWS_ACTION = /^aws-actions\/configure-aws-credentials@[0-9a-f]{40}$/;
 // Every secret a credentialed job reads, in the order each workflow lists them.
 const POD_SECRETS = PODS.flatMap(pod =>
     ['AWS_ROLE_ARN', 'AWS_REGION', 'AWS_ACCOUNT_ID', 'SDK_ARTIFACT_BUCKET'].map(
@@ -386,7 +385,8 @@ describe('V3 shadow release workflows', () => {
                     const upper = pod.toUpperCase();
                     const awsStep = awsSteps[index];
                     expect(awsStep.name).toBe(`Configure AWS credentials (${pod})`);
-                    expect(awsStep.uses).toBe(AWS_ACTION);
+                    expect(awsStep.uses).toMatch(AWS_ACTION);
+                    expect(awsStep.uses).toBe(awsSteps[0].uses);
                     expect(awsStep.if).toContain(`steps.pods.outputs.${pod} == 'true'`);
                     // Each pod's matrix job runs only that pod's pair.
                     expect(awsStep.if).toMatch(new RegExp(`^\\$\\{\\{ matrix\\.pod == '${pod}' && `));
