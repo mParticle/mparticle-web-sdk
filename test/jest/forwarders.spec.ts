@@ -206,6 +206,282 @@ describe('Forwarders kit blocking', () => {
             expect(initIdentityTypes).not.toContain(IdentityType.Yahoo);
         });
 
+        it('does not supply the current-user view to kits that do not request it', () => {
+            const kit = createRecordingKit();
+            const mpInstance = createMpInstance(kit);
+            const init = jest.spyOn(kit, 'init').mockImplementation(() => {
+                expect(kit).not.toHaveProperty('_initFilteredUser');
+                return '';
+            });
+
+            createForwarders(mpInstance).initForwarders({}, jest.fn());
+
+            expect(init).toHaveBeenCalledTimes(1);
+        });
+
+        it.each([{}, { customerid: 'pending-user' }])(
+            'passes an opted-in kit the filtered current user during init with request %j',
+            startupIdentities => {
+                const kit = Object.assign(createRecordingKit(), {
+                    _usesFilteredInitUser: true,
+                });
+                kit.userIdentityFilters = [IdentityType.Email];
+                const mpInstance = createMpInstance(kit);
+                const kitBlocker = new KitBlocker(
+                    restrictiveDataPlan,
+                    mpInstance
+                );
+                const init = jest.spyOn(kit, 'init').mockImplementation(() => {
+                    const user = Reflect.get(kit, '_initFilteredUser');
+                    expect(user.getMPID()).toBe(testMPID);
+                    expect(user.getUserIdentities()).toEqual({
+                        userIdentities: { customerid: 'cust-1' },
+                    });
+                    return '';
+                });
+
+                createForwarders(mpInstance, kitBlocker).initForwarders(
+                    startupIdentities,
+                    jest.fn()
+                );
+
+                expect(init).toHaveBeenCalledTimes(1);
+                expect(kit).not.toHaveProperty('_initFilteredUser');
+            }
+        );
+
+        it('isolates the init view by kit without changing legacy init arguments', () => {
+            const customerKit = Object.assign(createRecordingKit(), {
+                _usesFilteredInitUser: true,
+                userIdentityFilters: [IdentityType.Email],
+            });
+            const emailKit = Object.assign(createRecordingKit(), {
+                id: 2,
+                _usesFilteredInitUser: true,
+                userIdentityFilters: [IdentityType.CustomerId],
+            });
+            const legacyKit = Object.assign(createRecordingKit(), { id: 3 });
+            const mpInstance = createMpInstance(customerKit);
+            mpInstance._Store.configuredForwarders = [
+                customerKit,
+                emailKit,
+                legacyKit,
+            ];
+            const kitBlocker = new KitBlocker(restrictiveDataPlan, mpInstance);
+            const customerInit = jest
+                .spyOn(customerKit, 'init')
+                .mockImplementation(() => {
+                    const user = Reflect.get(customerKit, '_initFilteredUser');
+                    expect(user.getUserIdentities().userIdentities).toEqual({
+                        customerid: userIdentitiesByName.customerid,
+                    });
+                    expect(emailKit).not.toHaveProperty('_initFilteredUser');
+                    return '';
+                });
+            const emailInit = jest
+                .spyOn(emailKit, 'init')
+                .mockImplementation(() => {
+                    const user = Reflect.get(emailKit, '_initFilteredUser');
+                    expect(user.getUserIdentities().userIdentities).toEqual({
+                        email: userIdentitiesByName.email,
+                    });
+                    expect(customerKit).not.toHaveProperty('_initFilteredUser');
+                    return '';
+                });
+            const recordLegacyInit = legacyKit.init;
+            const legacyInit = jest
+                .spyOn(legacyKit, 'init')
+                .mockImplementation((...args) => {
+                    expect(legacyKit).not.toHaveProperty('_initFilteredUser');
+                    return recordLegacyInit.apply(legacyKit, args);
+                });
+
+            createForwarders(mpInstance, kitBlocker).initForwarders(
+                userIdentitiesByName,
+                jest.fn()
+            );
+
+            expect(customerInit).toHaveBeenCalledTimes(1);
+            expect(emailInit).toHaveBeenCalledTimes(1);
+            expect(legacyInit).toHaveBeenCalledTimes(1);
+            expect(legacyKit.initUserAttributes).toEqual({
+                planned_attr: userAttributes.planned_attr,
+            });
+            expect(legacyKit.initUserIdentities).toEqual([
+                {
+                    Identity: userIdentitiesByName.customerid,
+                    Type: IdentityType.CustomerId,
+                },
+                {
+                    Identity: userIdentitiesByName.email,
+                    Type: IdentityType.Email,
+                },
+            ]);
+            [customerKit, emailKit, legacyKit].forEach(kit => {
+                expect(kit).not.toHaveProperty('_initFilteredUser');
+            });
+        });
+
+        it('does not replace an empty filtered view with a startup identity', () => {
+            const kit = Object.assign(createRecordingKit(), {
+                _usesFilteredInitUser: true,
+                userIdentityFilters: [IdentityType.Email],
+            });
+            const mpInstance = createMpInstance(kit);
+            jest.spyOn(mpInstance._Store, 'getUserIdentities').mockReturnValue({
+                [IdentityType.Email]: userIdentitiesByName.email,
+                [IdentityType.Google]: userIdentitiesByName.google,
+            });
+            const kitBlocker = new KitBlocker(restrictiveDataPlan, mpInstance);
+            const init = jest.spyOn(kit, 'init').mockImplementation(() => {
+                const user = Reflect.get(kit, '_initFilteredUser');
+                expect(user.getUserIdentities()).toEqual({ userIdentities: {} });
+                return '';
+            });
+
+            createForwarders(mpInstance, kitBlocker).initForwarders(
+                { customerid: 'pending-user' },
+                jest.fn()
+            );
+
+            expect(init).toHaveBeenCalledTimes(1);
+            expect(init.mock.calls[0][5]).toEqual([
+                { Identity: 'pending-user', Type: IdentityType.CustomerId },
+            ]);
+            expect(kit).not.toHaveProperty('_initFilteredUser');
+        });
+
+        it('withholds the opt-in init view when the SDK is disabled', () => {
+            const kit = Object.assign(createRecordingKit(), {
+                _usesFilteredInitUser: true,
+            });
+            const mpInstance = createMpInstance(kit);
+            mpInstance._Store.isEnabled = false;
+            const init = jest.spyOn(kit, 'init').mockImplementation(() => {
+                expect(kit).toHaveProperty('_initFilteredUser', null);
+                return '';
+            });
+
+            createForwarders(mpInstance).initForwarders({}, jest.fn());
+
+            expect(init).toHaveBeenCalledTimes(1);
+            expect(kit).not.toHaveProperty('_initFilteredUser');
+        });
+
+        it('expires the view even if a kit retains it', () => {
+            const kit = Object.assign(createRecordingKit(), {
+                _usesFilteredInitUser: true,
+            });
+            const mpInstance = createMpInstance(kit);
+            const getStoredIdentities = jest.spyOn(
+                mpInstance._Store,
+                'getUserIdentities'
+            );
+            let view: { getMPID(): unknown; getUserIdentities(): unknown };
+            const init = jest.spyOn(kit, 'init').mockImplementation(() => {
+                view = Reflect.get(kit, '_initFilteredUser');
+                expect(view.getMPID()).toBe(testMPID);
+                return '';
+            });
+
+            createForwarders(mpInstance).initForwarders({}, jest.fn());
+
+            expect(init).toHaveBeenCalledTimes(1);
+            getStoredIdentities.mockClear();
+            expect(view.getMPID()).toBeNull();
+            expect(view.getUserIdentities()).toEqual({ userIdentities: {} });
+            expect(getStoredIdentities).not.toHaveBeenCalled();
+        });
+
+        it('does not use a pending request as the init user', () => {
+            const kit = Object.assign(createRecordingKit(), {
+                _usesFilteredInitUser: true,
+            });
+            const mpInstance = createMpInstance(kit);
+            jest.spyOn(mpInstance.Identity, 'getCurrentUser')
+                .mockReturnValue(null);
+            const init = jest.spyOn(kit, 'init').mockImplementation(() => {
+                expect(kit).toHaveProperty('_initFilteredUser', null);
+                expect(kit).toHaveProperty('_initConsentUser', null);
+                return '';
+            });
+
+            createForwarders(mpInstance).initForwarders(
+                { customerid: 'pending-user' },
+                jest.fn()
+            );
+
+            expect(init).toHaveBeenCalledTimes(1);
+            expect(kit).not.toHaveProperty('_initFilteredUser');
+        });
+
+        it('retries a failed init with the new confirmed profile', () => {
+            const kit = Object.assign(createRecordingKit(), {
+                _usesFilteredInitUser: true,
+            });
+            const mpInstance = createMpInstance(kit);
+            const consent = new mParticleInstance('init-test').Consent;
+            const firstConsent = consent.createConsentState().addGDPRConsentState(
+                'marketing',
+                consent.createGDPRConsent(true, 1)
+            );
+            const secondConsent = consent.createConsentState().addGDPRConsentState(
+                'marketing',
+                consent.createGDPRConsent(false, 1)
+            );
+            const first = {
+                ...mpInstance.Identity.getCurrentUser(),
+                getConsentState: () => firstConsent,
+            };
+            const second = {
+                ...first,
+                getMPID: () => 'second-mpid',
+                getConsentState: () => secondConsent,
+            };
+            jest.spyOn(mpInstance.Identity, 'getCurrentUser')
+                .mockReturnValueOnce(first)
+                .mockReturnValue(second);
+            jest.spyOn(mpInstance._Store, 'getUserIdentities')
+                .mockImplementation(mpid => ({
+                    [IdentityType.CustomerId]: `customer-${mpid}`,
+                }));
+            const init = jest.spyOn(kit, 'init')
+                .mockImplementationOnce(() => {
+                    const user = Reflect.get(kit, '_initFilteredUser');
+                    const consentUser = Reflect.get(kit, '_initConsentUser');
+                    expect(user.getMPID()).toBe(testMPID);
+                    expect(consentUser.getConsentState().getGDPRConsentState())
+                        .toMatchObject({ marketing: { Consented: true } });
+                    throw new Error('synthetic initialization failure');
+                })
+                .mockImplementationOnce(() => {
+                    const user = Reflect.get(kit, '_initFilteredUser');
+                    const consentUser = Reflect.get(kit, '_initConsentUser');
+                    expect(user.getMPID()).toBe('second-mpid');
+                    expect(user.getUserIdentities()).toEqual({
+                        userIdentities: { customerid: 'customer-second-mpid' },
+                    });
+                    expect(consentUser.getConsentState().getGDPRConsentState())
+                        .toMatchObject({ marketing: { Consented: false } });
+                    return '';
+                });
+            const forwarders = createForwarders(mpInstance);
+
+            expect(() => forwarders.initForwarders({}, jest.fn())).toThrow(
+                'synthetic initialization failure'
+            );
+            expect(kit).not.toHaveProperty('_initFilteredUser');
+            expect(kit).not.toHaveProperty('_initConsentUser');
+            expect(kit.initialized).toBe(false);
+
+            forwarders.initForwarders({}, jest.fn());
+
+            expect(init).toHaveBeenCalledTimes(2);
+            expect(kit.initialized).toBe(true);
+            expect(kit).not.toHaveProperty('_initFilteredUser');
+            expect(kit).not.toHaveProperty('_initConsentUser');
+        });
+
         it('should not initialize a kit at all when the webview bridge is enabled', () => {
             const kit = createRecordingKit();
             const mpInstance = createMpInstance(kit);

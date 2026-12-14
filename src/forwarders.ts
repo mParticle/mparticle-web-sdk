@@ -332,13 +332,16 @@ export default function Forwarders(
                         allowedUserIdentities,
                         forwarder.userIdentityFilters
                     );
-                    const filteredUserAttributes = user
+                    const filteredUser = user
                         ? filteredMparticleUser(
                               user.getMPID(),
                               forwarder,
                               mpInstance,
                               kitBlocker
-                          ).getAllUserAttributes()
+                          )
+                        : null;
+                    const filteredUserAttributes = filteredUser
+                        ? filteredUser.getAllUserAttributes()
                         : {};
                     if (!forwarder.initialized) {
                         forwarder.logger = mpInstance.Logger;
@@ -347,7 +350,25 @@ export default function Forwarders(
                         f._isInitialOptOut =
                             mpInstance._Store.isEnabled === false;
                         f._initConsentUser = createConsentUser(user);
+                        const usesFilteredInitUser =
+                            f._usesFilteredInitUser === true;
+                        let initUser =
+                            usesFilteredInitUser && !f._isInitialOptOut
+                                ? filteredUser
+                                : null;
                         try {
+                            if (usesFilteredInitUser) {
+                                f._initFilteredUser = initUser
+                                    ? {
+                                          getMPID: () =>
+                                              initUser ? initUser.getMPID() : null,
+                                          getUserIdentities: () =>
+                                              initUser
+                                                  ? initUser.getUserIdentities()
+                                                  : { userIdentities: {} },
+                                      }
+                                    : null;
+                            }
                             forwarder.init(
                                 forwarder.settings,
                                 forwardingStatsCallback,
@@ -361,8 +382,12 @@ export default function Forwarders(
                                 mpInstance._Store.clientId
                             );
                         } finally {
+                            initUser = null;
                             delete f._isInitialOptOut;
                             delete f._initConsentUser;
+                            if (usesFilteredInitUser) {
+                                delete f._initFilteredUser;
+                            }
                         }
                         forwarder.initialized = true;
                         f._lastConsentState = true;
