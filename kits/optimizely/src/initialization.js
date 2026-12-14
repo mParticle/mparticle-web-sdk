@@ -618,6 +618,18 @@ function getClientSdkKey(client) {
     return null;
 }
 
+function logVerbose(common, message) {
+    try {
+        if (
+            common &&
+            common.logger &&
+            typeof common.logger.verbose === 'function'
+        ) {
+            common.logger.verbose(message);
+        }
+    } catch (e) {}
+}
+
 function matchesPreloadedClient(client, datafile, projectId) {
     if (!client || !projectId) {
         return false;
@@ -746,78 +758,92 @@ var initialization = {
             if (common.useFullStack) {
                 common.userIdField = settings.userIdField;
                 if (!settings.projectId) {
-                    if (
-                        window.optimizelyClientInstance &&
-                        window.optimizelyDatafile
-                    ) {
-                        var kitKeys = getKitClientKeys(
-                            window.optimizelyClientInstance
-                        );
-                        if (
-                            !kitKeys ||
-                            kitClientMatchesDatafile(
-                                kitKeys,
-                                window.optimizelyDatafile
-                            )
-                        ) {
-                            isInitialized = true;
-                            common.fullStackClient =
-                                window.optimizelyClientInstance;
-                            common.fullStackEvents = buildFullStackEvents(
-                                window.optimizelyDatafile
+                    if (window.optimizelyClientInstance) {
+                        if (window.optimizelyDatafile) {
+                            var kitKeys = getKitClientKeys(
+                                window.optimizelyClientInstance
+                            );
+                            if (
+                                !kitKeys ||
+                                kitClientMatchesDatafile(
+                                    kitKeys,
+                                    window.optimizelyDatafile
+                                )
+                            ) {
+                                isInitialized = true;
+                                common.fullStackClient =
+                                    window.optimizelyClientInstance;
+                                common.fullStackEvents = buildFullStackEvents(
+                                    window.optimizelyDatafile
+                                );
+                            } else {
+                                logVerbose(
+                                    common,
+                                    'Optimizely: skipping preloaded window.optimizelyClientInstance because its kit ownership metadata does not match window.optimizelyDatafile.'
+                                );
+                            }
+                        } else {
+                            logVerbose(
+                                common,
+                                'Optimizely: skipping preloaded window.optimizelyClientInstance because projectId is not configured and window.optimizelyDatafile is absent.'
                             );
                         }
                     }
                     return;
                 }
 
-                if (
-                    window.optimizelyClientInstance &&
-                    matchesPreloadedClient(
-                        window.optimizelyClientInstance,
-                        window.optimizelyDatafile,
-                        settings.projectId
-                    )
-                ) {
-                    var preloadedClient = window.optimizelyClientInstance;
+                if (window.optimizelyClientInstance) {
                     if (
-                        datafileMatchesProject(
+                        matchesPreloadedClient(
+                            window.optimizelyClientInstance,
                             window.optimizelyDatafile,
                             settings.projectId
                         )
                     ) {
-                        isInitialized = true;
-                        common.fullStackClient = preloadedClient;
-                        common.fullStackEvents = buildFullStackEvents(
-                            window.optimizelyDatafile
-                        );
-                        return;
-                    }
-
-                    common.fullStackInitializing = true;
-                    fetchDatafile(
-                        settings.projectId,
-                        function(datafile) {
-                            if (common.fullStackInitId !== initId) {
-                                return;
-                            }
+                        var preloadedClient = window.optimizelyClientInstance;
+                        if (
+                            datafileMatchesProject(
+                                window.optimizelyDatafile,
+                                settings.projectId
+                            )
+                        ) {
                             isInitialized = true;
                             common.fullStackClient = preloadedClient;
                             common.fullStackEvents = buildFullStackEvents(
-                                datafile
+                                window.optimizelyDatafile
                             );
-                            common.fullStackInitializing = false;
-                            replayPendingEvents(common);
-                        },
-                        function() {
-                            if (common.fullStackInitId !== initId) {
-                                return;
-                            }
-                            common.fullStackInitializing = false;
-                            common.pendingFullStackEvents = [];
+                            return;
                         }
+
+                        common.fullStackInitializing = true;
+                        fetchDatafile(
+                            settings.projectId,
+                            function(datafile) {
+                                if (common.fullStackInitId !== initId) {
+                                    return;
+                                }
+                                isInitialized = true;
+                                common.fullStackClient = preloadedClient;
+                                common.fullStackEvents = buildFullStackEvents(
+                                    datafile
+                                );
+                                common.fullStackInitializing = false;
+                                replayPendingEvents(common);
+                            },
+                            function() {
+                                if (common.fullStackInitId !== initId) {
+                                    return;
+                                }
+                                common.fullStackInitializing = false;
+                                common.pendingFullStackEvents = [];
+                            }
+                        );
+                        return;
+                    }
+                    logVerbose(
+                        common,
+                        'Optimizely: skipping preloaded window.optimizelyClientInstance because it could not be verified to match the configured projectId/sdkKey; loading kit-managed SDK instead.'
                     );
-                    return;
                 }
 
                 common.fullStackInitializing = true;
@@ -855,6 +881,12 @@ var initialization = {
                         common.fullStackInitializing = false;
                         replayPendingEvents(common);
                         return;
+                    }
+                    if (window.optimizelyClientInstance) {
+                        logVerbose(
+                            common,
+                            'Optimizely: Full Stack initialization failed and preloaded window.optimizelyClientInstance could not be verified with a matching datafile for the configured projectId/sdkKey; clearing queued events.'
+                        );
                     }
                     clearPendingFullStack();
                 };

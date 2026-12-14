@@ -55,6 +55,7 @@ var constructor = function() {
         }
 
         try {
+            self.common.logger = self.logger;
             Initialization.initForwarder(
                 settings,
                 testMode,

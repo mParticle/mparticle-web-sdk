@@ -2963,6 +2963,124 @@ describe('Optimizely Forwarder', function () {
                     throw err;
                 });
         });
+
+        it('should log a verbose message when a preloaded host client is skipped for an unverified project match', function() {
+            var appended = [];
+            var originalFetch = window.fetch;
+            var hadClient = Object.prototype.hasOwnProperty.call(
+                window,
+                'optimizelyClientInstance'
+            );
+            var originalClient = window.optimizelyClientInstance;
+            var hadDatafile = Object.prototype.hasOwnProperty.call(
+                window,
+                'optimizelyDatafile'
+            );
+            var originalDatafile = window.optimizelyDatafile;
+            var verboseLogs = [];
+            var matchedLogs = [];
+
+            window.optimizelyClientInstance = {
+                track: function() {},
+            };
+            window.optimizelyDatafile = {
+                projectId: '111',
+                events: [{ key: 'purchase' }],
+            };
+            window.fetch = function() {
+                return Promise.resolve({ ok: false, status: 403 });
+            };
+            document.head.appendChild = function(node) {
+                appended.push(node);
+                return node;
+            };
+
+            try {
+                var unmatchedForwarder = new mParticle.forwarder.constructor();
+                unmatchedForwarder.logger = {
+                    verbose: function(msg) {
+                        verboseLogs.push(msg);
+                    },
+                };
+                unmatchedForwarder.init(
+                    {
+                        projectId: 'opaque-sdk-key-222',
+                        useFullStack: 'True',
+                        userIdField: 'other3',
+                    },
+                    reportService.cb,
+                    false,
+                    null,
+                    {},
+                    []
+                );
+
+                verboseLogs.length.should.equal(1);
+                verboseLogs[0].should.containEql(
+                    'skipping preloaded window.optimizelyClientInstance'
+                );
+                appended.length.should.equal(1);
+                appended[0].onerror();
+
+                verboseLogs.length.should.equal(2);
+                verboseLogs[1].should.containEql(
+                    'Full Stack initialization failed'
+                );
+
+                var matchedForwarder = new mParticle.forwarder.constructor();
+                matchedForwarder.logger = {
+                    verbose: function(msg) {
+                        matchedLogs.push(msg);
+                    },
+                };
+                matchedForwarder.init(
+                    {
+                        projectId: '111',
+                        useFullStack: 'True',
+                        userIdField: 'other3',
+                    },
+                    reportService.cb,
+                    false,
+                    null,
+                    {},
+                    []
+                );
+                matchedLogs.length.should.equal(0);
+
+                var throwingForwarder = new mParticle.forwarder.constructor();
+                throwingForwarder.logger = {
+                    verbose: function() {
+                        throw new Error('logger failure');
+                    },
+                };
+                throwingForwarder.init(
+                    {
+                        projectId: 'opaque-sdk-key-333',
+                        useFullStack: 'True',
+                        userIdField: 'other3',
+                    },
+                    reportService.cb,
+                    false,
+                    null,
+                    {},
+                    []
+                );
+                appended.length.should.equal(2);
+            } finally {
+                delete document.head.appendChild;
+                window.fetch = originalFetch;
+                if (hadClient) {
+                    window.optimizelyClientInstance = originalClient;
+                } else {
+                    delete window.optimizelyClientInstance;
+                }
+                if (hadDatafile) {
+                    window.optimizelyDatafile = originalDatafile;
+                } else {
+                    delete window.optimizelyDatafile;
+                }
+            }
+        });
     });
 
     describe('Module exports', function() {
