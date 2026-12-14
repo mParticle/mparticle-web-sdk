@@ -16,7 +16,11 @@ import {
   isDevicePersistenceDisabled,
   STORAGE_NAMESPACE_KEY,
 } from '../../src/storage';
-import { PRESELECTION_CONFIG, type PreselectionConfigEntry } from '../../src/preselection/preselectionConfig';
+import {
+  PRESELECTION_CONFIG,
+  type PreselectAttributeDefault,
+  type PreselectionConfigEntry,
+} from '../../src/preselection/preselectionConfig';
 import { applyPreselectionConfigSetting } from '../../src/preselection/preselection';
 import { dropFormEmailHashUnlessFor } from '../../src/preselection/formEmail';
 import {
@@ -14878,6 +14882,153 @@ describe('Rokt Forwarder', () => {
           expect(selectPlacementsCalls[0].attributes.paymenttype).toBe('Credit Card');
           expect(selectPlacementsCalls[0].cacheIdentityKeys).toEqual(['customerid', 'placementType']);
           expect(selectPlacementsCalls[0].cacheMatchTokens).toEqual({ paymenttype: 'card' });
+        });
+
+        it('sends a matchUnsent default as a match key with its group but not as a strict key', async () => {
+          pushIdentityDefaultsConfig({
+            preselectAttributeDefaults: {
+              placementType: { value: 'overlay', matchUnsent: true, matchGroups: [['overlay', 'overlay-wide']] },
+            },
+          });
+
+          firePreselectPageview();
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+          await (window as any).mParticle.forwarder.selectPlacements({
+            attributes: {},
+            identifier: PRESELECT_TARGET_PAGE_IDENTIFIER,
+          });
+
+          expect(selectPlacementsCalls[0].attributes.placementType).toBe('overlay');
+          expect(selectPlacementsCalls[0].attributes['rokt.preselectdefaulted']).toBe('placementType');
+          expect(selectPlacementsCalls[0].cacheIdentityKeys).toEqual(['customerid']);
+          expect(selectPlacementsCalls[0].cacheMatchKeys).toContain('placementType');
+          expect(selectPlacementsCalls[0].cacheMatchValues).toEqual({ placementType: ['overlay', 'overlay-wide'] });
+          expect(selectPlacementsCalls[0].cacheMatchTokens).toEqual({ placementType: 'default' });
+          expect(selectPlacementsCalls[1].cacheIdentityKeys).toEqual(['customerid']);
+          expect(selectPlacementsCalls[1].cacheMatchKeys).toContain('placementType');
+          expect(selectPlacementsCalls[1]).not.toHaveProperty('cacheMatchTokens');
+        });
+
+        it('sends the other-spelling token for a matchUnsent key the target page spells another way', async () => {
+          pushIdentityDefaultsConfig({
+            preselectAttributeDefaults: { placementType: { value: 'overlay', matchUnsent: true } },
+          });
+
+          firePreselectPageview();
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+          await (window as any).mParticle.forwarder.selectPlacements({
+            attributes: { PlacementType: 'popup' },
+            identifier: PRESELECT_TARGET_PAGE_IDENTIFIER,
+          });
+
+          expect(selectPlacementsCalls[0].cacheMatchTokens).toEqual({ placementType: 'default' });
+          expect(selectPlacementsCalls[1].cacheMatchTokens).toEqual({ placementType: 'other' });
+        });
+
+        it('sends no token when the target page sends a matchUnsent key under its own spelling', async () => {
+          pushIdentityDefaultsConfig({
+            preselectAttributeDefaults: { placementType: { value: 'overlay', matchUnsent: true } },
+          });
+
+          firePreselectPageview();
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+          await (window as any).mParticle.forwarder.selectPlacements({
+            attributes: { placementType: 'popup' },
+            identifier: PRESELECT_TARGET_PAGE_IDENTIFIER,
+          });
+
+          expect(selectPlacementsCalls[1]).not.toHaveProperty('cacheMatchTokens');
+        });
+
+        it('keeps a matchUnsent default strict on a key the launcher reads as an identity, in any casing', async () => {
+          pushIdentityDefaultsConfig({
+            attributeKeys: ['loyaltyTier', 'placementType', 'customerid', 'Mobile_Number'],
+            preselectAttributeDefaults: { placementType: 'overlay', Mobile_Number: { value: 'unknown', matchUnsent: true } },
+          });
+
+          firePreselectPageview();
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+
+          expect(selectPlacementsCalls[0].attributes.Mobile_Number).toBe('unknown');
+          expect(selectPlacementsCalls[0].cacheIdentityKeys).toEqual([
+            'customerid',
+            'placementType',
+            'Mobile_Number',
+          ]);
+        });
+
+        it('keeps a matchUnsent default strict on an entry matched on targetPageIdentifierAttribute', async () => {
+          pushIdentityDefaultsConfig({
+            targetPageIdentifierAttribute: 'pageGroup',
+            preselectAttributeDefaults: { placementType: { value: 'overlay', matchUnsent: true } },
+          });
+
+          firePreselectPageview({ pageGroup: 'group-a' });
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+
+          expect(selectPlacementsCalls[0].identifier).toBe('group-a');
+          expect(selectPlacementsCalls[0].cacheIdentityKeys).toEqual(['customerid', 'placementType']);
+        });
+
+        it('keeps a plain default strict beside a matchUnsent one', async () => {
+          pushIdentityDefaultsConfig({
+            attributeKeys: ['loyaltyTier', 'placementType', 'paymenttype', 'customerid'],
+            preselectAttributeDefaults: {
+              placementType: 'overlay',
+              paymenttype: { value: 'cardpayment', matchUnsent: true },
+            },
+          });
+
+          firePreselectPageview();
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+
+          expect(selectPlacementsCalls[0].attributes.paymenttype).toBe('cardpayment');
+          expect(selectPlacementsCalls[0].cacheIdentityKeys).toEqual(['customerid', 'placementType']);
+          expect(selectPlacementsCalls[0].cacheMatchKeys).toContain('paymenttype');
+          expect(selectPlacementsCalls[0].cacheMatchTokens).toEqual({ paymenttype: 'default' });
+        });
+
+        it('keeps a default strict when matchUnsent is false', async () => {
+          pushIdentityDefaultsConfig({
+            preselectAttributeDefaults: { placementType: { value: 'overlay', matchUnsent: false } },
+          });
+
+          firePreselectPageview();
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+
+          expect(selectPlacementsCalls[0].cacheIdentityKeys).toEqual(['customerid', 'placementType']);
+        });
+
+        it('keeps a default strict beside a field it does not know, as an older kit reads matchUnsent', async () => {
+          pushIdentityDefaultsConfig({
+            preselectAttributeDefaults: {
+              placementType: { value: 'overlay', matchLater: true } as PreselectAttributeDefault,
+            },
+          });
+
+          firePreselectPageview();
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+
+          expect(selectPlacementsCalls[0].attributes.placementType).toBe('overlay');
+          expect(selectPlacementsCalls[0].cacheIdentityKeys).toEqual(['customerid', 'placementType']);
+        });
+
+        it('keeps a declared email identity strict beside a matchUnsent default', async () => {
+          (window as any).mParticle.forwarder.filters.filteredUser.getUserIdentities = () => ({
+            userIdentities: { email: 'shopper@example.com' },
+          });
+          pushIdentityDefaultsConfig({
+            attributeKeys: ['loyaltyTier', 'placementType', 'email'],
+            identityKeys: ['email'],
+            preselectAttributeDefaults: { placementType: { value: 'overlay', matchUnsent: true } },
+          });
+
+          firePreselectPageview();
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+
+          expect(selectPlacementsCalls[0].attributes.email).toBe('shopper@example.com');
+          expect(selectPlacementsCalls[0].attributes.placementType).toBe('overlay');
+          expect(selectPlacementsCalls[0].cacheIdentityKeys).toEqual(['email']);
         });
 
         it("leaves the trigger page's own value to the usual comparison", async () => {

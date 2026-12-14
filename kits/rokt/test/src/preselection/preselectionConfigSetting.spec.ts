@@ -723,6 +723,17 @@ describe('parsePreselectionConfigSetting', () => {
       ).toEqual({ entries: [{ accountId: ACCOUNT_ID, ...DEFAULTS_ENTRY, preselectAttributeDefaults }] });
     });
 
+    it('parses matchUnsent beside a value and its match groups', () => {
+      const preselectAttributeDefaults = {
+        segment: { value: 'goldcard', matchUnsent: true, matchGroups: [['goldcard', 'bluecard']] },
+        placementType: { value: 'Credit Card', matchUnsent: false, matchPaymentFamily: true },
+      };
+
+      expect(
+        parsePreselectionConfigSetting(ACCOUNT_ID, buildSetting([{ ...DEFAULTS_ENTRY, preselectAttributeDefaults }])),
+      ).toEqual({ entries: [{ accountId: ACCOUNT_ID, ...DEFAULTS_ENTRY, preselectAttributeDefaults }] });
+    });
+
     it('accepts matchGroups that leave the filled value out of every group', () => {
       const preselectAttributeDefaults = { segment: { value: 'standard', matchGroups: [['goldcard', 'bluecard']] } };
 
@@ -794,6 +805,12 @@ describe('parsePreselectionConfigSetting', () => {
       ['an empty payment pick value', { placementType: { byPaymentPick: { paypal: '' } } }],
       ['a non-string payment pick value', { placementType: { byPaymentPick: { paypal: 1 } } }],
       ['a matchPaymentFamily that is not a boolean', { placementType: { value: 'overlay', matchPaymentFamily: 'yes' } }],
+      ['a matchUnsent that is not a boolean', { placementType: { value: 'overlay', matchUnsent: 'yes' } }],
+      ['matchUnsent with nothing to fill', { placementType: { matchUnsent: true } }],
+      [
+        'matchUnsent beside matchPaymentFamily',
+        { placementType: { value: 'Credit Card', matchUnsent: true, matchPaymentFamily: true } },
+      ],
       [
         'a skip value the default fills on a payment pick',
         { placementType: { value: 'visa', byPaymentPick: { paypal: 'PayPal' }, skipValues: ['paypal'] } },

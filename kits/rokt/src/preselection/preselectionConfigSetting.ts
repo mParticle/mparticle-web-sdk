@@ -130,7 +130,7 @@ function isAttributeDefault(value: unknown): boolean {
   }
 
   const { byClientType, byHostname, byPaymentPick, skipRemembered, skipValues, matchGroups, matchPaymentFamily } = value;
-  const { byPageValue, byPageAttribute } = value;
+  const { byPageValue, byPageAttribute, matchUnsent } = value;
   if (value.value !== undefined && !isNonEmptyString(value.value)) {
     return false;
   }
@@ -174,6 +174,9 @@ function isAttributeDefault(value: unknown): boolean {
     return false;
   }
   if (matchPaymentFamily !== undefined && typeof matchPaymentFamily !== 'boolean') {
+    return false;
+  }
+  if (matchUnsent !== undefined && (typeof matchUnsent !== 'boolean' || (matchUnsent && matchPaymentFamily === true))) {
     return false;
   }
   if (

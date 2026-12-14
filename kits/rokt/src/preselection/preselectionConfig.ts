@@ -43,6 +43,11 @@ export interface PreselectAttributeDefault {
   matchGroups?: string[][];
   // Match the cached offers on the payment family of the value sent, so any value of the same family keeps them.
   matchPaymentFamily?: boolean;
+  // Keep the cached offers when the target page sends no value under this key. A value under this spelling still has to
+  // match as above, and one under another spelling makes the live call. Only changes an entry with identityKeys that
+  // the target page's call is sure to find, whose defaulted keys otherwise have to arrive with a value. Not allowed
+  // beside matchPaymentFamily, whose no-value token never matches.
+  matchUnsent?: boolean;
 }
 
 export interface PreselectAlternateTargetPageIdentifiers {

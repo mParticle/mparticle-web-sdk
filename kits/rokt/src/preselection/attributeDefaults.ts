@@ -306,7 +306,9 @@ export function preselectVariantDetail(host: PreselectHost): PreselectDiagnostic
 // which a defaulted key alone would switch on. A key matched by payment family whose value names a family stays out,
 // because the launcher never reads a match token on an identity key; its token keeps it strict instead (see
 // getPreselectCacheMatchTokens). That holds only while the target page's call under this identifier is sure to find
-// the entry, since a call that finds none sends no token.
+// the entry, since a call that finds none sends no token. A key whose default sets matchUnsent stays out under the same
+// condition, so a target page that sends it no value keeps the offers, while any value it does send is still compared;
+// its token stops a value sent under another spelling from passing as none.
 export function getPreselectCacheIdentityKeys(
   configEntry: PreselectionConfigEntry | undefined,
   fills: Record<string, string> | undefined,
@@ -321,14 +323,11 @@ export function getPreselectCacheIdentityKeys(
   const targetPageCallFindsEntry =
     !usesTargetPageIdentifierAttribute(configEntry.accountId) &&
     findPreselectionConfigByIdentifier(configEntry.accountId, identifier) === configEntry;
-  const defaultedKeys = getSentPreselectDefaults(fills, outgoing).filter(
-    (key) =>
-      !(
-        targetPageCallFindsEntry &&
-        matchesByPaymentFamily(defaults?.[key]) &&
-        classifyPaymentFamily(fills[key]) !== undefined
-      ),
-  );
+  const isLeftOut = (key: string): boolean =>
+    targetPageCallFindsEntry &&
+    ((matchesUnsent(defaults?.[key]) && !isLauncherIdentityKey(key)) ||
+      (matchesByPaymentFamily(defaults?.[key]) && classifyPaymentFamily(fills[key]) !== undefined));
+  const defaultedKeys = getSentPreselectDefaults(fills, outgoing).filter((key) => !isLeftOut(key));
   return defaultedKeys.length > 0 ? [...identityKeys, ...defaultedKeys] : identityKeys;
 }
 
@@ -360,26 +359,66 @@ export function getPreselectCacheMatchValues(
 // send it, so it never equals a cached token.
 const NO_PAYMENT_VALUE_TOKEN = 'none';
 
+// Sent under a matchUnsent key: DEFAULTED_TOKEN by a speculative call that sends the key's default, and
+// OTHER_SPELLING_TOKEN by a target page call that sends the key under another spelling, which the launcher would
+// otherwise read as no value.
+const DEFAULTED_TOKEN = 'default';
+const OTHER_SPELLING_TOKEN = 'other';
+
 function matchesByPaymentFamily(attributeDefault: string | PreselectAttributeDefault | undefined): boolean {
   return !isString(attributeDefault) && attributeDefault?.matchPaymentFamily === true;
+}
+
+function matchesUnsent(attributeDefault: string | PreselectAttributeDefault | undefined): boolean {
+  return !isString(attributeDefault) && attributeDefault?.matchUnsent === true;
+}
+
+// Keys the launcher reads as identities whatever the entry declares, folded as it folds them. It ignores a match token
+// on any of them, so a matchUnsent default on one stays strict rather than lose its other-spelling token.
+const LAUNCHER_IDENTITY_KEYS = new Set([
+  'email',
+  'identityemail',
+  'emailsha256',
+  'hashedemail',
+  'emailmd5',
+  'phone',
+  'identityphone',
+  'mobile',
+  'mobilenumber',
+  'mobilephonenumber',
+  'mobilesha256',
+]);
+
+function isLauncherIdentityKey(key: string): boolean {
+  return LAUNCHER_IDENTITY_KEYS.has(key.toLowerCase().replace(/[^a-z0-9]/g, ''));
 }
 
 // For each key whose default matches by payment family, the family of the value this call sends, on the speculative
 // call and the target page call alike, so the launcher keeps the cached offers for any value of that family. A value
 // that names no family sends no token and is left to the exact compare. A target page call with no value under the key,
 // or one that also sends it under another spelling, sends NO_PAYMENT_VALUE_TOKEN, so an offer picked for one payment
-// type is never kept when the target page names none.
+// type is never kept when the target page names none. A key whose default sets matchUnsent sends DEFAULTED_TOKEN from a
+// speculative call that sends its default, the only use of fills, and OTHER_SPELLING_TOKEN from a target page call that
+// sends the key under another spelling.
 export function getPreselectCacheMatchTokens(
   configEntry: PreselectionConfigEntry | undefined,
   outgoing: Record<string, unknown>,
   isTargetPageCall: boolean,
+  fills?: Record<string, string>,
 ): Record<string, string> | undefined {
   const defaults = configEntry?.preselectAttributeDefaults;
   if (!defaults) {
     return undefined;
   }
   const matchTokens: Record<string, string> = {};
+  const sentDefaults = !isTargetPageCall && fills ? getSentPreselectDefaults(fills, outgoing) : [];
   Object.keys(defaults).forEach((key) => {
+    if (matchesUnsent(defaults[key])) {
+      if (isTargetPageCall ? hasOtherSpelling(outgoing, key) : sentDefaults.includes(key)) {
+        matchTokens[key] = isTargetPageCall ? OTHER_SPELLING_TOKEN : DEFAULTED_TOKEN;
+      }
+      return;
+    }
     if (!matchesByPaymentFamily(defaults[key])) {
       return;
     }

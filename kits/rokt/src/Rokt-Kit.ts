@@ -2996,6 +2996,7 @@ class RoktKit implements KitInterface {
       cacheConfigEntry,
       selectPlacementsAttributes,
       options.preselect !== true,
+      preselectFills,
     );
     // Only the kit writes the marker: a copy from the page, the user attributes or a session attribute never goes out.
     delete selectPlacementsAttributes[PRESELECT_DEFAULTED_ATTRIBUTE];
