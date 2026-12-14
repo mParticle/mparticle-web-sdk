@@ -51,14 +51,20 @@ export interface PreselectHost {
   // attributes, in the order selectPlacements merges them: identities, then filtered attributes, then session
   // attributes. The entry is named by its key, never by the call's identifier, which another entry can share.
   getOutgoingAttributes(attributes: Record<string, unknown>, entryKey?: string): Record<string, unknown>;
+  // The session attributes every call merges in last, over every other source.
+  getLocalSessionAttributes(): Record<string, unknown>;
   // These attributes less those the workspace's attribute filter keeps off a call, so a value the filter removes never
   // names the target page a call goes out under.
   filterAttributes(attributes: Record<string, unknown>): Record<string, unknown>;
   // The defaults that call fills for these attributes, after the workspace's attribute filter.
   getPreselectFills(attributes: Record<string, unknown>, entryKey?: string): Record<string, string> | undefined;
   mappedEmailSha256Key?: string;
+  // The core SDK's hashSha256, which trims and lower-cases as the partner docs say. A core without it hashes nothing.
+  hashSha256?: (value: string) => unknown;
   // Normalized names placementAttributesMapping gives order and payment keys. Never read from the profile.
   perCallMappedNames?: ReadonlySet<string>;
+  // The kit instance whose form email hash this is.
+  formEmailOwner?: object;
 }
 
 // Type names only: the values are shopper PII and these feed diagnostics sent over the network.

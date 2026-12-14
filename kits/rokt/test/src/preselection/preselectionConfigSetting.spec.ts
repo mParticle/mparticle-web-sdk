@@ -392,6 +392,20 @@ describe('parsePreselectionConfigSetting', () => {
     });
   });
 
+  it('parses readEmailInput on an entry whose only email key is the hashed one', () => {
+    const entry = {
+      ...BARE_ENTRY,
+      attributeKeys: ['emailsha256'],
+      identityKeys: ['emailsha256'],
+      readEmailInput: true,
+    };
+    delete (entry as { optionalAttributeKeys?: string[] }).optionalAttributeKeys;
+
+    expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildSetting([entry]))).toEqual({
+      entries: [{ accountId: ACCOUNT_ID, ...entry }],
+    });
+  });
+
   it('parses identityKeys that are listed in attributeKeys', () => {
     const entry = { ...ENTRY, identityKeys: ['email'] };
 
@@ -566,6 +580,46 @@ describe('parsePreselectionConfigSetting', () => {
     ['a non-string host', { ...ENTRY, hosts: [1] }, 'hosts'],
     ['a string checkoutStepIntent', { ...ENTRY, checkoutStepIntent: 'true' }, 'checkoutStepIntent'],
     ['a null checkoutStepIntent', { ...ENTRY, checkoutStepIntent: null }, 'checkoutStepIntent'],
+    [
+      'readEmailInput with no email key',
+      { ...BARE_ENTRY, attributeKeys: ['firstname'], readEmailInput: true },
+      'readEmailInput',
+    ],
+    [
+      'readEmailInput with only an Email key in another casing',
+      { ...BARE_ENTRY, attributeKeys: ['Email', 'emailsha256', 'firstname'], readEmailInput: true },
+      'readEmailInput',
+    ],
+    [
+      'an optional hashed email on a readEmailInput entry',
+      {
+        ...BARE_ENTRY,
+        attributeKeys: ['emailsha256', 'firstname'],
+        optionalAttributeKeys: ['emailsha256'],
+        readEmailInput: true,
+      },
+      'readEmailInput',
+    ],
+    [
+      'an optional hashed email in another casing on a readEmailInput entry',
+      {
+        ...BARE_ENTRY,
+        attributeKeys: ['emailsha256', 'EmailSha256', 'firstname'],
+        optionalAttributeKeys: ['EmailSha256'],
+        readEmailInput: true,
+      },
+      'readEmailInput',
+    ],
+    [
+      'an optional email in another casing on a readEmailInput entry',
+      {
+        ...BARE_ENTRY,
+        attributeKeys: ['email', 'Email', 'firstname'],
+        optionalAttributeKeys: ['Email'],
+        readEmailInput: true,
+      },
+      'readEmailInput',
+    ],
     [
       'an email default on a readEmailInput entry',
       { ...ENTRY, readEmailInput: true, preselectAttributeDefaults: { email: 'x' } },

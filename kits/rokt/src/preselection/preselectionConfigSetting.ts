@@ -370,15 +370,22 @@ function parseEntry(accountId: string, raw: unknown): PreselectionConfigEntry | 
   ) {
     return 'hosts';
   }
+  // The form fills the email key, or on an entry with no email key in any casing, the hashed one.
+  const formEmailKey = attributeKeys.includes('email')
+    ? 'email'
+    : !attributeKeys.some((key) => key.toLowerCase() === 'email') && attributeKeys.includes('emailsha256')
+      ? 'emailsha256'
+      : undefined;
   if (
     readEmailInput !== undefined &&
     (typeof readEmailInput !== 'boolean' ||
-      !attributeKeys.includes('email') ||
-      (isStringArray(optionalAttributeKeys) && optionalAttributeKeys.includes('email')) ||
+      formEmailKey === undefined ||
       // The runtime matches optional keys in any casing, so an 'Email' key would make email optional too.
-      (isStringArray(widenedOptionalKeys) && widenedOptionalKeys.some((key) => key.toLowerCase() === 'email')) ||
+      [optionalAttributeKeys, widenedOptionalKeys].some(
+        (keys) => isStringArray(keys) && keys.some((key) => key.toLowerCase() === formEmailKey),
+      ) ||
       // A default makes its key optional too, and would send a guessed email as the shopper's.
-      (isObject(defaults) && Object.keys(defaults).some((key) => key.toLowerCase() === 'email')))
+      (isObject(defaults) && Object.keys(defaults).some((key) => key.toLowerCase() === formEmailKey)))
   ) {
     return 'readEmailInput';
   }

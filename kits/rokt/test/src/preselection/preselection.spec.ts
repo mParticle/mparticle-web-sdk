@@ -346,6 +346,7 @@ describe('preselection', () => {
           ...withoutPreselectCartGateAttribute(host.accountId, filled, entry),
         };
       },
+      getLocalSessionAttributes: () => ({}),
     };
   });
 
@@ -9132,7 +9133,7 @@ describe('preselection', () => {
       expect(selectPlacementsCalls).toHaveLength(0);
     });
 
-    it('accepts readEmailInput from a setting only on an entry that declares email', () => {
+    it('accepts readEmailInput from a setting only on an entry that declares email or a hashed email', () => {
       const settingFor = (attributeKeys: string[]) =>
         JSON.stringify({
           schemaVersion: 1,
@@ -9143,7 +9144,9 @@ describe('preselection', () => {
       try {
         expect(applyPreselectionConfigSetting(ACCOUNT_ID, settingFor(['email']))).toBeUndefined();
         expect(findPreselectionConfig(ACCOUNT_ID, PATHNAME)?.readEmailInput).toBe(true);
-        expect(applyPreselectionConfigSetting(ACCOUNT_ID, settingFor(['emailsha256']))).toContain('readEmailInput');
+        expect(applyPreselectionConfigSetting(ACCOUNT_ID, settingFor(['emailsha256']))).toBeUndefined();
+        expect(findPreselectionConfig(ACCOUNT_ID, PATHNAME)?.readEmailInput).toBe(true);
+        expect(applyPreselectionConfigSetting(ACCOUNT_ID, settingFor(['firstname']))).toContain('readEmailInput');
         const optionalEmail = JSON.stringify({
           schemaVersion: 1,
           entries: [

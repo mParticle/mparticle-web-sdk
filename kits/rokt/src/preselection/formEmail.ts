@@ -1,3 +1,5 @@
+import { djb2 } from '../utils';
+
 // Many partners identify a guest only after the order, so the email a guest types on the trigger
 // page is the only one there is in time. It fills an unresolved `email` key, or replaces a malformed partner value.
 // Some checkout forms mark the email field type="text", so any text or email input is a candidate,
@@ -187,3 +189,87 @@ export function readFormEmail(): string | undefined {
   return emails.size === 1 && !ambiguous ? emails.values().next().value : undefined;
 }
 
+
+// The hashed key an opted-in entry with no raw email key fills from the form.
+export const HASHED_EMAIL_KEY = 'emailsha256';
+
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+// Web Crypto hashes only asynchronously while a fire reads the form synchronously, so the shopper's committed email is
+// hashed ahead of the fire. The hash is held in memory beside a 32-bit fingerprint of its email in lower case, never
+// the email itself, and the shopper it was committed for, so neither a later edit nor another shopper takes it. A
+// fingerprint shared by two emails would only send a hash the confirmation call can't match, which costs the cached
+// hit. Each kit instance holds its own, so one instance's shopper or identity change never takes another's.
+type HashWaiter = { keep: () => boolean; onHashed: () => void };
+type HashSlots = {
+  held?: { id: number; user: string | null; hash: string };
+  hashing?: { id: number; user: string | null; waiters: HashWaiter[] };
+};
+const slotsByOwner = new WeakMap<object, HashSlots>();
+const SHARED_OWNER = {};
+
+function slotsOf(owner: object): HashSlots {
+  const slots = slotsByOwner.get(owner) ?? {};
+  slotsByOwner.set(owner, slots);
+  return slots;
+}
+
+export function clearFormEmailHash(owner: object = SHARED_OWNER): void {
+  const slots = slotsOf(owner);
+  slots.held = undefined;
+  slots.hashing = undefined;
+}
+
+export function dropFormEmailHashUnlessFor(user: string | null, owner: object = SHARED_OWNER): void {
+  const slots = slotsOf(owner);
+  if (slots.held && slots.held.user !== user) slots.held = undefined;
+  if (slots.hashing && slots.hashing.user !== user) slots.hashing = undefined;
+}
+
+export function readFormEmailHash(
+  email: string,
+  user: string | null,
+  owner: object = SHARED_OWNER,
+): string | undefined {
+  const held = slotsOf(owner).held;
+  return held?.id === djb2(email.toLowerCase()) && held.user === user ? held.hash : undefined;
+}
+
+// Hashes the email for this user unless its hash is held. A digest is kept only if a waiter's keep still allows it when
+// it lands, and those waiters' onHashed run. Only a lower-case SHA-256 hex digest is kept. True while a hash is on its
+// way.
+export function hashFormEmail(
+  email: string,
+  user: string | null,
+  hash: (value: string) => unknown,
+  waiter: HashWaiter,
+  owner: object = SHARED_OWNER,
+): boolean {
+  // Lower-cased here, not left to the hash helper's toLocaleLowerCase, which a Turkish locale maps differently.
+  const key = email.toLowerCase();
+  const id = djb2(key);
+  const slots = slotsOf(owner);
+  if (readFormEmailHash(key, user, owner)) {
+    slots.hashing = undefined;
+    return false;
+  }
+  if (slots.hashing?.id === id && slots.hashing.user === user) {
+    slots.hashing.waiters.push(waiter);
+    return true;
+  }
+  const pending = { id, user, waiters: [waiter] };
+  slots.hashing = pending;
+  const settle = (value: unknown): void => {
+    if (slots.hashing !== pending) return;
+    slots.hashing = undefined;
+    const kept = pending.waiters.filter((each) => each.keep());
+    if (typeof value === 'string' && SHA256_HEX.test(value) && kept.length > 0) {
+      slots.held = { id, user, hash: value };
+      kept.forEach((each) => each.onHashed());
+    }
+  };
+  Promise.resolve()
+    .then(() => hash(key))
+    .then(settle, () => settle(undefined));
+  return true;
+}

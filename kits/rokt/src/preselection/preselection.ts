@@ -38,7 +38,17 @@ import {
   type PaymentFamily,
 } from '../paymentFamily';
 import { djb2, isEmpty, isObject, isString, readOwnValue } from '../utils';
-import { isEmailInput, isMalformedEmail, readFormEmail, scanFormEmails } from './formEmail';
+import {
+  HASHED_EMAIL_KEY,
+  clearFormEmailHash,
+  dropFormEmailHashUnlessFor,
+  hashFormEmail,
+  isEmailInput,
+  isMalformedEmail,
+  readFormEmail,
+  readFormEmailHash,
+  scanFormEmails,
+} from './formEmail';
 import {
   canDispatchPreselection,
   formatIdentityTypes,
@@ -566,6 +576,10 @@ export const PRESELECT_TRIGGER_ATTRIBUTE = 'rokt.preselecttrigger';
 // { key, mpid }. The kit sends that value on the speculative call only, for that user, and never keeps it.
 export const PRESELECT_FORM_EMAIL_OPTION = 'preselectFormEmail';
 
+// Dispatch option naming the entry's required email key when only the session held it at the fire, which the session
+// can lose before the call goes out.
+export const PRESELECT_SESSION_EMAIL_OPTION = 'preselectSessionEmail';
+
 // Dispatch option naming the user an off-entry tap fired for, as { mpid, requireLogin }. The call can wait on identity
 // search or launcher setup, so the kit sends it only if that user is still its user, and still logged in when the
 // fire needed a logged-in shopper.
@@ -863,6 +877,22 @@ function yieldsToQueued(state: PreselectState, host: PreselectHost, event: SDKEv
   );
 }
 
+// A trigger whose call dropped goes back to wait. A newer trigger of no lower priority on its route carries the
+// shopper's latest attributes, so it stays and takes the dropped one's earlier time and intent instead.
+function requeueDroppedTrigger(state: PreselectState, host: PreselectHost, dispatch: PendingPreselectDispatch): void {
+  const index = state.pending.findIndex((entry) => entry.pathname === dispatch.pathname);
+  const existing = state.pending[index];
+  if (!existing || getPendingPriority(dispatch.event) > getPendingPriority(existing.event)) {
+    enqueuePending(state, host, dispatch);
+    return;
+  }
+  state.pending[index] = {
+    ...existing,
+    triggeredAt: earliestTime(existing.triggeredAt, dispatch.triggeredAt),
+    intentSeen: existing.intentSeen ?? dispatch.intentSeen ?? intentKindOf(dispatch.event),
+  };
+}
+
 // Replace rather than accumulate per pathname, so a page that never gets the required
 // attribute doesn't grow state.pending without bound across repeat pageviews.
 function enqueuePending(state: PreselectState, host: PreselectHost, dispatch: PendingPreselectDispatch): void {
@@ -885,8 +915,27 @@ function enqueuePending(state: PreselectState, host: PreselectHost, dispatch: Pe
   state.pending.push(state.lateRefire ? { ...dispatch, lateRefire: true } : dispatch);
 }
 
+// The hashed key counts only on an entry that reads the form, so an entry that doesn't logs its missed lines as before.
 function findEmailAttributeKey(configEntry: PreselectionConfigEntry): string | undefined {
-  return configEntry.attributeKeys.find((key) => key.toLowerCase() === 'email');
+  const keys = configEntry.attributeKeys;
+  return (
+    keys.find((key) => key.toLowerCase() === 'email') ??
+    (configEntry.readEmailInput === true ? keys.find((key) => key.toLowerCase() === HASHED_EMAIL_KEY) : undefined)
+  );
+}
+
+function isHashedEmailKey(emailKey: string): boolean {
+  return emailKey.toLowerCase() === HASHED_EMAIL_KEY;
+}
+
+// Sign-in state is part of the shopper, as the SDK can sign a shopper out and keep the MPID.
+function getFormEmailShopper(host: PreselectHost): string | null {
+  const userId = getUserId(host.filteredUser);
+  return userId === null ? null : `${userId}:${isLoggedIn(host)}`;
+}
+
+export function dropFormEmailHashOfOtherShopper(host: PreselectHost): void {
+  dropFormEmailHashUnlessFor(getFormEmailShopper(host), host.formEmailOwner);
 }
 
 // Why a required email stayed empty, as the missed line reports it. A closed set: nothing from the page.
@@ -900,25 +949,33 @@ type EmailMissReason =
   | 'untrusted_fill'
   | 'uncommitted_fill'
   | 'unseen_fill'
+  | 'unhashed'
   | 'no_field';
 
-// Whether the partner supplies the shopper's email anywhere, including on the unfiltered user: an email
-// filtered from this connection is one the partner chose not to share, so the form must not stand in.
-// A hashed or encrypted email (emailsha256, the identity mapped to it, or any of them plus enc) counts, in any casing.
-// A raw email under the email key counts only where rawEmailCounts says so.
+// Whether the partner supplies the shopper's email anywhere, including on the unfiltered user and in the session
+// attributes every call merges in last: an email filtered from this connection is one the partner chose not to share,
+// so the form must not stand in. A session value under the entry's own email key replaces the form's on the wire, so
+// only the session's other email keys could go out beside the form's and disagree with it.
+// A raw, hashed or encrypted email (email, emailsha256, the identity mapped to it, or any of them plus enc) counts, in
+// any casing, whichever of them the entry takes. A value under the entry's own email key counts only where
+// rawEmailCounts says so. A session value under that key replaces the form's on the wire, so it keeps the form unread
+// but need not drop a call whose form email it replaces.
 export function hasPartnerEmail(
   host: PreselectHost,
   emailKey: string,
   eventAttributes: Record<string, unknown> = {},
   rawEmailCounts: (value: unknown) => boolean = () => true,
+  sessionOwnKeyCounts = true,
 ): boolean {
   const rawEmailKey = emailKey.toLowerCase();
   const emailKeys = new Set(
-    [emailKey, 'emailsha256', host.mappedEmailSha256Key]
+    [emailKey, 'email', 'emailsha256', host.mappedEmailSha256Key]
       .filter((key): key is string => isString(key) && key !== '')
       .flatMap((key) => [key.toLowerCase(), key.toLowerCase() + ENCRYPTED_KEY_SUFFIX]),
   );
   const currentUser = host.getCurrentUser();
+  const sessionAttributes = { ...host.getLocalSessionAttributes() };
+  if (!sessionOwnKeyCounts) delete sessionAttributes[emailKey];
   const sources: Array<Record<string, unknown>> = [
     eventAttributes,
     host.userAttributes,
@@ -926,6 +983,7 @@ export function hasPartnerEmail(
     host.getUserIdentities(),
     currentUser?.getAllUserAttributes?.() ?? {},
     (currentUser?.getUserIdentities?.().userIdentities as Record<string, unknown> | undefined) ?? {},
+    sessionAttributes,
   ];
   return sources.some((source) =>
     Object.keys(source).some((key) => {
@@ -967,6 +1025,7 @@ function whyFormEmailUnreadable(
     !host.isPreselectionPrivacyAllowed() ||
     host.isTargetingDisabled()
   ) {
+    clearFormEmailHash(host.formEmailOwner);
     return 'privacy_blocked';
   }
   if (host.isEmailIdentityFiltered()) return 'email_filtered';
@@ -983,7 +1042,8 @@ function describeMissingEmail(
   const unreadable = whyFormEmailUnreadable(host, configEntry, emailKey, event.EventAttributes ?? {});
   if (unreadable) return unreadable;
   const { emails, ambiguous, unfilled } = scanFormEmails(true);
-  return emails.size > 1 || ambiguous ? 'multiple_emails' : (unfilled ?? 'no_field');
+  if (emails.size > 1 || ambiguous) return 'multiple_emails';
+  return emails.size === 1 && isHashedEmailKey(emailKey) ? 'unhashed' : (unfilled ?? 'no_field');
 }
 
 // The change listener's test. A dispatch queued on this route must be one the form may fill, judged with
@@ -995,14 +1055,21 @@ export function isReadableFormEmailChange(state: PreselectState, host: Preselect
   const emailKey = configEntry && findEmailAttributeKey(configEntry);
   return (
     !!emailKey &&
-    state.pending.some(
-      (entry) =>
-        entry.pathname === pathname &&
-        !whyFormEmailUnreadable(host, configEntry, emailKey, entry.event.EventAttributes ?? {}),
+    getTriggersOnRoute(state, pathname).length > 0 &&
+    getTriggersOnRoute(state, pathname).every(
+      (entry) => !whyFormEmailUnreadable(host, configEntry, emailKey, entry.event.EventAttributes ?? {}),
     ) &&
     event.isTrusted === true &&
     isEmailInput(event.target)
   );
+}
+
+// The triggers waiting on the route, the page view held for its delay outside the queue included. The form is hashed
+// or read again on a change only when every one of them allows it, as the value may go to any of them; a fire still
+// judges its own event.
+function getTriggersOnRoute(state: PreselectState, pathname: string): Array<{ event: SDKEvent }> {
+  const held = state.scheduledDispatch?.pathname === pathname ? [state.scheduledDispatch] : [];
+  return [...held, ...state.pending.filter((entry) => entry.pathname === pathname)];
 }
 
 // The email key the form filled, and whether a partner value it superseded was there.
@@ -1019,21 +1086,85 @@ function fillEmailFromForm(
 ): FormEmailFill | undefined {
   const emailKey = findEmailAttributeKey(configEntry);
   if (!emailKey) return undefined;
+  const hashed = isHashedEmailKey(emailKey);
   const partnerValue = readOwnValue(collected, emailKey);
   const replacing = !isEmpty(partnerValue);
   const eventAttributes = event.EventAttributes ?? {};
   if (
-    (replacing && !(isString(partnerValue) && isMalformedEmail(partnerValue))) ||
+    // A partner's hash never looks like an email, so it would read as malformed: it is never replaced.
+    (replacing && (hashed || !(isString(partnerValue) && isMalformedEmail(partnerValue)))) ||
     whyFormEmailUnreadable(host, configEntry, emailKey, eventAttributes, replacing ? rawEmailOutranks() : undefined)
   ) {
     return undefined;
   }
   const email = readFormEmail();
-  if (!email) {
+  const value = email && hashed ? readFormEmailHash(email, getFormEmailShopper(host), host.formEmailOwner) : email;
+  if (!value) {
     return undefined;
   }
-  collected[emailKey] = email;
+  collected[emailKey] = value;
   return { key: emailKey, replaced: replacing };
+}
+
+// Hashes the shopper's committed form email for an opted-in entry that takes it hashed, for the shopper it was
+// committed for. The read's own gates run as the queue's retry judges them, with each trigger queued on this route, and
+// again when the digest lands, so a digest is dropped if the shopper changed or the form may no longer be read.
+// onHashed runs once a new hash is ready. True while a hash is on its way.
+export function prepareFormEmailHash(
+  state: PreselectState,
+  host: PreselectHost,
+  event: Event,
+  onHashed: () => void,
+): boolean {
+  const pathname = window.location.pathname;
+  const configEntry = findPreselectionConfig(host.accountId, pathname);
+  const emailKey = configEntry && findEmailAttributeKey(configEntry);
+  const hash = host.hashSha256;
+  const shopper = getFormEmailShopper(host);
+  const readable = (current: PreselectHost): boolean => {
+    // A launcher that turned pre-selection off fires nothing here, so nothing is read for it.
+    if (current.isKitReady() && !current.isPreselectionEnabled()) return false;
+    const queued = getTriggersOnRoute(state, pathname);
+    const unreadable = (eventAttributes?: Record<string, unknown>) =>
+      whyFormEmailUnreadable(current, configEntry!, emailKey!, eventAttributes);
+    return queued.length === 0
+      ? !unreadable()
+      : queued.every((entry) => !unreadable(entry.event.EventAttributes ?? {}));
+  };
+  if (
+    !emailKey ||
+    !isHashedEmailKey(emailKey) ||
+    !hash ||
+    event.isTrusted !== true ||
+    !readable(host) ||
+    !isEmailInput(event.target)
+  ) {
+    return false;
+  }
+  const email = readFormEmail();
+  const keep = (): boolean => {
+    const current = host.getCurrentHost();
+    return getFormEmailShopper(current) === shopper && readable(current);
+  };
+  return !!email && hashFormEmail(email, shopper, hash, { keep, onHashed }, host.formEmailOwner);
+}
+
+// Whether a waiting call's form email hash is still the one held for this shopper's email in the form, so an address
+// the shopper withdrew or changed during the wait never goes out hashed. The form is read again only under the read's
+// own gates on the route of the entry the call fired for; a call whose entry, route or gates no longer allow it drops.
+// Raw form emails keep their own send-time checks.
+export function isFormEmailHashCurrent(
+  host: PreselectHost,
+  emailKey: string,
+  value: unknown,
+  firedEntry: PreselectionConfigEntry | undefined,
+): boolean {
+  if (!isHashedEmailKey(emailKey)) return true;
+  const configEntry = findPreselectionConfig(host.accountId, window.location.pathname);
+  if (!configEntry || configEntry !== firedEntry) return false;
+  if (whyFormEmailUnreadable(host, configEntry, emailKey)) return false;
+  const email = readFormEmail();
+  return !!email && readFormEmailHash(email, getFormEmailShopper(host), host.formEmailOwner) === value;
 }
 
 // An opted-in entry requires email, so its guests pass the identity gate and wait on the email itself
@@ -1182,9 +1313,59 @@ function collectAttributes(
 
   return {
     collected,
-    missingKeys: getMissingRequiredAttributeKeys(host, configEntry, collected),
+    missingKeys: getMissingKeysWithSessionEmail(host, configEntry, collected),
     formEmail,
   };
+}
+
+function getMissingKeysWithSessionEmail(
+  host: PreselectHost,
+  configEntry: PreselectionConfigEntry,
+  attributes: Record<string, unknown>,
+): string[] {
+  const required = { ...attributes };
+  fillSessionEmail(configEntry, required, host.getLocalSessionAttributes());
+  return getMissingRequiredAttributeKeys(host, configEntry, required);
+}
+
+// Whether the call still lacks a required key, judged on the tab as it is when the call goes out.
+export function isRequiredKeyMissing(
+  host: PreselectHost,
+  configEntry: PreselectionConfigEntry | undefined,
+  attributes: Record<string, unknown>,
+  key: string,
+): boolean {
+  return configEntry
+    ? getMissingRequiredAttributeKeys(host, configEntry, attributes).includes(key)
+    : isEmpty(readOwnValue(attributes, key));
+}
+
+function findSessionOnlyEmailKey(
+  host: PreselectHost,
+  configEntry: PreselectionConfigEntry,
+  attributes: Record<string, unknown>,
+): string | undefined {
+  const emailKey = configEntry.readEmailInput === true ? findEmailAttributeKey(configEntry) : undefined;
+  return emailKey &&
+    getMissingRequiredAttributeKeys(host, configEntry, attributes).includes(emailKey) &&
+    !isEmpty(readValueInAnyCasing(host.getLocalSessionAttributes(), emailKey))
+    ? emailKey
+    : undefined;
+}
+
+// An entry that reads the form counts a session email as the partner's, which keeps the form out, so the session's
+// value under the entry's email key, in any casing, stands in for that key. It is never collected, which the kit would
+// cache past the session's end: the fire counts it, and the call reads it again from the session it goes out with.
+export function fillSessionEmail(
+  configEntry: PreselectionConfigEntry | undefined,
+  attributes: Record<string, unknown>,
+  sessionAttributes: Record<string, unknown>,
+  replace = false,
+): void {
+  const emailKey = configEntry?.readEmailInput === true ? findEmailAttributeKey(configEntry) : undefined;
+  if (!emailKey || (!replace && !isEmpty(readOwnValue(attributes, emailKey)))) return;
+  const sessionEmail = readValueInAnyCasing(sessionAttributes, emailKey);
+  if (!isEmpty(sessionEmail)) attributes[emailKey] = sessionEmail;
 }
 
 // Undoes what a fire recorded before its call went out, for a call that throws, rejects or is dropped.
@@ -1193,6 +1374,13 @@ const preselectRollbacks = new WeakMap<object, () => void>();
 // The rollback for the options a fire passed to selectPlacements, for the kit to run if it drops the call.
 export function getPreselectRollback(options: object): (() => void) | undefined {
   return preselectRollbacks.get(options);
+}
+
+const sessionEmailRequeues = new WeakMap<object, () => void>();
+
+// Puts a live trigger back to wait for its email when the session email its call counted ended before it went out.
+export function getPreselectSessionEmailRequeue(options: object): (() => void) | undefined {
+  return sessionEmailRequeues.get(options);
 }
 
 export function dispatchPreselect(
@@ -1403,6 +1591,7 @@ function fireDispatch(
   // A tap's dispatch sent again for a payment pick that landed just after it. Its fired line takes its own reason, so
   // fire counts by reason stay one per tap.
   lateRefire = false,
+  requeue?: () => void,
 ): boolean {
   // Checked here, where every live, replayed and recovered dispatch converges, so no entry point can
   // bypass a noTargeting, do-not-share-or-sell or Global Privacy Control opt-out, a user opt-out or a
@@ -1516,8 +1705,9 @@ function fireDispatch(
       restorePreselectFired(accountId, identifier, previous, attributesDigest),
     );
   };
+  const sessionEmailKey = configEntry ? findSessionOnlyEmailKey(host, configEntry, attributes) : undefined;
   // Added after the digest, so the trigger kind never splits the dedupe above.
-  dispatchPreselect(host, {
+  const options = {
     attributes: { ...attributes, [PRESELECT_TRIGGER_ATTRIBUTE]: trigger },
     preselect: true,
     identifier: callIdentifier,
@@ -1537,7 +1727,10 @@ function fireDispatch(
     ...(offEntry
       ? { [PRESELECT_BOUND_USER_OPTION]: { mpid: getUserId(host.filteredUser), requireLogin: offEntry.requireLogin } }
       : {}),
-  }, rollback);
+    ...(sessionEmailKey ? { [PRESELECT_SESSION_EMAIL_OPTION]: sessionEmailKey } : {}),
+  };
+  if (sessionEmailKey && requeue) sessionEmailRequeues.set(options, requeue);
+  dispatchPreselect(host, options, rollback);
   return true;
 }
 
@@ -1622,7 +1815,7 @@ export function maybeFirePersistedPreselect(state: PreselectState, host: Presele
   }
 
   const attributes = removeLegacyPersistenceDeniedAttributes(persisted.attributes);
-  const missingKeys = getMissingRequiredAttributeKeys(host, configEntry, attributes);
+  const missingKeys = getMissingKeysWithSessionEmail(host, configEntry, attributes);
   if (missingKeys.length > 0) {
     for (const key of missingKeys) {
       logOutcome(host, 'missed', `missing_persisted_attribute:${key}`, preselectVariantDetail(host));
@@ -2122,6 +2315,7 @@ function resolveAndDispatch(
     intentKind ? state.intentSource : undefined,
     undefined,
     state.lateRefire === true,
+    () => requeueDroppedTrigger(state, host, { ...trigger, waitingFor: 'attribute' }),
   );
   // Only a dispatch whose attributes are now active guards later intent; a held-off repeat event must
   // not replace the record of the richer call it was held off by.

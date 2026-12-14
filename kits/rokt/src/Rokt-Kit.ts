@@ -77,6 +77,13 @@ import {
   handlePreselectPaymentPick,
   recordPreselectIntentPath,
   isReadableFormEmailChange,
+  prepareFormEmailHash,
+  isFormEmailHashCurrent,
+  dropFormEmailHashOfOtherShopper,
+  fillSessionEmail,
+  getPreselectSessionEmailRequeue,
+  isRequiredKeyMissing,
+  PRESELECT_SESSION_EMAIL_OPTION,
   recordShopperInput,
   hasEmailInputEntry,
   hasPartnerEmail,
@@ -94,6 +101,7 @@ import {
   isAutoClickEvent,
 } from './preselection/preselection';
 import type { PreselectionConfigEntry } from './preselection/preselectionConfig';
+import { clearFormEmailHash } from './preselection/formEmail';
 import { clearPendingPreselect, removeLegacyPendingPreselects } from './preselection/pendingPreselectStorage';
 import { clearActivePreselects, removeLegacyActivePreselects } from './preselection/activePreselectStorage';
 import { clearPreselectArrivals, forgetPreselectCartAdd } from './preselection/preselectArrivalStorage';
@@ -1230,6 +1238,7 @@ class RoktKit implements KitInterface {
       accountId: this.accountId,
       filteredUser: this.filters.filteredUser,
       userAttributes: this.userAttributes,
+      formEmailOwner: this,
       isKitReady: () => this.isKitReady(),
       isPreselectionEnabled: () => this.isPreselectionEnabled(),
       getPreselectVariant: () => this.launcher?.preselectVariant,
@@ -1243,6 +1252,7 @@ class RoktKit implements KitInterface {
       isTargetingDisabled: () => this.isTargetingDisabledNow(),
       getUserIdentities: () => this.returnUserIdentities(this.filters.filteredUser),
       getOutgoingAttributes: (attributes, entryKey) => this.getOutgoingPreselectAttributes(attributes, entryKey),
+      getLocalSessionAttributes: () => this.returnLocalSessionAttributes(),
       filterAttributes: (attributes) => this.filterPreselectAttributes(attributes),
       getPreselectFills: (attributes, entryKey) => this.buildPreselectAttributeDefaults(entryKey, attributes),
       mappedEmailSha256Key: this._mappedEmailSha256Key,
@@ -1251,7 +1261,13 @@ class RoktKit implements KitInterface {
       isCheckoutIntentActive: () => this.isCheckoutIntentActive(),
       isLinkIntentWithheld: () => this.isLinkIntentWithheld(),
       isEmailIdentityFiltered: () => this.isEmailIdentityFiltered(),
+      hashSha256: this.coreHashSha256(),
     };
+  }
+
+  private coreHashSha256(): ((value: string) => unknown) | undefined {
+    const rokt = mp().Rokt as unknown as { hashSha256?: (value: string) => unknown } | undefined;
+    return isFunction(rokt?.hashSha256) ? (value) => rokt!.hashSha256!(value) : undefined;
   }
 
   private flushPendingPreselectDispatches(): void {
@@ -1516,8 +1532,14 @@ class RoktKit implements KitInterface {
     this._preselectEmailInputListener = (event: Event): void => {
       this.refreshConsentPrivacy();
       recordShopperInput(event);
+      if (event.type !== 'change') return;
+      // An email the entry takes hashed retries the queue once its hash is ready, not before.
+      const hashing = prepareFormEmailHash(this._preselectState, this.buildPreselectHost(), event, () => {
+        this.refreshConsentPrivacy();
+        if (this._preselectState.pending.length > 0) this.flushPendingPreselectDispatches();
+      });
       if (
-        event.type === 'change' &&
+        !hashing &&
         this._preselectState.pending.length > 0 &&
         isReadableFormEmailChange(this._preselectState, this.buildPreselectHost(), event)
       ) {
@@ -1570,19 +1592,23 @@ class RoktKit implements KitInterface {
   }
 
   // A call carrying a form email can wait on identity search or launcher setup. A skipped one costs only
-  // the cached hit, so it goes out only if nothing changed: same user, still allowed, and no partner
-  // email has appeared, filtered or not; for a form email that replaced a malformed one, a malformed raw email or the
-  // same address doesn't count.
+  // the cached hit, so it goes out only if nothing changed: same user, still allowed, no partner email has appeared,
+  // filtered or not, and a hashed form email still the form's; for a form email that replaced a malformed one, a
+  // malformed raw email or the same address doesn't count.
   private getFormEmailDropCause(
     emailKey: string,
     formEmailMpid: unknown,
+    outgoingEmail: unknown,
     replacingFormEmail: string | undefined,
+    firedEntry: PreselectionConfigEntry | undefined,
   ): string | undefined {
     if (!this.isForwardingAllowed()) return 'forwarding_disallowed';
     if (this.isTargetingDisabledNow() || !this.isPreselectionPrivacyAllowedNow()) return 'privacy_signal';
     if (String(this.filters?.filteredUser?.getMPID?.() ?? '') !== String(formEmailMpid ?? '')) return 'user_changed';
     const rawEmailCounts = replacingFormEmail === undefined ? undefined : rawEmailOutranks(replacingFormEmail);
-    if (hasPartnerEmail(this.buildPreselectHost(), emailKey, {}, rawEmailCounts)) return 'partner_email';
+    const host = this.buildPreselectHost();
+    if (hasPartnerEmail(host, emailKey, {}, rawEmailCounts, false)) return 'partner_email';
+    if (!isFormEmailHashCurrent(host, emailKey, outgoingEmail, firedEntry)) return 'form_changed';
     return undefined;
   }
 
@@ -2396,6 +2422,7 @@ class RoktKit implements KitInterface {
     this.refreshConsentPrivacy();
     const filteredUser = user as FilteredUser;
     this.filters.filteredUser = filteredUser;
+    dropFormEmailHashOfOtherShopper(this.buildPreselectHost());
     this._workspaceSearchInFlightPromise = this.search(filteredUser);
     const result = this.handleIdentityComplete(user, 'onUserIdentified');
     // onUserIdentified fires for every identity op (identify/login/logout/modify)
@@ -2620,6 +2647,21 @@ class RoktKit implements KitInterface {
     };
   }
 
+  private withPreselectSessionEmail(
+    options: Record<string, unknown>,
+    firedEntry: PreselectionConfigEntry | undefined,
+  ): Record<string, unknown> {
+    const sessionAttributes = this.returnLocalSessionAttributes();
+    // The wire merges the session last, so its email under the entry's key, in any casing, is one the new user must
+    // hold.
+    const attributes = {
+      ...(isObject(options.attributes) ? options.attributes : {}),
+      ...(firedEntry?.readEmailInput === true ? sessionAttributes : {}),
+    };
+    fillSessionEmail(firedEntry, attributes, sessionAttributes, true);
+    return attributes;
+  }
+
   private isStillCurrentUser(mpid: string, requireLogin: boolean): boolean {
     const currentUser = mp().Identity?.getCurrentUser?.() as FilteredUser | null | undefined;
     return (
@@ -2701,8 +2743,10 @@ class RoktKit implements KitInterface {
     this.refreshConsentPrivacy();
     // Undoes the fire's records if this call is dropped below.
     const rollback = options ? getPreselectRollback(options) : undefined;
+    const requeueForLostSessionEmail = options ? getPreselectSessionEmailRequeue(options) : undefined;
     // Privacy or consent may change while selectPlacements waits for a search or launcher recreation.
     if (options?.preselect === true && !canDispatchPreselection(this.buildPreselectHost())) {
+      clearFormEmailHash(this);
       rollback?.();
       return undefined;
     }
@@ -2714,7 +2758,17 @@ class RoktKit implements KitInterface {
     const transientOption = options?.[PRESELECT_FORM_EMAIL_OPTION];
     const boundUserOption = options?.[PRESELECT_BOUND_USER_OPTION];
     const firedEntryOption = options?.[PRESELECT_ENTRY_OPTION];
+    // A speculative call takes its defaults and cache keys from the entry that fired it, named by the fire, never
+    // matched again on its identifier, which another entry's target value can equal.
+    const firedEntryKey = isString(firedEntryOption)
+      ? firedEntryOption
+      : isString(options?.identifier)
+        ? options.identifier
+        : undefined;
+    const firedEntry = options?.preselect === true ? this.findFiredEntry(firedEntryKey) : undefined;
+    const sessionEmailKey = options?.preselect === true ? options[PRESELECT_SESSION_EMAIL_OPTION] : undefined;
     const dispatchOptions = { ...options };
+    delete dispatchOptions[PRESELECT_SESSION_EMAIL_OPTION];
     delete dispatchOptions[PRESELECT_FORM_EMAIL_OPTION];
     delete dispatchOptions[PRESELECT_BOUND_USER_OPTION];
     delete dispatchOptions[PRESELECT_ENTRY_OPTION];
@@ -2745,7 +2799,9 @@ class RoktKit implements KitInterface {
     if (
       callTimeUser &&
       userChanged &&
-      !this.mayGoOutForNewUser(callTimeUser, isObject(options.attributes) ? options.attributes : {})
+      // A session email only ever adds a check: it is the page's, not proof the queued attributes are the new user's.
+      (!this.mayGoOutForNewUser(callTimeUser, isObject(options.attributes) ? options.attributes : {}) ||
+        !this.mayGoOutForNewUser(callTimeUser, this.withPreselectSessionEmail(options, firedEntry)))
     ) {
       if (options.preselect === true) {
         return this.dropPreselect(rollback, callTimeUser.loggedIn ? 'logged_in_dropped' : 'user_changed_dropped');
@@ -2762,7 +2818,13 @@ class RoktKit implements KitInterface {
     if (formEmailKey) {
       const outgoingEmail = readOwnValue((options.attributes as Record<string, unknown>) || {}, formEmailKey);
       const replacingFormEmail = formEmail!.replaced === true && isString(outgoingEmail) ? outgoingEmail : undefined;
-      const dropCause = this.getFormEmailDropCause(formEmailKey, formEmail!.mpid, replacingFormEmail);
+      const dropCause = this.getFormEmailDropCause(
+        formEmailKey,
+        formEmail!.mpid,
+        outgoingEmail,
+        replacingFormEmail,
+        firedEntry,
+      );
       if (dropCause) {
         return this.dropPreselect(rollback, 'form_email_dropped', { cause: dropCause });
       }
@@ -2821,9 +2883,6 @@ class RoktKit implements KitInterface {
     const mpDeviceId = this.readMpDeviceId();
 
     const identifier = typeof options.identifier === 'string' ? options.identifier : undefined;
-    // A speculative call takes its defaults and cache keys from the entry that fired it, named by the fire, never
-    // matched again on its identifier, which another entry's target value can equal.
-    const firedEntryKey = isString(firedEntryOption) ? firedEntryOption : identifier;
     // A target page's own call is matched on the saved user attributes under the call's own, so a target value the
     // shopper's saved attributes hold finds the entry its early call went out for, and the call's cache keys meet that
     // call's cached result. The view is built once, after the workspace's attribute filter, and both the cache keys and
@@ -2862,6 +2921,9 @@ class RoktKit implements KitInterface {
       ...(mpDeviceId ? { [MPARTICLE_DEVICE_ID_KEY]: mpDeviceId } : {}),
       mpid,
     };
+    if (options.preselect === true) {
+      fillSessionEmail(firedEntry, selectPlacementsAttributes, sessionAttributes);
+    }
     // The key can also arrive through partner, user or session attributes, which the kit's own value no longer
     // overwrites under the flag.
     if (this.isDeviceIdDisabled()) {
@@ -2880,6 +2942,20 @@ class RoktKit implements KitInterface {
       !hasPreselectEmail(selectPlacementsAttributes, this._mappedEmailSha256Key)
     ) {
       return this.dropPreselect(rollback, 'no_strict_email', { cause: 'lost_before_dispatch' });
+    }
+    if (
+      isString(sessionEmailKey) &&
+      isRequiredKeyMissing(this.buildPreselectHost(), firedEntry, selectPlacementsAttributes, sessionEmailKey)
+    ) {
+      this.dropPreselect(
+        rollback,
+        isString(trigger) && trigger.indexOf('recovered|') === 0
+          ? `missing_persisted_attribute:${sessionEmailKey}`
+          : `missing_attribute:${sessionEmailKey}`,
+        { cause: 'lost_before_dispatch' },
+      );
+      requeueForLostSessionEmail?.();
+      return undefined;
     }
 
     const cacheIdentityKeys = getPreselectCacheIdentityKeys(

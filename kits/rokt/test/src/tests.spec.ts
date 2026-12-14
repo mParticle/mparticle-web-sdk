@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import packageJson from '../../package.json';
 const packageVersion = packageJson.version;
 import '../../src/Rokt-Kit';
@@ -17,7 +18,12 @@ import {
 } from '../../src/storage';
 import { PRESELECTION_CONFIG, type PreselectionConfigEntry } from '../../src/preselection/preselectionConfig';
 import { applyPreselectionConfigSetting } from '../../src/preselection/preselection';
-import { ANY_TAB_TRIGGER_TTL_MS, wasPreselectCartAdded } from '../../src/preselection/preselectArrivalStorage';
+import { dropFormEmailHashUnlessFor } from '../../src/preselection/formEmail';
+import {
+  ANY_TAB_TRIGGER_TTL_MS,
+  wasPreselectCartAdded,
+  wasPreselectFiredRecently,
+} from '../../src/preselection/preselectArrivalStorage';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -15677,6 +15683,1226 @@ describe('Rokt Forwarder', () => {
           text.remove();
           flushSpy.mockRestore();
         }
+      });
+    });
+
+    describe('an email typed for an entry that takes it hashed', () => {
+      // The documented example: trimmed and lower-cased, then SHA-256 as lower-case hex.
+      const DOCUMENTED_EMAIL = 'Jane.Doe@Example.com';
+      const DOCUMENTED_HASH = '86e0b9e56c17cc4d12387e1949b85053fbe73bc3ce5a1188713a9d300cc6133d';
+      const sha256Hex = (value: string) => createHash('sha256').update(value.trim().toLowerCase()).digest('hex');
+
+      let input: HTMLInputElement;
+      let hashSha256: ReturnType<typeof vi.fn>;
+
+      const armEntry = async (entry: Partial<PreselectionConfigEntry> = {}, ...others: PreselectionConfigEntry[]) => {
+        PRESELECTION_CONFIG.push(
+          {
+            accountId: PRESELECT_ACCOUNT_ID,
+            pathname: PRESELECT_PATHNAME,
+            targetPageIdentifier: PRESELECT_TARGET_PAGE_IDENTIFIER,
+            attributeKeys: ['emailsha256'],
+            identityKeys: ['emailsha256'],
+            readEmailInput: true,
+            ...entry,
+          },
+          ...others,
+        );
+        // Re-run init so the account arms its listeners with the entries above in place.
+        (window as any).mParticle.Rokt.attachKitCalled = false;
+        await (window as any).mParticle.forwarder.init(
+          { accountId: PRESELECT_ACCOUNT_ID },
+          reportService.cb,
+          true,
+          null,
+          {},
+        );
+        await waitForCondition(() => (window as any).mParticle.Rokt.attachKitCalled);
+        (window as any).mParticle.forwarder.launcher = {
+          enablePreselection: true,
+          selectPlacements: (options: any) => selectPlacementsCalls.push(options),
+        };
+      };
+
+      beforeEach(() => {
+        // Mirrors the core SDK's hashSha256.
+        hashSha256 = vi.fn(async (value: unknown) =>
+          createHash('sha256').update(String(value).trim().toLocaleLowerCase()).digest('hex'),
+        );
+        (window as any).mParticle.Rokt.hashSha256 = hashSha256;
+        (window as any).mParticle.Rokt.filters.filteredUser = {
+          getMPID: () => '123',
+          getUserIdentities: () => ({ userIdentities: {} }),
+        };
+        (window as any).mParticle._getActiveForwarders = () => [(window as any).mParticle.forwarder];
+        input = document.createElement('input');
+        input.type = 'email';
+        document.body.appendChild(input);
+      });
+
+      afterEach(() => {
+        input.remove();
+      });
+
+      const shopperChange = (target: EventTarget) =>
+        (window as any).mParticle.forwarder._preselectEmailInputListener({ type: 'change', isTrusted: true, target });
+
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+      // The shopper commits an email and its hash is held, with no call queued.
+      const holdHash = async (email: string) => {
+        input.value = email;
+        shopperChange(input);
+        await waitForCondition(() => hashSha256.mock.calls.some(([value]) => value === email.toLowerCase()));
+        await settle();
+      };
+
+      // A call the form filled that waited, as it reaches selectPlacements after an identity search.
+      const sendWaitingCall = (email: string) =>
+        (window as any).mParticle.forwarder.selectPlacements({
+          identifier: PRESELECT_TARGET_PAGE_IDENTIFIER,
+          preselect: true,
+          attributes: { emailsha256: sha256Hex(email) },
+          preselectFormEmail: { key: 'emailsha256', mpid: '123' },
+        });
+
+      it('fills emailsha256 with the hash of the typed email once it is ready', async () => {
+        await armEntry();
+        firePreselectPageview();
+        expect((window as any).mParticle.forwarder._preselectState.pending).toHaveLength(1);
+
+        input.value = DOCUMENTED_EMAIL;
+        shopperChange(input);
+
+        await waitForCondition(() => selectPlacementsCalls.length > 0);
+        expect(selectPlacementsCalls).toHaveLength(1);
+        expect(selectPlacementsCalls[0].attributes.emailsha256).toBe(DOCUMENTED_HASH);
+        expect(selectPlacementsCalls[0].attributes.email).toBeUndefined();
+      });
+
+      it('sends, caches, stores and logs no raw email', async () => {
+        await armEntry();
+        const diagnostics = vi.spyOn(forwarder().loggingService, 'logPlacementDiagnostic');
+        firePreselectPageview();
+
+        input.value = 'Guest.Hashed@Example.com';
+        shopperChange(input);
+        await waitForCondition(() => selectPlacementsCalls.length > 0);
+
+        const raw = /guest\.hashed@example\.com/i;
+        const stored = [window.localStorage, window.sessionStorage]
+          .flatMap((storage) => Array.from({ length: storage.length }, (_, i) => storage.getItem(storage.key(i)!)))
+          .join('|');
+        expect(selectPlacementsCalls[0].attributes.emailsha256).toBe(sha256Hex('guest.hashed@example.com'));
+        expect(JSON.stringify(selectPlacementsCalls)).not.toMatch(raw);
+        expect(JSON.stringify(forwarder().userAttributes)).not.toMatch(raw);
+        expect(forwarder().userAttributes.emailsha256).toBeUndefined();
+        expect(stored).not.toMatch(raw);
+        expect(JSON.stringify(diagnostics.mock.calls)).not.toMatch(raw);
+        diagnostics.mockRestore();
+      });
+
+      it('fills nothing when the entry does not read the form', async () => {
+        (window as any).mParticle.Rokt.filters.filteredUser = {
+          getMPID: () => '123',
+          getUserIdentities: () => ({ userIdentities: { customerid: 'customer-1' } }),
+        };
+        // Another entry on the account reads the form, so the field is still recorded.
+        await armEntry(
+          { readEmailInput: false },
+          {
+            accountId: PRESELECT_ACCOUNT_ID,
+            pathname: '/another-entry',
+            targetPageIdentifier: 'another-target',
+            attributeKeys: ['email'],
+            readEmailInput: true,
+          },
+        );
+        firePreselectPageview();
+
+        input.value = 'guest.off@example.com';
+        shopperChange(input);
+        firePreselectPageview();
+        await settle();
+
+        expect(hashSha256).not.toHaveBeenCalled();
+        expect(selectPlacementsCalls).toHaveLength(0);
+      });
+
+      it('leaves emailsha256 alone when the entry also takes the raw email', async () => {
+        await armEntry({ attributeKeys: ['email', 'emailsha256'], optionalAttributeKeys: ['emailsha256'] });
+        firePreselectPageview();
+
+        input.value = 'guest.raw@example.com';
+        shopperChange(input);
+
+        await waitForCondition(() => selectPlacementsCalls.length > 0);
+        expect(selectPlacementsCalls[0].attributes.email).toBe('guest.raw@example.com');
+        expect(selectPlacementsCalls[0].attributes.emailsha256).toBeUndefined();
+        expect(hashSha256).not.toHaveBeenCalled();
+      });
+
+      it('never replaces a hashed email the partner supplies', async () => {
+        await armEntry();
+        input.value = 'guest.partner@example.com';
+        shopperChange(input);
+        await waitForCondition(() => hashSha256.mock.calls.length > 0);
+        await settle();
+
+        const partnerHash = sha256Hex('partner.supplied@example.com');
+        forwarder().userAttributes = { emailsha256: partnerHash };
+        firePreselectPageview();
+
+        await waitForCondition(() => selectPlacementsCalls.length > 0);
+        expect(selectPlacementsCalls[0].attributes.emailsha256).toBe(partnerHash);
+        expect(selectPlacementsCalls[0].preselectFormEmail).toBeUndefined();
+      });
+
+      it('takes the hash of the email the form holds now, never an earlier one', async () => {
+        await armEntry();
+        firePreselectPageview();
+
+        input.value = 'first.try@example.com';
+        shopperChange(input);
+        input.value = 'second.try@example.com';
+        shopperChange(input);
+
+        await waitForCondition(() => selectPlacementsCalls.length > 0);
+        await settle();
+        expect(selectPlacementsCalls).toHaveLength(1);
+        expect(selectPlacementsCalls[0].attributes.emailsha256).toBe(sha256Hex('second.try@example.com'));
+      });
+
+      it('waits for the hash when the fire reads the form before it is ready', async () => {
+        await armEntry();
+        const diagnostics = vi.spyOn(forwarder().loggingService, 'logPlacementDiagnostic');
+
+        input.value = 'quick.submit@example.com';
+        shopperChange(input);
+        firePreselectPageview();
+
+        expect(selectPlacementsCalls).toHaveLength(0);
+        expect(diagnostics).toHaveBeenCalledWith(
+          expect.objectContaining({ message: expect.stringContaining('[email_reason=unhashed]') }),
+        );
+        await waitForCondition(() => selectPlacementsCalls.length > 0);
+        expect(selectPlacementsCalls[0].attributes.emailsha256).toBe(sha256Hex('quick.submit@example.com'));
+        diagnostics.mockRestore();
+      });
+
+      it.each([
+        { label: 'a raw email', attributes: { email: 'hidden.partner@example.com' } },
+        { label: 'an encrypted raw email', attributes: { emailEnc: 'encrypted-email' } },
+      ])('never hashes when the partner holds $label hidden from this connection', async ({ attributes }) => {
+        const originalGetCurrentUser = (window as any).mParticle.Identity.getCurrentUser;
+        (window as any).mParticle.Identity.getCurrentUser = () => ({
+          getMPID: () => '123',
+          getAllUserAttributes: () => attributes,
+          getUserIdentities: () => ({ userIdentities: {} }),
+        });
+        try {
+          await armEntry();
+          firePreselectPageview();
+
+          input.value = 'typed.guest@example.com';
+          shopperChange(input);
+          firePreselectPageview();
+          await settle();
+
+          expect(hashSha256).not.toHaveBeenCalled();
+          expect(selectPlacementsCalls).toHaveLength(0);
+        } finally {
+          (window as any).mParticle.Identity.getCurrentUser = originalGetCurrentUser;
+        }
+      });
+
+      it('sends a waiting hashed call while the form still holds its email', async () => {
+        await armEntry();
+        await holdHash('still.typed@example.com');
+        await sendWaitingCall('still.typed@example.com');
+
+        expect(selectPlacementsCalls).toHaveLength(1);
+        expect(selectPlacementsCalls[0].attributes.emailsha256).toBe(sha256Hex('still.typed@example.com'));
+      });
+
+      it('skips a waiting hashed call once the shopper clears the email', async () => {
+        await armEntry();
+        await holdHash('withdrawn.guest@example.com');
+        input.value = '';
+        await sendWaitingCall('withdrawn.guest@example.com');
+
+        expect(selectPlacementsCalls).toHaveLength(0);
+      });
+
+      it('skips a waiting hashed call once the shopper leaves the entry route, reading no field', async () => {
+        await armEntry();
+        await holdHash('left.route@example.com');
+        window.history.pushState({}, '', '/next-step');
+        const valueRead = vi.spyOn(input, 'value', 'get');
+        await sendWaitingCall('left.route@example.com');
+
+        expect(selectPlacementsCalls).toHaveLength(0);
+        expect(valueRead).not.toHaveBeenCalled();
+        valueRead.mockRestore();
+      });
+
+      it('skips a waiting hashed call once the connection filters the email identity, reading no field', async () => {
+        await armEntry();
+        await holdHash('filtered.wait@example.com');
+        (window as any).mParticle.forwarder.userIdentityFilters = [7];
+        const valueRead = vi.spyOn(input, 'value', 'get');
+        try {
+          await sendWaitingCall('filtered.wait@example.com');
+
+          expect(selectPlacementsCalls).toHaveLength(0);
+          expect(valueRead).not.toHaveBeenCalled();
+        } finally {
+          valueRead.mockRestore();
+          (window as any).mParticle.forwarder.userIdentityFilters = [];
+        }
+      });
+
+      it('skips a hashed form email call when a raw partner email arrived during the wait', async () => {
+        await armEntry();
+        await holdHash('typed.guest@example.com');
+        (window as any).mParticle.forwarder.filters.filteredUser = {
+          getMPID: () => '123',
+          getUserIdentities: () => ({ userIdentities: {} }),
+          getAllUserAttributes: () => ({ email: 'arrived.partner@example.com' }),
+        };
+        await sendWaitingCall('typed.guest@example.com');
+
+        expect(selectPlacementsCalls).toHaveLength(0);
+      });
+
+      it('never hashes when the partner sets a different email in the session attributes', async () => {
+        (window as any).mParticle.Rokt.getLocalSessionAttributes = () => ({ email: 'session.partner@example.com' });
+        await armEntry();
+        firePreselectPageview();
+
+        input.value = 'typed.session@example.com';
+        shopperChange(input);
+        firePreselectPageview();
+        await settle();
+
+        expect(hashSha256).not.toHaveBeenCalled();
+        expect(selectPlacementsCalls).toHaveLength(0);
+      });
+
+      it('skips a hashed form email call when the session gained a partner email during the wait', async () => {
+        await armEntry();
+        await holdHash('typed.waiting@example.com');
+        (window as any).mParticle.Rokt.getLocalSessionAttributes = () => ({ email: 'arrived.session@example.com' });
+        await sendWaitingCall('typed.waiting@example.com');
+
+        expect(selectPlacementsCalls).toHaveLength(0);
+      });
+
+      it('lets a raw entry send the session email that replaces the typed one', async () => {
+        (window as any).mParticle.Rokt.getLocalSessionAttributes = () => ({ email: 'session.raw@example.com' });
+        await armEntry({ attributeKeys: ['email'], identityKeys: ['email'] });
+        firePreselectPageview();
+
+        input.value = 'typed.raw@example.com';
+        shopperChange(input);
+
+        await waitForCondition(() => selectPlacementsCalls.length > 0);
+        expect(selectPlacementsCalls[0].attributes.email).toBe('session.raw@example.com');
+      });
+
+      it('sends a waiting raw form email call once the session sets the email under its key', async () => {
+        await armEntry({ attributeKeys: ['email'], identityKeys: ['email'] });
+        (window as any).mParticle.Rokt.getLocalSessionAttributes = () => ({ email: 'arrived.raw@example.com' });
+        await (window as any).mParticle.forwarder.selectPlacements({
+          identifier: PRESELECT_TARGET_PAGE_IDENTIFIER,
+          preselect: true,
+          attributes: { email: 'typed.raw@example.com' },
+          preselectFormEmail: { key: 'email', mpid: '123' },
+        });
+
+        expect(selectPlacementsCalls).toHaveLength(1);
+      });
+
+      it('lets a raw entry send a session email held under another casing', async () => {
+        (window as any).mParticle.Rokt.getLocalSessionAttributes = () => ({ Email: 'session.cased@example.com' });
+        await armEntry({ attributeKeys: ['email'], identityKeys: ['email'] });
+        firePreselectPageview();
+
+        await waitForCondition(() => selectPlacementsCalls.length > 0);
+        expect(selectPlacementsCalls[0].attributes.email).toBe('session.cased@example.com');
+        expect(selectPlacementsCalls[0]).not.toHaveProperty('preselectSessionEmail');
+      });
+
+      it('keeps a session email from outliving its session in a later placement', async () => {
+        (window as any).mParticle.Rokt.getLocalSessionAttributes = () => ({ Email: 'session.ended@example.com' });
+        await armEntry({ attributeKeys: ['email'], identityKeys: ['email'] });
+        firePreselectPageview();
+        await waitForCondition(() => selectPlacementsCalls.length > 0);
+
+        (window as any).mParticle.Rokt.getLocalSessionAttributes = () => ({});
+        await (window as any).mParticle.forwarder.selectPlacements({ identifier: 'next-page', attributes: {} });
+
+        expect(selectPlacementsCalls).toHaveLength(2);
+        expect(selectPlacementsCalls[1].attributes.email).toBeUndefined();
+        expect((window as any).mParticle.forwarder.userAttributes.email).toBeUndefined();
+      });
+
+      it('reads the session email again when a waiting call goes out', async () => {
+        await armEntry({ attributeKeys: ['email'], identityKeys: ['email'] });
+        (window as any).mParticle.Rokt.getLocalSessionAttributes = () => ({ Email: 'session.now@example.com' });
+        await (window as any).mParticle.forwarder.selectPlacements({
+          identifier: PRESELECT_TARGET_PAGE_IDENTIFIER,
+          preselect: true,
+          attributes: {},
+        });
+
+        expect(selectPlacementsCalls[0].attributes.email).toBe('session.now@example.com');
+      });
+
+      it('drops a waiting call whose session email the user identified during the wait does not hold', async () => {
+        (window as any).mParticle.Rokt.getLocalSessionAttributes = () => ({ Email: 'guest.session@example.com' });
+        await armEntry({ attributeKeys: ['email'], identityKeys: ['email'] });
+        let mpid = '123';
+        const originalGetCurrentUser = (window as any).mParticle.Identity.getCurrentUser;
+        (window as any).mParticle.Identity.getCurrentUser = () => ({
+          getMPID: () => mpid,
+          isLoggedIn: () => false,
+          getUserIdentities: () => ({ userIdentities: {} }),
+        });
+        let finishSearch!: () => void;
+        forwarder()._workspaceSearchInFlightPromise = new Promise<void>((resolve) => {
+          finishSearch = resolve;
+        });
+        try {
+          const waiting = forwarder().selectPlacements({
+            identifier: PRESELECT_TARGET_PAGE_IDENTIFIER,
+            preselect: true,
+            attributes: {},
+          });
+          mpid = '456';
+          forwarder().filters.filteredUser = {
+            getMPID: () => '456',
+            getUserIdentities: () => ({ userIdentities: {} }),
+          };
+          finishSearch();
+          await waiting;
+
+          expect(selectPlacementsCalls).toHaveLength(0);
+        } finally {
+          (window as any).mParticle.Identity.getCurrentUser = originalGetCurrentUser;
+          forwarder()._workspaceSearchInFlightPromise = null;
+        }
+      });
+
+      describe('when the user changes during the wait', () => {
+        let mpid: string;
+        let originalGetCurrentUser: unknown;
+        let finishSearch: () => void;
+        const identitiesOf: Record<string, Record<string, string>> = {
+          '123': { email: 'first.shopper@example.com' },
+          '456': { email: 'second.shopper@example.com' },
+        };
+
+        const waitAcrossUserChange = async (attributes: Record<string, unknown>, session: Record<string, unknown>) => {
+          const waiting = forwarder().selectPlacements({
+            identifier: PRESELECT_TARGET_PAGE_IDENTIFIER,
+            preselect: true,
+            attributes,
+          });
+          (window as any).mParticle.Rokt.getLocalSessionAttributes = () => session;
+          mpid = '456';
+          forwarder().filters.filteredUser = {
+            getMPID: () => '456',
+            getUserIdentities: () => ({ userIdentities: identitiesOf['456'] }),
+          };
+          finishSearch();
+          await waiting;
+        };
+
+        beforeEach(async () => {
+          await armEntry({ attributeKeys: ['email'], identityKeys: ['email'] });
+          mpid = '123';
+          originalGetCurrentUser = (window as any).mParticle.Identity.getCurrentUser;
+          (window as any).mParticle.Identity.getCurrentUser = () => ({
+            getMPID: () => mpid,
+            isLoggedIn: () => false,
+            getUserIdentities: () => ({ userIdentities: identitiesOf[mpid] }),
+          });
+          forwarder()._workspaceSearchInFlightPromise = new Promise<void>((resolve) => {
+            finishSearch = resolve;
+          });
+        });
+
+        afterEach(() => {
+          (window as any).mParticle.Identity.getCurrentUser = originalGetCurrentUser;
+          forwarder()._workspaceSearchInFlightPromise = null;
+        });
+
+        it("never lets the new user's session email carry an identified user's call", async () => {
+          await waitAcrossUserChange({}, { Email: 'second.shopper@example.com' });
+
+          expect(selectPlacementsCalls).toHaveLength(0);
+        });
+
+        it('drops a call whose session email, sent in place of its own, the new user does not hold', async () => {
+          await waitAcrossUserChange({ email: 'second.shopper@example.com' }, { email: 'someone.else@example.com' });
+
+          expect(selectPlacementsCalls).toHaveLength(0);
+        });
+
+        it('drops a call whose session email in another casing the new user does not hold', async () => {
+          await waitAcrossUserChange({ email: 'second.shopper@example.com' }, { Email: 'first.shopper@example.com' });
+
+          expect(selectPlacementsCalls).toHaveLength(0);
+        });
+
+        it('sends a call whose own and session email the new user holds', async () => {
+          await waitAcrossUserChange({ email: 'second.shopper@example.com' }, { email: 'second.shopper@example.com' });
+
+          expect(selectPlacementsCalls).toHaveLength(1);
+        });
+      });
+
+      it('reads no form while the session holds a hash under the entry key', async () => {
+        const sessionHash = sha256Hex('session.hashed@example.com');
+        (window as any).mParticle.Rokt.getLocalSessionAttributes = () => ({ emailsha256: sessionHash });
+        await armEntry();
+        input.value = 'typed.hashed@example.com';
+        shopperChange(input);
+        firePreselectPageview();
+
+        await waitForCondition(() => selectPlacementsCalls.length > 0);
+        expect(selectPlacementsCalls[0].attributes.emailsha256).toBe(sessionHash);
+        expect(hashSha256).not.toHaveBeenCalled();
+      });
+
+      it('recovers a saved call whose email only the session holds', async () => {
+        (window as any).mParticle.Rokt.getLocalSessionAttributes = () => ({ Email: 'session.saved@example.com' });
+        await armEntry({ attributeKeys: ['email'], identityKeys: ['email'] });
+        (window as any).mParticle.Rokt.filters.filteredUser = {
+          getMPID: () => '123',
+          getUserIdentities: () => ({ userIdentities: { customerid: 'cust-123' } }),
+        };
+        window.sessionStorage.setItem(
+          STORAGE_NAMESPACE_KEY,
+          JSON.stringify({
+            [`pendingPreselect:${PRESELECT_ACCOUNT_ID}`]: {
+              expiresAt: Date.now() + 60_000,
+              pathname: PRESELECT_PATHNAME,
+              identifier: PRESELECT_TARGET_PAGE_IDENTIFIER,
+              attributes: {},
+              mpid: '123',
+              byEvent: true,
+            },
+          }),
+        );
+        forwarder().flushPendingPreselectDispatches();
+
+        await waitForCondition(() => selectPlacementsCalls.length > 0);
+        expect(selectPlacementsCalls[0].attributes.email).toBe('session.saved@example.com');
+      });
+
+      it('drops a recovered call whose session email ends during its wait, holding nothing off', async () => {
+        let session: Record<string, unknown> = { Email: 'session.saved@example.com' };
+        (window as any).mParticle.Rokt.getLocalSessionAttributes = () => session;
+        await armEntry({ attributeKeys: ['email'], identityKeys: ['email'] });
+        (window as any).mParticle.Rokt.filters.filteredUser = {
+          getMPID: () => '123',
+          getUserIdentities: () => ({ userIdentities: { customerid: 'cust-123' } }),
+        };
+        window.sessionStorage.setItem(
+          STORAGE_NAMESPACE_KEY,
+          JSON.stringify({
+            [`pendingPreselect:${PRESELECT_ACCOUNT_ID}`]: {
+              expiresAt: Date.now() + 60_000,
+              pathname: PRESELECT_PATHNAME,
+              identifier: PRESELECT_TARGET_PAGE_IDENTIFIER,
+              attributes: {},
+              mpid: '123',
+              byEvent: true,
+            },
+          }),
+        );
+        const logSpy = vi.spyOn(forwarder().loggingService, 'logPlacementDiagnostic');
+        let finishSearch!: () => void;
+        forwarder()._workspaceSearchInFlightPromise = new Promise<void>((resolve) => {
+          finishSearch = resolve;
+        });
+        try {
+          forwarder().flushPendingPreselectDispatches();
+          session = {};
+          finishSearch();
+          await settle();
+
+          expect(selectPlacementsCalls).toHaveLength(0);
+          expect(logSpy.mock.calls.map(([entry]) => (entry as { message: string }).message)).toContainEqual(
+            expect.stringMatching(
+              /missed \[reason=missing_persisted_attribute:email\].*\[cause=lost_before_dispatch\]/,
+            ),
+          );
+          expect(wasPreselectFiredRecently(PRESELECT_ACCOUNT_ID, PRESELECT_TARGET_PAGE_IDENTIFIER)).toBe(false);
+        } finally {
+          forwarder()._workspaceSearchInFlightPromise = null;
+          logSpy.mockRestore();
+        }
+      });
+
+      it('drops a live call whose session email ends during its wait, holding nothing off', async () => {
+        let session: Record<string, unknown> = { Email: 'session.live@example.com' };
+        (window as any).mParticle.Rokt.getLocalSessionAttributes = () => session;
+        await armEntry({ attributeKeys: ['email'], identityKeys: ['email'] });
+        const logSpy = vi.spyOn(forwarder().loggingService, 'logPlacementDiagnostic');
+        let finishSearch!: () => void;
+        forwarder()._workspaceSearchInFlightPromise = new Promise<void>((resolve) => {
+          finishSearch = resolve;
+        });
+        try {
+          firePreselectPageview();
+          await settle();
+          session = {};
+          finishSearch();
+          await settle();
+
+          expect(selectPlacementsCalls).toHaveLength(0);
+          expect(logSpy.mock.calls.map(([entry]) => (entry as { message: string }).message)).toContainEqual(
+            expect.stringMatching(/missed \[reason=missing_attribute:email\].*\[cause=lost_before_dispatch\]/),
+          );
+          expect(wasPreselectFiredRecently(PRESELECT_ACCOUNT_ID, PRESELECT_TARGET_PAGE_IDENTIFIER)).toBe(false);
+
+          forwarder()._workspaceSearchInFlightPromise = null;
+          input.value = 'typed.after@example.com';
+          shopperChange(input);
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+          expect(selectPlacementsCalls[0].attributes.email).toBe('typed.after@example.com');
+        } finally {
+          forwarder()._workspaceSearchInFlightPromise = null;
+          logSpy.mockRestore();
+        }
+      });
+
+      describe('when a session email the fire counted ends during the wait', () => {
+        let session: Record<string, unknown>;
+        let finishSearch: () => void;
+
+        beforeEach(() => {
+          session = { Email: 'session.counted@example.com' };
+          (window as any).mParticle.Rokt.getLocalSessionAttributes = () => session;
+        });
+
+        afterEach(() => {
+          forwarder()._workspaceSearchInFlightPromise = null;
+        });
+
+        const holdSearch = () => {
+          forwarder()._workspaceSearchInFlightPromise = new Promise<void>((resolve) => {
+            finishSearch = resolve;
+          });
+        };
+
+        it('keeps a newer trigger waiting on the route in place of the dropped one', async () => {
+          await armEntry({ attributeKeys: ['email'], identityKeys: ['email'] });
+          holdSearch();
+          firePreselectPageview({ step: 'first' });
+          await settle();
+          session = {};
+          firePreselectPageview({ step: 'second' });
+          await settle();
+          finishSearch();
+          await settle();
+
+          expect(selectPlacementsCalls).toHaveLength(0);
+          expect(forwarder()._preselectState.pending.map((entry: any) => entry.event.EventAttributes.step)).toEqual([
+            'second',
+          ]);
+        });
+
+        it('lets a dropped configured event replace a newer page view waiting on the route', async () => {
+          await armEntry({ attributeKeys: ['email'], identityKeys: ['email'], triggerEventNames: ['Ready'] });
+          holdSearch();
+          (window as any).mParticle.forwarder.process({
+            EventName: 'Ready',
+            EventCategory: EventType.Other,
+            EventDataType: MessageType.PageEvent,
+            EventAttributes: {},
+          });
+          await settle();
+          session = {};
+          firePreselectPageview({ step: 'second' });
+          await settle();
+          finishSearch();
+          await settle();
+
+          expect(selectPlacementsCalls).toHaveLength(0);
+          expect(forwarder()._preselectState.pending.map((entry: any) => entry.event.EventName)).toEqual(['Ready']);
+        });
+
+        it('sends the call once the tab is widened to leave the email optional', async () => {
+          await armEntry({
+            attributeKeys: ['email'],
+            identityKeys: ['email'],
+            widenedOptionalAttributeKeys: ['email'],
+          });
+          forwarder().launcher.preselectVariant = 'standard';
+          holdSearch();
+          firePreselectPageview();
+          await settle();
+          session = {};
+          forwarder().launcher.preselectVariant = 'widened';
+          finishSearch();
+
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+        });
+      });
+
+      describe('when only the call itself carries its email', () => {
+        let finishSearch: () => void;
+        const holdSearch = () => {
+          forwarder()._workspaceSearchInFlightPromise = new Promise<void>((resolve) => {
+            finishSearch = resolve;
+          });
+        };
+
+        afterEach(() => {
+          forwarder()._workspaceSearchInFlightPromise = null;
+        });
+
+        it('sends a live call whose event email the connection filters from the call', async () => {
+          await armEntry({ attributeKeys: ['email'], identityKeys: ['email'] });
+          forwarder().filters.filterUserAttributes = (attributes: Record<string, unknown>) =>
+            Object.fromEntries(Object.entries(attributes).filter(([key]) => key !== 'email'));
+          holdSearch();
+          firePreselectPageview({ email: 'event.filtered@example.com' });
+          await settle();
+          finishSearch();
+
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+        });
+
+        it('sends a live call whose event email an empty session value covers on the wire', async () => {
+          (window as any).mParticle.Rokt.getLocalSessionAttributes = () => ({ email: '' });
+          await armEntry({ attributeKeys: ['email'], identityKeys: ['email'] });
+          holdSearch();
+          firePreselectPageview({ email: 'event.covered@example.com' });
+          await settle();
+          finishSearch();
+
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+        });
+
+        it('sends a live call that fired without a widened email once the tab is no longer widened', async () => {
+          let session: Record<string, unknown> = { Email: 'session.widened@example.com' };
+          (window as any).mParticle.Rokt.getLocalSessionAttributes = () => session;
+          await armEntry({
+            attributeKeys: ['email'],
+            identityKeys: ['email'],
+            widenedOptionalAttributeKeys: ['email'],
+          });
+          forwarder().filters.filteredUser = {
+            getMPID: () => '123',
+            getUserIdentities: () => ({ userIdentities: { customerid: 'cust-123' } }),
+          };
+          forwarder().launcher.preselectVariant = 'widened';
+          holdSearch();
+          firePreselectPageview();
+          await settle();
+          session = {};
+          forwarder().launcher.preselectVariant = 'standard';
+          finishSearch();
+
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+        });
+      });
+
+      it('sends a session hashed email held under another casing, hashing nothing', async () => {
+        const sessionHash = sha256Hex('session.hashed@example.com');
+        (window as any).mParticle.Rokt.getLocalSessionAttributes = () => ({ EmailSha256: sessionHash });
+        await armEntry();
+        firePreselectPageview();
+
+        await waitForCondition(() => selectPlacementsCalls.length > 0);
+        expect(selectPlacementsCalls[0].attributes.emailsha256).toBe(sessionHash);
+        expect(hashSha256).not.toHaveBeenCalled();
+      });
+
+      it('leaves an entry that does not read the form to its own sources for the email', async () => {
+        (window as any).mParticle.Rokt.getLocalSessionAttributes = () => ({ Email: 'session.unread@example.com' });
+        (window as any).mParticle.Rokt.filters.filteredUser = {
+          getMPID: () => '123',
+          getUserIdentities: () => ({ userIdentities: { customerid: 'cust-123' } }),
+        };
+        await armEntry({ attributeKeys: ['email'], identityKeys: ['email'], readEmailInput: false });
+        firePreselectPageview();
+        await settle();
+
+        expect(selectPlacementsCalls).toHaveLength(0);
+      });
+
+      it('never hashes for a page view held for its delay that carries a partner email', async () => {
+        await armEntry({ dispatchDelayMs: 60000 });
+        firePreselectPageview({ email: 'held.partner@example.com' });
+        expect(forwarder()._preselectState.scheduledDispatch).toBeDefined();
+        try {
+          input.value = 'typed.held@example.com';
+          shopperChange(input);
+          await settle();
+
+          expect(hashSha256).not.toHaveBeenCalled();
+        } finally {
+          clearTimeout(forwarder()._preselectState.dispatchTimer);
+          forwarder()._preselectState.scheduledDispatch = undefined;
+        }
+      });
+
+      it('judges a page view held for its delay, not an older trigger it supersedes', async () => {
+        await armEntry({ dispatchDelayMs: 20 });
+        firePreselectPageview();
+        await waitForCondition(() => forwarder()._preselectState.pending.length > 0);
+        firePreselectPageview({ email: 'held.later@example.com' });
+        expect(forwarder()._preselectState.scheduledDispatch).toBeDefined();
+        try {
+          input.value = 'typed.superseded@example.com';
+          shopperChange(input);
+          await settle();
+
+          expect(hashSha256).not.toHaveBeenCalled();
+        } finally {
+          clearTimeout(forwarder()._preselectState.dispatchTimer);
+          forwarder()._preselectState.scheduledDispatch = undefined;
+        }
+      });
+
+      it('skips a waiting hashed call once the shopper moves to another entry that takes the same key', async () => {
+        await armEntry(
+          {},
+          {
+            accountId: PRESELECT_ACCOUNT_ID,
+            pathname: '/other-checkout',
+            targetPageIdentifier: 'other-target',
+            attributeKeys: ['emailsha256'],
+            identityKeys: ['emailsha256'],
+            readEmailInput: true,
+          },
+        );
+        await holdHash('moved.entry@example.com');
+        window.history.pushState({}, '', '/other-checkout');
+        await sendWaitingCall('moved.entry@example.com');
+
+        expect(selectPlacementsCalls).toHaveLength(0);
+      });
+
+      it('retries no older trigger for a change a held page view with a partner email refuses', async () => {
+        await armEntry({ dispatchDelayMs: 20 });
+        firePreselectPageview();
+        await waitForCondition(() => forwarder()._preselectState.pending.length > 0);
+        firePreselectPageview({ email: 'held.refuses@example.com' });
+        const flushSpy = vi.spyOn(forwarder(), 'flushPendingPreselectDispatches');
+        try {
+          input.value = 'typed.refused@example.com';
+          shopperChange(input);
+          await settle();
+
+          expect(flushSpy).not.toHaveBeenCalled();
+        } finally {
+          flushSpy.mockRestore();
+          clearTimeout(forwarder()._preselectState.dispatchTimer);
+          forwarder()._preselectState.scheduledDispatch = undefined;
+        }
+      });
+
+      it('never hashes for a held page view while an older trigger on its route carries a partner email', async () => {
+        await armEntry({ dispatchDelayMs: 20 });
+        firePreselectPageview({ email: 'older.partner@example.com' });
+        await waitForCondition(() => forwarder()._preselectState.pending.length > 0);
+        firePreselectPageview();
+        expect(forwarder()._preselectState.scheduledDispatch).toBeDefined();
+        const flushSpy = vi.spyOn(forwarder(), 'flushPendingPreselectDispatches');
+        try {
+          input.value = 'typed.behind@example.com';
+          shopperChange(input);
+          await settle();
+
+          expect(hashSha256).not.toHaveBeenCalled();
+          expect(flushSpy).not.toHaveBeenCalled();
+        } finally {
+          flushSpy.mockRestore();
+          clearTimeout(forwarder()._preselectState.dispatchTimer);
+          forwarder()._preselectState.scheduledDispatch = undefined;
+        }
+      });
+
+      it('never hashes when the launcher turned pre-selection off', async () => {
+        await armEntry();
+        (window as any).mParticle.forwarder.launcher.enablePreselection = false;
+
+        input.value = 'typed.disabled@example.com';
+        shopperChange(input);
+        await settle();
+
+        expect(hashSha256).not.toHaveBeenCalled();
+      });
+
+      it('never hashes for a queued trigger that carries a partner email', async () => {
+        await armEntry();
+        firePreselectPageview({ email: 'event.partner@example.com' });
+        expect(forwarder()._preselectState.pending).toHaveLength(1);
+
+        input.value = 'typed.event@example.com';
+        shopperChange(input);
+        await settle();
+
+        expect(hashSha256).not.toHaveBeenCalled();
+        expect(selectPlacementsCalls).toHaveLength(0);
+      });
+
+      it('hashes the email lower-cased the same way in a Turkish locale', async () => {
+        // A helper lower-casing by locale maps I to a dotless i there, so the kit lower-cases first.
+        hashSha256.mockImplementation(async (value: unknown) =>
+          createHash('sha256').update(String(value).trim().toLocaleLowerCase('tr-TR')).digest('hex'),
+        );
+        await armEntry();
+        firePreselectPageview();
+
+        input.value = 'KIM.SMITH@EXAMPLE.COM';
+        shopperChange(input);
+
+        await waitForCondition(() => selectPlacementsCalls.length > 0);
+        expect(selectPlacementsCalls[0].attributes.emailsha256).toBe(sha256Hex('kim.smith@example.com'));
+      });
+
+      it('fills nothing when the hash helper resolves to nothing', async () => {
+        hashSha256.mockImplementation(async () => undefined);
+        await armEntry();
+        firePreselectPageview();
+
+        input.value = 'no.digest@example.com';
+        shopperChange(input);
+        await settle();
+        firePreselectPageview();
+        await settle();
+
+        expect(hashSha256).toHaveBeenCalled();
+        expect(selectPlacementsCalls).toHaveLength(0);
+      });
+
+      it('fills nothing while the form holds two different emails', async () => {
+        const second = document.createElement('input');
+        second.type = 'email';
+        document.body.appendChild(second);
+        try {
+          await armEntry();
+          firePreselectPageview();
+
+          input.value = 'shopper.one@example.com';
+          shopperChange(input);
+          second.value = 'gift.two@example.com';
+          shopperChange(second);
+          await settle();
+          firePreselectPageview();
+          await settle();
+
+          expect(selectPlacementsCalls).toHaveLength(0);
+        } finally {
+          second.remove();
+        }
+      });
+
+      it('forgets a held hash once consent drops the kit', async () => {
+        await armEntry();
+        input.value = 'held.consent@example.com';
+        shopperChange(input);
+        await waitForCondition(() => hashSha256.mock.calls.length > 0);
+        await settle();
+
+        (window as any).mParticle._getActiveForwarders = () => [];
+        shopperChange(input);
+        (window as any).mParticle._getActiveForwarders = () => [(window as any).mParticle.forwarder];
+        firePreselectPageview();
+        await settle();
+
+        expect(selectPlacementsCalls).toHaveLength(0);
+      });
+
+      it('keeps its held hash when another kit instance sees another shopper', async () => {
+        await armEntry();
+        input.value = 'own.instance@example.com';
+        shopperChange(input);
+        await waitForCondition(() => hashSha256.mock.calls.length > 0);
+        await settle();
+
+        dropFormEmailHashUnlessFor('another:false');
+        firePreselectPageview();
+
+        await waitForCondition(() => selectPlacementsCalls.length > 0);
+        expect(selectPlacementsCalls[0].attributes.emailsha256).toBe(sha256Hex('own.instance@example.com'));
+      });
+
+      it('forgets a held hash once consent drops a call waiting to go out', async () => {
+        await armEntry();
+        input.value = 'held.waiting@example.com';
+        shopperChange(input);
+        await waitForCondition(() => hashSha256.mock.calls.length > 0);
+        await settle();
+        let finishSearch!: () => void;
+        forwarder()._workspaceSearchInFlightPromise = new Promise<void>((resolve) => {
+          finishSearch = resolve;
+        });
+        try {
+          firePreselectPageview();
+          await settle();
+          (window as any).mParticle._getActiveForwarders = () => [];
+          finishSearch();
+          await settle();
+          (window as any).mParticle._getActiveForwarders = () => [(window as any).mParticle.forwarder];
+          forwarder()._workspaceSearchInFlightPromise = null;
+          firePreselectPageview();
+          await settle();
+
+          expect(selectPlacementsCalls).toHaveLength(0);
+        } finally {
+          (window as any).mParticle._getActiveForwarders = () => [(window as any).mParticle.forwarder];
+          forwarder()._workspaceSearchInFlightPromise = null;
+        }
+      });
+
+      describe('when the shopper signs out and keeps the MPID', () => {
+        let originalGetCurrentUser: () => unknown;
+        let loggedIn: boolean;
+
+        beforeEach(() => {
+          loggedIn = true;
+          originalGetCurrentUser = (window as any).mParticle.Identity.getCurrentUser;
+          (window as any).mParticle.Identity.getCurrentUser = () => ({
+            getMPID: () => '123',
+            isLoggedIn: () => loggedIn,
+            getUserIdentities: () => ({ userIdentities: {} }),
+          });
+        });
+
+        afterEach(() => {
+          (window as any).mParticle.Identity.getCurrentUser = originalGetCurrentUser;
+        });
+
+        it('never fills the hash held from before the sign-out, and hashes again once signed out', async () => {
+          await armEntry();
+          await holdHash('signed.in@example.com');
+          loggedIn = false;
+          firePreselectPageview();
+          await settle();
+          expect(selectPlacementsCalls).toHaveLength(0);
+
+          shopperChange(input);
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+          expect(hashSha256).toHaveBeenCalledTimes(2);
+          expect(selectPlacementsCalls[0].attributes.emailsha256).toBe(sha256Hex('signed.in@example.com'));
+        });
+
+        it('drops the held hash when the sign-out reaches the kit', async () => {
+          await armEntry();
+          await holdHash('signed.in@example.com');
+          loggedIn = false;
+          (window as any).mParticle.forwarder.onUserIdentified({
+            getMPID: () => '123',
+            getUserIdentities: () => ({ userIdentities: {} }),
+            getAllUserAttributes: () => ({}),
+          });
+          loggedIn = true;
+          firePreselectPageview();
+          await settle();
+
+          expect(selectPlacementsCalls).toHaveLength(0);
+        });
+
+        it('drops a digest in flight when the sign-out reaches the kit, though the shopper signs back in', async () => {
+          let land!: () => void;
+          hashSha256.mockImplementation(
+            (value: unknown) =>
+              new Promise((resolve) => {
+                land = () => resolve(sha256Hex(String(value)));
+              }),
+          );
+          await armEntry();
+          firePreselectPageview();
+          input.value = 'in.flight@example.com';
+          shopperChange(input);
+          await settle();
+          loggedIn = false;
+          (window as any).mParticle.forwarder.onUserIdentified({
+            getMPID: () => '123',
+            getUserIdentities: () => ({ userIdentities: {} }),
+            getAllUserAttributes: () => ({}),
+          });
+          loggedIn = true;
+          land();
+          await settle();
+          firePreselectPageview();
+          await settle();
+
+          expect(selectPlacementsCalls).toHaveLength(0);
+        });
+
+        it('drops a call that waited across the sign-out, though the same email is committed again', async () => {
+          await armEntry();
+          await holdHash('same.again@example.com');
+          let finishSearch!: () => void;
+          forwarder()._workspaceSearchInFlightPromise = new Promise<void>((resolve) => {
+            finishSearch = resolve;
+          });
+          try {
+            firePreselectPageview();
+            await settle();
+            loggedIn = false;
+            shopperChange(input);
+            await waitForCondition(() => hashSha256.mock.calls.length === 2);
+            await settle();
+            finishSearch();
+            await settle();
+
+            expect(selectPlacementsCalls).toHaveLength(0);
+          } finally {
+            forwarder()._workspaceSearchInFlightPromise = null;
+          }
+        });
+
+        it('skips a waiting hashed call once the shopper signs out', async () => {
+          await armEntry();
+          await holdHash('signed.in@example.com');
+          loggedIn = false;
+          await sendWaitingCall('signed.in@example.com');
+
+          expect(selectPlacementsCalls).toHaveLength(0);
+        });
+      });
+
+      describe('when digests settle out of step', () => {
+        // Each digest settles only when the test says so.
+        const deferHashes = () => {
+          const digests: Array<{ value: string; resolve: () => void; reject: () => void }> = [];
+          hashSha256.mockImplementation(
+            (value: unknown) =>
+              new Promise((resolve, reject) =>
+                digests.push({
+                  value: String(value),
+                  resolve: () => resolve(sha256Hex(String(value))),
+                  reject: () => reject(new Error('digest failed')),
+                }),
+              ),
+          );
+          return digests;
+        };
+
+        it('keeps the later email when an earlier digest lands after it', async () => {
+          const digests = deferHashes();
+          await armEntry();
+
+          input.value = 'first.try@example.com';
+          shopperChange(input);
+          await settle();
+          input.value = 'second.try@example.com';
+          shopperChange(input);
+          await settle();
+          expect(digests.map(({ value }) => value)).toEqual(['first.try@example.com', 'second.try@example.com']);
+          digests[1].resolve();
+          await settle();
+          digests[0].resolve();
+          await settle();
+
+          firePreselectPageview();
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+          expect(selectPlacementsCalls[0].attributes.emailsha256).toBe(sha256Hex('second.try@example.com'));
+        });
+
+        it('hashes again on the next change after a digest fails', async () => {
+          const digests = deferHashes();
+          await armEntry();
+          firePreselectPageview();
+
+          input.value = 'retry.guest@example.com';
+          shopperChange(input);
+          await settle();
+          digests[0].reject();
+          await settle();
+          expect(selectPlacementsCalls).toHaveLength(0);
+
+          shopperChange(input);
+          await settle();
+          digests[1].resolve();
+
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+          expect(selectPlacementsCalls[0].attributes.emailsha256).toBe(sha256Hex('retry.guest@example.com'));
+        });
+
+        it('sends nothing when consent drops the kit before the digest lands', async () => {
+          const digests = deferHashes();
+          await armEntry();
+          firePreselectPageview();
+
+          input.value = 'consent.guest@example.com';
+          shopperChange(input);
+          await settle();
+          (window as any).mParticle._getActiveForwarders = () => [];
+          digests[0].resolve();
+          await settle();
+
+          expect(selectPlacementsCalls).toHaveLength(0);
+        });
+
+        it('keeps no digest that lands after consent drops the kit', async () => {
+          const digests = deferHashes();
+          await armEntry();
+
+          input.value = 'late.consent@example.com';
+          shopperChange(input);
+          await settle();
+          (window as any).mParticle._getActiveForwarders = () => [];
+          digests[0].resolve();
+          await settle();
+
+          // Nothing was kept, so a fire once consent returns waits for a fresh digest.
+          (window as any).mParticle._getActiveForwarders = () => [(window as any).mParticle.forwarder];
+          firePreselectPageview();
+          await settle();
+          expect(selectPlacementsCalls).toHaveLength(0);
+        });
+
+        it('drops a digest when the user changes before it lands, and hashes again for the new user', async () => {
+          const digests = deferHashes();
+          await armEntry();
+          firePreselectPageview();
+
+          input.value = 'shared.device@example.com';
+          shopperChange(input);
+          await settle();
+          (window as any).mParticle.forwarder.filters.filteredUser = {
+            getMPID: () => '456',
+            getUserIdentities: () => ({ userIdentities: {} }),
+          };
+          digests[0].resolve();
+          await settle();
+          expect(selectPlacementsCalls).toHaveLength(0);
+
+          shopperChange(input);
+          await settle();
+          expect(digests).toHaveLength(2);
+          digests[1].resolve();
+          await settle();
+          firePreselectPageview();
+
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+          expect(selectPlacementsCalls[0].attributes.emailsha256).toBe(sha256Hex('shared.device@example.com'));
+        });
+      });
+
+      it('fills nothing on a core without hashSha256', async () => {
+        delete (window as any).mParticle.Rokt.hashSha256;
+        await armEntry();
+        firePreselectPageview();
+
+        input.value = 'guest.oldcore@example.com';
+        shopperChange(input);
+        await settle();
+
+        expect(selectPlacementsCalls).toHaveLength(0);
+        expect((window as any).mParticle.forwarder._preselectState.pending).toHaveLength(1);
       });
     });
 
