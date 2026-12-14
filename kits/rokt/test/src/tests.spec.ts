@@ -16702,6 +16702,212 @@ describe('Rokt Forwarder', () => {
           expect(forwarder()._preselectState.pending.map((entry: any) => entry.event.EventName)).toEqual(['Ready']);
         });
 
+        it('folds the dropped trigger into a newer page view held for its delay on the route', async () => {
+          await armEntry({ attributeKeys: ['email'], identityKeys: ['email'], dispatchDelayMs: 20 });
+          holdSearch();
+          firePreselectPageview();
+          await waitForCondition(() => forwarder()._preselectState.scheduledDispatch === undefined);
+          await settle();
+          session = {};
+          firePreselectPageview({ email: 'held.own@example.com' });
+          expect(forwarder()._preselectState.scheduledDispatch).toBeDefined();
+          finishSearch();
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+          expect(forwarder()._preselectState.pending).toHaveLength(0);
+
+          forwarder().setUserAttribute('email', 'set.later@example.com');
+          await new Promise((resolve) => setTimeout(resolve, 50));
+
+          expect(selectPlacementsCalls.map((call) => call.attributes.email)).toEqual(['held.own@example.com']);
+        });
+
+        it('lets a page view held for its delay keep the route from a dropped configured event', async () => {
+          await armEntry({
+            attributeKeys: ['email'],
+            identityKeys: ['email'],
+            triggerEventNames: ['Ready'],
+            dispatchDelayMs: 20,
+          });
+          holdSearch();
+          (window as any).mParticle.forwarder.process({
+            EventName: 'Ready',
+            EventCategory: EventType.Other,
+            EventDataType: MessageType.PageEvent,
+            EventAttributes: {},
+          });
+          await settle();
+          session = {};
+          firePreselectPageview({ email: 'held.own@example.com' });
+          expect(forwarder()._preselectState.scheduledDispatch).toBeDefined();
+          finishSearch();
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+          expect(forwarder()._preselectState.pending).toHaveLength(0);
+
+          forwarder().setUserAttribute('email', 'set.later@example.com');
+          await new Promise((resolve) => setTimeout(resolve, 50));
+
+          expect(selectPlacementsCalls.map((call) => call.attributes.email)).toEqual(['held.own@example.com']);
+        });
+
+        it('replays no dropped event for another shopper who signs in after it requeued', async () => {
+          await armEntry({
+            attributeKeys: ['email', 'cartvalue'],
+            identityKeys: ['email'],
+            triggerEventNames: ['Ready'],
+          });
+          (window as any).mParticle.Rokt.filters.filteredUser = {
+            getMPID: () => 'first-shopper',
+            getUserIdentities: () => ({ userIdentities: { customerid: 'first-customer' } }),
+          };
+          const originalGetCurrentUser = (window as any).mParticle.Identity.getCurrentUser;
+          try {
+            holdSearch();
+            (window as any).mParticle.forwarder.process({
+              EventName: 'Ready',
+              EventCategory: EventType.Other,
+              EventDataType: MessageType.PageEvent,
+              EventAttributes: { cartvalue: 'first-cart' },
+            });
+            await settle();
+            session = {};
+            finishSearch();
+            await settle();
+            expect(selectPlacementsCalls).toHaveLength(0);
+            expect(forwarder()._preselectState.pending.map((entry: any) => entry.event.EventName)).toEqual(['Ready']);
+
+            forwarder()._workspaceSearchInFlightPromise = null;
+            const nextShopper = {
+              getMPID: () => 'next-shopper',
+              isLoggedIn: () => true,
+              getAllUserAttributes: () => ({}),
+              getUserIdentities: () => ({
+                userIdentities: { customerid: 'next-customer', email: 'next.shopper@example.com' },
+              }),
+            };
+            (window as any).mParticle.Identity.getCurrentUser = () => nextShopper;
+            forwarder().onUserIdentified(nextShopper);
+            await settle();
+            await settle();
+
+            expect(selectPlacementsCalls).toHaveLength(0);
+          } finally {
+            (window as any).mParticle.Identity.getCurrentUser = originalGetCurrentUser;
+          }
+        });
+
+        it('replays no dropped page view held for a guest without an MPID for a shopper who signs in later', async () => {
+          await armEntry({ attributeKeys: ['email', 'cartvalue'], identityKeys: ['email'], dispatchDelayMs: 20 });
+          (window as any).mParticle.Rokt.filters.filteredUser = {
+            getMPID: () => null,
+            getUserIdentities: () => ({ userIdentities: {} }),
+          };
+          const originalGetCurrentUser = (window as any).mParticle.Identity.getCurrentUser;
+          try {
+            holdSearch();
+            firePreselectPageview({ cartvalue: 'guest-cart' });
+            await waitForCondition(() => forwarder()._preselectState.scheduledDispatch === undefined);
+            await settle();
+            session = {};
+            finishSearch();
+            await settle();
+            expect(selectPlacementsCalls).toHaveLength(0);
+            expect(forwarder()._preselectState.pending).toHaveLength(1);
+
+            forwarder()._workspaceSearchInFlightPromise = null;
+            const nextShopper = {
+              getMPID: () => 'next-shopper',
+              isLoggedIn: () => true,
+              getAllUserAttributes: () => ({}),
+              getUserIdentities: () => ({
+                userIdentities: { customerid: 'next-customer', email: 'next.shopper@example.com' },
+              }),
+            };
+            (window as any).mParticle.Identity.getCurrentUser = () => nextShopper;
+            forwarder().onUserIdentified(nextShopper);
+            await new Promise((resolve) => setTimeout(resolve, 50));
+
+            expect(selectPlacementsCalls).toHaveLength(0);
+          } finally {
+            (window as any).mParticle.Identity.getCurrentUser = originalGetCurrentUser;
+          }
+        });
+
+        it("keeps a dropped trigger for its shopper when the page view held on its route is another shopper's", async () => {
+          await armEntry({
+            attributeKeys: ['email'],
+            identityKeys: ['email'],
+            triggerEventNames: ['Ready'],
+            dispatchDelayMs: 20,
+          });
+          const rokt = (window as any).mParticle.Rokt;
+          const shopper = {
+            getMPID: () => 'shopper',
+            getUserIdentities: () => ({ userIdentities: { customerid: 'shopper-customer' } }),
+          };
+          rokt.filters.filteredUser = shopper;
+          holdSearch();
+          (window as any).mParticle.forwarder.process({
+            EventName: 'Ready',
+            EventCategory: EventType.Other,
+            EventDataType: MessageType.PageEvent,
+            EventAttributes: {},
+          });
+          await settle();
+          rokt.filters.filteredUser = {
+            getMPID: () => 'other-shopper',
+            getUserIdentities: () => ({ userIdentities: { customerid: 'other-customer' } }),
+          };
+          firePreselectPageview();
+          expect(forwarder()._preselectState.scheduledDispatch.heldForUserId).toBe('other-shopper');
+          rokt.filters.filteredUser = shopper;
+          session = {};
+          finishSearch();
+          await new Promise((resolve) => setTimeout(resolve, 50));
+
+          forwarder()._workspaceSearchInFlightPromise = null;
+          forwarder().setUserAttribute('email', 'shopper@example.com');
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+          expect(selectPlacementsCalls[0].attributes.email).toBe('shopper@example.com');
+        });
+
+        it("drops a waiting call carrying the previous shopper's email when the new session holds its own as Email", async () => {
+          await armEntry({ attributeKeys: ['email'], identityKeys: ['email'] });
+          let mpid = 'previous-shopper';
+          let identities: Record<string, string> = { email: 'previous@example.com' };
+          const originalGetCurrentUser = (window as any).mParticle.Identity.getCurrentUser;
+          (window as any).mParticle.Identity.getCurrentUser = () => ({
+            getMPID: () => mpid,
+            isLoggedIn: () => false,
+            getAllUserAttributes: () => ({}),
+            getUserIdentities: () => ({ userIdentities: identities }),
+          });
+          const logSpy = vi.spyOn(forwarder().loggingService, 'logPlacementDiagnostic');
+          try {
+            session = {};
+            holdSearch();
+            const call = forwarder().selectPlacements({
+              identifier: PRESELECT_TARGET_PAGE_IDENTIFIER,
+              preselect: true,
+              attributes: { email: 'previous@example.com' },
+            });
+            await settle();
+            mpid = 'new-shopper';
+            identities = { email: 'new@example.com' };
+            session = { Email: 'new@example.com' };
+            finishSearch();
+            await call;
+            await settle();
+
+            expect(selectPlacementsCalls).toHaveLength(0);
+            expect(logSpy.mock.calls.map(([entry]) => (entry as { message: string }).message)).toContainEqual(
+              expect.stringContaining('[reason=user_changed_dropped]'),
+            );
+          } finally {
+            (window as any).mParticle.Identity.getCurrentUser = originalGetCurrentUser;
+            logSpy.mockRestore();
+          }
+        });
+
         it('sends the call once the tab is widened to leave the email optional', async () => {
           await armEntry({
             attributeKeys: ['email'],

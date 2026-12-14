@@ -825,6 +825,7 @@ export interface PreselectState {
     heldAt: number;
     heldForUserId: string | null;
     triggeredAt: number;
+    intentSeen?: IntentTriggerKind;
   };
   identityWait?: IdentityWait;
   // The latest confirm, wallet or checkout-step tap handled on its entry's own route, with the dispatch it fires, so a
@@ -883,9 +884,22 @@ function yieldsToQueued(state: PreselectState, host: PreselectHost, event: SDKEv
   );
 }
 
-// A trigger whose call dropped goes back to wait. A newer trigger of no lower priority on its route carries the
-// shopper's latest attributes, so it stays and takes the dropped one's earlier time and intent instead.
+// A trigger whose call dropped goes back to wait. A newer trigger of no lower priority on its route, held for its delay
+// or queued, carries the shopper's latest attributes, so it stays and takes the dropped one's earlier time and intent.
+// A held page view also outlasts a higher one whose attributes no longer resolve, as yieldsToQueued allows. Only a
+// view held for the trigger's own shopper takes it; another shopper's leaves it to the queue, which keeps it for them.
 function requeueDroppedTrigger(state: PreselectState, host: PreselectHost, dispatch: PendingPreselectDispatch): void {
+  const held = state.scheduledDispatch;
+  if (
+    held?.pathname === dispatch.pathname &&
+    (dispatch.triggeringUserId === undefined || dispatch.triggeringUserId === held.heldForUserId) &&
+    (getPendingPriority(dispatch.event) <= getPendingPriority(held.event) ||
+      (isPageViewTrigger(held.event) && hasUnresolvedAttributes(host, dispatch)))
+  ) {
+    held.triggeredAt = Math.min(held.triggeredAt, dispatch.triggeredAt ?? held.triggeredAt);
+    held.intentSeen ??= dispatch.intentSeen ?? intentKindOf(dispatch.event);
+    return;
+  }
   const index = state.pending.findIndex((entry) => entry.pathname === dispatch.pathname);
   const existing = state.pending[index];
   if (!existing || getPendingPriority(dispatch.event) > getPendingPriority(existing.event)) {
@@ -2116,14 +2130,15 @@ function holdForDelay(
   const { event, pathname, triggeredAt } = trigger;
   const heldForUserId = getUserId(host.filteredUser);
   const holdMs = Math.min(delayMs, Math.max(0, triggeredAt + delayMs - Date.now()));
-  state.scheduledDispatch = { event, pathname, heldAt: Date.now(), heldForUserId, triggeredAt };
+  const held = { event, pathname, heldAt: Date.now(), heldForUserId, triggeredAt };
+  state.scheduledDispatch = held;
   if (!replacesHold) {
     logOutcome(host, 'held', 'dispatch_delay', { delay_ms: holdMs });
   }
   state.dispatchTimer = setTimeout(() => {
     state.dispatchTimer = undefined;
     state.scheduledDispatch = undefined;
-    dispatchAfterDelay(state, host.getCurrentHost(), event, pathname, heldForUserId, triggeredAt);
+    releaseHeldDispatch(state, host, held);
   }, holdMs);
 }
 
@@ -2161,7 +2176,7 @@ function releaseHeldDispatch(
   state: PreselectState,
   host: PreselectHost,
   held: NonNullable<PreselectState['scheduledDispatch']>,
-  reason: string,
+  reason?: string,
   kindOverride?: IntentTriggerKind,
 ): void {
   dispatchAfterDelay(
@@ -2172,7 +2187,7 @@ function releaseHeldDispatch(
     held.heldForUserId,
     held.triggeredAt,
     reason,
-    kindOverride,
+    kindOverride ?? held.intentSeen,
   );
 }
 
@@ -2306,6 +2321,15 @@ function resolveAndDispatch(
   const isEventTrigger = isConfiguredTriggerEvent(configEntry, event);
   const kind: PreselectTriggerKind =
     intentKind ?? (isEventTrigger ? 'event' : isPathnameTriggerEvent(event) ? 'pathname' : 'pageview');
+  // A dropped call waits bound to the shopper it went out for: its trigger's own binding, a null one for a user with no
+  // MPID included, else the identified shopper, so another user's sign-in never replays its event; a guest with an
+  // unbound trigger stays unbound so signing in at checkout still fires.
+  const firedForUserId =
+    triggeringUserId !== undefined
+      ? triggeringUserId
+      : hasValidIdentity(host.filteredUser)
+        ? getUserId(host.filteredUser)
+        : undefined;
   const isActive = fireDispatch(
     host,
     host.accountId || '',
@@ -2321,7 +2345,7 @@ function resolveAndDispatch(
     intentKind ? state.intentSource : undefined,
     undefined,
     state.lateRefire === true,
-    () => requeueDroppedTrigger(state, host, { ...trigger, waitingFor: 'attribute' }),
+    () => requeueDroppedTrigger(state, host, { ...trigger, triggeringUserId: firedForUserId, waitingFor: 'attribute' }),
   );
   // Only a dispatch whose attributes are now active guards later intent; a held-off repeat event must
   // not replace the record of the richer call it was held off by.
