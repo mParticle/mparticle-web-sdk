@@ -269,6 +269,10 @@ interface MParticleInstance {
     getNoFunctional(): boolean;
     getDoNotShareOrSell(): boolean;
   };
+  _Store?: {
+    getTimeOnSite?(): number | undefined;
+    getTotalTimeOnSite?(): number | undefined;
+  };
   setIntegrationAttribute(moduleId: number, attrs: Record<string, unknown>): void;
 }
 
@@ -459,6 +463,7 @@ const LOGGING_ENDPOINT = '/v1/log';
 const ERROR_ENDPOINT = '/v1/errors';
 const RATE_LIMIT_PER_SEVERITY = 10;
 const LAUNCHER_LOG_EXTENSIONS_MAX_LENGTH = 200;
+const TIME_ON_SITE_KEYS = ['active_time_on_site_ms', 'total_time_on_site_ms'];
 
 // ============================================================
 // Helper: typed accessor for window.mParticle
@@ -1347,6 +1352,19 @@ class RoktKit implements KitInterface {
       return undefined;
     }
     return mp()?.getDeviceId?.() || undefined;
+  }
+
+  // The default instance's store, as on a page's own call: every Rokt kit attaches to mParticle.Rokt, the default
+  // instance's manager, which adds core's timers from that store. Keep the keys and the empty check in step with
+  // src/roktManager.ts.
+  private readTimeOnSite(): Record<string, number> {
+    const store = mp().getInstance?.()?._Store;
+    const timeOnSite = store?.getTimeOnSite?.();
+    const totalTimeOnSite = store?.getTotalTimeOnSite?.();
+    return {
+      ...(timeOnSite ? { active_time_on_site_ms: timeOnSite } : {}),
+      ...(totalTimeOnSite ? { total_time_on_site_ms: totalTimeOnSite } : {}),
+    };
   }
 
   private attachLauncher(
@@ -2750,6 +2768,14 @@ class RoktKit implements KitInterface {
     const attributes = (options.attributes as Record<string, unknown>) || {};
     const cachedUserAttributes = this.withoutCarryDeniedAttributes(this.userAttributes);
     const placementAttributes: Record<string, unknown> = { ...cachedUserAttributes, ...attributes };
+    const timeOnSite = options.preselect === true ? this.readTimeOnSite() : undefined;
+    if (timeOnSite) {
+      // Merged before the workspace's attribute filter, as core's values are on a page's own call, so the filter treats
+      // both alike. Read at dispatch, after the fire's digest, so a ticking timer never counts as changed attributes. A
+      // saved timer is from an earlier call, perhaps an earlier session, so only this call's own are sent.
+      TIME_ON_SITE_KEYS.forEach((key) => delete placementAttributes[key]);
+      Object.assign(placementAttributes, timeOnSite);
+    }
 
     const filters = this.filters || {};
     const userAttributeFilters = (filters.userAttributeFilters as string[]) || [];
@@ -2768,14 +2794,15 @@ class RoktKit implements KitInterface {
     }
 
     const persistedAttributes = this.withoutCarryDeniedAttributes(filteredAttributes);
-    // A form value is never cached: the key keeps whatever it held before this call.
-    if (formEmailKey) {
-      if (Object.prototype.hasOwnProperty.call(cachedUserAttributes, formEmailKey)) {
-        persistedAttributes[formEmailKey] = cachedUserAttributes[formEmailKey];
+    // A form value and a pre-selection call's timers are never cached: each key keeps whatever it held before this call.
+    const uncachedKeys = [...(formEmailKey ? [formEmailKey] : []), ...(timeOnSite ? TIME_ON_SITE_KEYS : [])];
+    uncachedKeys.forEach((key) => {
+      if (Object.prototype.hasOwnProperty.call(cachedUserAttributes, key)) {
+        persistedAttributes[key] = cachedUserAttributes[key];
       } else {
-        delete persistedAttributes[formEmailKey];
+        delete persistedAttributes[key];
       }
-    }
+    });
     this.userAttributes = persistedAttributes;
 
     const optimizelyAttributes = this._onboardingExpProvider === 'Optimizely' ? this.fetchOptimizely() : {};

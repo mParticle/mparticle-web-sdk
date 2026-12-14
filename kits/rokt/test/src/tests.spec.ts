@@ -11928,6 +11928,7 @@ describe('Rokt Forwarder', () => {
       isInitialized: boolean;
       launcher: { enablePreselection: boolean; selectPlacements: (options: unknown) => void } | null;
       userAttributes: Record<string, unknown>;
+      _instanceName?: string;
       loggingService: { logPlacementDiagnostic: (entry: unknown) => void };
       setUserAttribute: (key: string, value: unknown) => string;
     };
@@ -12053,6 +12054,139 @@ describe('Rokt Forwarder', () => {
         Object.defineProperty(navigator, 'globalPrivacyControl', { configurable: true, value: undefined });
         delete (window as any).mParticle.Rokt.launcherOptions;
       }
+    });
+
+    describe('time on site', () => {
+      let activeTimeOnSite: number | undefined;
+      let totalTimeOnSite: number | undefined;
+
+      beforeEach(() => {
+        activeTimeOnSite = 4200;
+        totalTimeOnSite = 9000;
+        (window as any).mParticle.getInstance = () => ({
+          _Store: {
+            getTimeOnSite: () => activeTimeOnSite,
+            getTotalTimeOnSite: () => totalTimeOnSite,
+          },
+        });
+        pushPreselectConfig(['loyaltyTier']);
+      });
+
+      afterEach(() => {
+        delete (window as any).mParticle.getInstance;
+        delete forwarder()._instanceName;
+      });
+
+      it('sends both timers on the early call', async () => {
+        firePreselectPageview({ loyaltyTier: 'gold' });
+        await waitForCondition(() => selectPlacementsCalls.length > 0);
+
+        expect(selectPlacementsCalls[0].attributes.active_time_on_site_ms).toBe(4200);
+        expect(selectPlacementsCalls[0].attributes.total_time_on_site_ms).toBe(9000);
+      });
+
+      it('replaces a total time on site saved from an earlier call', async () => {
+        forwarder().userAttributes = { total_time_on_site_ms: 15 };
+
+        firePreselectPageview({ loyaltyTier: 'gold' });
+        await waitForCondition(() => selectPlacementsCalls.length > 0);
+
+        expect(selectPlacementsCalls[0].attributes.total_time_on_site_ms).toBe(9000);
+      });
+
+      it('sends no saved total once the session has ended', async () => {
+        forwarder().userAttributes = { total_time_on_site_ms: 15 };
+        totalTimeOnSite = undefined;
+
+        firePreselectPageview({ loyaltyTier: 'gold' });
+        await waitForCondition(() => selectPlacementsCalls.length > 0);
+
+        expect(selectPlacementsCalls[0].attributes.active_time_on_site_ms).toBe(4200);
+        expect(selectPlacementsCalls[0].attributes).not.toHaveProperty('total_time_on_site_ms');
+      });
+
+      it('saves neither timer for a later call', async () => {
+        firePreselectPageview({ loyaltyTier: 'gold' });
+        await waitForCondition(() => selectPlacementsCalls.length > 0);
+        activeTimeOnSite = undefined;
+        totalTimeOnSite = undefined;
+
+        await (window as any).mParticle.forwarder.selectPlacements({ identifier: 'confirmation', attributes: {} });
+
+        expect(selectPlacementsCalls).toHaveLength(2);
+        expect(selectPlacementsCalls[1].attributes).not.toHaveProperty('active_time_on_site_ms');
+        expect(selectPlacementsCalls[1].attributes).not.toHaveProperty('total_time_on_site_ms');
+      });
+
+      it("reads the default instance's timers, as a page's own call does, when a named instance built the kit", async () => {
+        (window as any).mParticle.getInstance = (instanceName?: string) => ({
+          _Store:
+            instanceName === 'second_instance'
+              ? { getTimeOnSite: () => 700, getTotalTimeOnSite: () => 1500 }
+              : { getTimeOnSite: () => activeTimeOnSite, getTotalTimeOnSite: () => totalTimeOnSite },
+        });
+        forwarder()._instanceName = 'second_instance';
+
+        firePreselectPageview({ loyaltyTier: 'gold' });
+        await waitForCondition(() => selectPlacementsCalls.length > 0);
+
+        expect(selectPlacementsCalls[0].attributes.active_time_on_site_ms).toBe(4200);
+        expect(selectPlacementsCalls[0].attributes.total_time_on_site_ms).toBe(9000);
+      });
+
+      it('fires once for the same attributes while the timers move on', async () => {
+        firePreselectPageview({ loyaltyTier: 'gold' });
+        await waitForCondition(() => selectPlacementsCalls.length > 0);
+        activeTimeOnSite = 6100;
+        totalTimeOnSite = 12000;
+
+        firePreselectPageview({ loyaltyTier: 'gold' });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        expect(selectPlacementsCalls).toHaveLength(1);
+        expect(selectPlacementsCalls[0].attributes.active_time_on_site_ms).toBe(4200);
+      });
+
+      it("leaves out a timer the workspace's attribute filter removes", async () => {
+        (window as any).mParticle.forwarder.filters.filterUserAttributes = (attributes: Record<string, unknown>) => {
+          const filtered = { ...attributes };
+          delete filtered.active_time_on_site_ms;
+          return filtered;
+        };
+
+        firePreselectPageview({ loyaltyTier: 'gold' });
+        await waitForCondition(() => selectPlacementsCalls.length > 0);
+
+        expect(selectPlacementsCalls[0].attributes).not.toHaveProperty('active_time_on_site_ms');
+        expect(selectPlacementsCalls[0].attributes.total_time_on_site_ms).toBe(9000);
+      });
+
+      it.each([
+        { label: 'core has no instance', instance: undefined },
+        { label: 'core has no timers', instance: () => ({ _Store: {} }) },
+        { label: 'both timers read zero', instance: () => ({ _Store: { getTimeOnSite: () => 0, getTotalTimeOnSite: () => 0 } }) },
+      ])('still fires, without the timers, when $label', async ({ instance }) => {
+        if (instance) {
+          (window as any).mParticle.getInstance = instance;
+        } else {
+          delete (window as any).mParticle.getInstance;
+        }
+
+        firePreselectPageview({ loyaltyTier: 'gold' });
+        await waitForCondition(() => selectPlacementsCalls.length > 0);
+
+        expect(selectPlacementsCalls[0].attributes.loyaltyTier).toBe('gold');
+        expect(selectPlacementsCalls[0].attributes).not.toHaveProperty('active_time_on_site_ms');
+        expect(selectPlacementsCalls[0].attributes).not.toHaveProperty('total_time_on_site_ms');
+      });
+
+      it("adds nothing to the page's own call, which gets the timers from core", async () => {
+        await (window as any).mParticle.forwarder.selectPlacements({ identifier: 'confirmation', attributes: {} });
+
+        expect(selectPlacementsCalls).toHaveLength(1);
+        expect(selectPlacementsCalls[0].attributes).not.toHaveProperty('active_time_on_site_ms');
+        expect(selectPlacementsCalls[0].attributes).not.toHaveProperty('total_time_on_site_ms');
+      });
     });
 
     describe('with a preselectionConfig kit setting', () => {
