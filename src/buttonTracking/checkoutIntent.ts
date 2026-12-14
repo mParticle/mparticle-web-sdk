@@ -332,7 +332,8 @@ export type CheckoutIntentSource =
 // matching one counts as that kind before any label rule, except that a
 // confirm, wallet or add-to-cart label beats a checkout-step selector. A
 // supplied label is compared as the label rules read it, so "Buy for $12" and
-// "Buy for" are one label, and never counts on a plain link.
+// "Buy for" are one label, and never counts on a plain link, on a control the
+// cart rules claim, or on one a checkout-step selector matches.
 export interface ICheckoutIntentSelectors {
     commit?: readonly string[];
     checkout_step?: readonly string[];
@@ -410,8 +411,9 @@ function isCommitLabel(text: string, isLink: boolean, pathname: string, control:
 // button keeps its vendor kind; a control matching a kit-supplied commit
 // selector counts as a commit before any label rule, and one matching a
 // checkout-step selector as a step unless its labels make it a confirm, a
-// wallet or an add-to-cart click; a kit-supplied confirm label counts before
-// the label rules; a confirm label on any source
+// wallet or an add-to-cart click, which a kit-supplied label never does; a
+// kit-supplied confirm label counts before the label rules; a confirm label on
+// any source
 // counts before the look-alike exclusions veto; then a wallet-named control,
 // wallet phrases and steps. An add-to-cart label, links included, or a control
 // that opens the cart on the page counts only where none of those do.
@@ -436,7 +438,9 @@ export function classifyIntent(
         if (matchesAnySelector(control, selectors.checkout_step)) {
             // A confirm, wallet or add-to-cart label still wins, so a class those
             // buttons share with a step button can't turn their clicks into steps.
-            const byLabel = classifyLabels(control, pathname, selectors);
+            // A kit-supplied label doesn't: the kit fires a step even after a
+            // client-side router has moved the page, and only observes a confirm.
+            const byLabel = classifyLabels(control, pathname);
             return byLabel &&
                 (byLabel.kind === 'commit' ||
                     byLabel.kind === 'wallet' ||

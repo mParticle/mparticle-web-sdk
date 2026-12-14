@@ -615,7 +615,9 @@ function describeTrigger(
 
 // Every entry's intent selectors for the account, in the core SDK's kind names, with the commit labels of the entry on
 // this pathname, or undefined when there are none. A selector matches on any route, and what it fires is still decided
-// by the route it happened on; a label counts only on its own entry's route, so it can never fire off-entry.
+// by the route it happened on; a label counts only on its own entry's route, so it can never fire off-entry. The core
+// SDK lets a step selector beat a listed label, which only a checkoutStepIntent entry wants: any other entry only
+// observes a step, so its route gets no step selectors and a listed confirm still fires there.
 export function getPreselectIntentSelectors(
   accountId: string | null | undefined,
   pathname: string,
@@ -624,9 +626,13 @@ export function getPreselectIntentSelectors(
     return undefined;
   }
   const entries = getPreselectionEntries(accountId);
+  const routeEntry = findPreselectionConfig(accountId, pathname);
+  const commitLabels = routeEntry?.intentLabels?.commit;
   const commit = [...new Set(entries.flatMap((entry) => entry.intentSelectors?.commit ?? []))];
-  const checkoutStep = [...new Set(entries.flatMap((entry) => entry.intentSelectors?.checkoutStep ?? []))];
-  const commitLabels = findPreselectionConfig(accountId, pathname)?.intentLabels?.commit;
+  const checkoutStep =
+    commitLabels && routeEntry?.checkoutStepIntent !== true
+      ? []
+      : [...new Set(entries.flatMap((entry) => entry.intentSelectors?.checkoutStep ?? []))];
   if (commit.length === 0 && checkoutStep.length === 0 && !commitLabels) {
     return undefined;
   }

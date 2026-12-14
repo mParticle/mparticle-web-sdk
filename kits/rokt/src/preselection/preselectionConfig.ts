@@ -123,7 +123,8 @@ export interface PreselectionConfigEntry {
   // checkout intent is active, a click on a button, never a plain link, whose whole label is one of these counts as a
   // confirm, but only on this entry's own pathnames. The core SDK compares labels in its own reading, in lower case
   // with any amount dropped and "&" read as "and". Printable ASCII only, without &, < or >: write "and" for "&". Not
-  // for a cartIntent entry, whose route answers cart clicks only.
+  // for a cartIntent entry, whose route answers cart clicks only. On a checkoutStepIntent entry, a button one of the
+  // account's checkoutStep selectors matches stays a checkout step, so its moved-page dispatch is kept.
   intentLabels?: PreselectIntentLabels;
   // Values the speculative call sends only for a key it has no value for, from the trigger event, the
   // shopper's saved attributes or an identity, in any casing; the shopper's own value wins unless the default

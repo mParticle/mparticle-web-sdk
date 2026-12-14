@@ -294,10 +294,13 @@ describe('checkoutIntent', () => {
             expect(classifyIntent(control('<button>$5</button>'), '/play', blank)).toBeUndefined();
         });
 
-        it('beats a checkout-step selector on the same control', () => {
-            const both = { checkout_step: ['.btn-primary'], commit_labels: ['buy'] };
-            expect(classifyIntent(control('<button class="btn-primary">Buy</button>'), '/checkout', both)).toEqual(
-                commitBySelector
+        it('leaves a control a checkout-step selector matches a checkout step', () => {
+            const both = { checkout_step: ['.btn-primary'], commit_labels: ['continue'] };
+            expect(classifyIntent(control('<button class="btn-primary">Continue</button>'), '/checkout', both)).toEqual(
+                { kind: 'checkout_step', source: 'selector' }
+            );
+            expect(classifyIntent(control('<button class="btn-primary">Place order</button>'), '/checkout', both)).toEqual(
+                { kind: 'commit', source: 'label' }
             );
         });
 

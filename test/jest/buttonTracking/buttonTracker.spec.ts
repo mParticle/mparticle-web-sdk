@@ -751,6 +751,34 @@ describe('ButtonTracker', () => {
         ]);
     });
 
+    it('hands the kit a step for a listed label on a step-selector button whose router moves the page on click', () => {
+        roktManager.attachKit(({
+            filters: {},
+            launcher: {},
+            onCheckoutIntent: notify,
+            get checkoutIntentSelectors() {
+                return window.location.pathname === '/checkout'
+                    ? { checkout_step: ['.next-step'], commit_labels: ['continue'] }
+                    : { checkout_step: ['.next-step'] };
+            },
+        } as unknown) as IRoktKit);
+        startTracker();
+        const next = button('Continue');
+        next.className = 'next-step';
+
+        listener(winAdd, 'click')(trustedClick(next));
+        window.history.pushState({}, '', '/checkout/payment');
+        afterPaint();
+
+        expect(notify).toHaveBeenCalledTimes(1);
+        expect(notify.mock.calls[0][0]).toEqual({
+            kind: 'checkout_step',
+            t: 1000000,
+            source: 'selector',
+            pathname: '/checkout',
+        });
+    });
+
     it('reads no selectors when the kit sets none', () => {
         startTracker();
 

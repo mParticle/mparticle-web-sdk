@@ -3,6 +3,7 @@ import type { SDKEvent } from '@mparticle/web-sdk/internal';
 import type { DiagnosticLogEntry } from '../../../src/preselection/diagnosticTiming';
 import type { PreselectionConfigEntry } from '../../../src/preselection/preselectionConfig';
 import {
+  getPreselectIntentSelectors,
   handlePreselectIntentSignal,
   recordPreselectIntentPath,
   type PreselectIntentSignal,
@@ -394,6 +395,28 @@ describe('preselection', () => {
         }),
       );
       expect(state.scheduledDispatch).toBeUndefined();
+    });
+    it("hands the core SDK no step selector on a listed confirm's route when another entry names one", () => {
+      const other = {
+        ...CONFIG_ENTRY,
+        pathname: '/other-entry',
+        targetPageIdentifier: 'other-target',
+        intentSelectors: { checkoutStep: ['.next-step'] },
+      };
+      // Stands in for the core classifier, whose source a kit spec cannot compile in CI: a step selector beats a
+      // listed label there, so only a route handed none keeps its listed confirm.
+      mockConfig.current = [{ ...CONFIG_ENTRY, intentLabels: { commit: ['continue'] } }, other];
+      expect(getPreselectIntentSelectors(ACCOUNT_ID, PATHNAME)).toEqual({ commit_labels: ['continue'] });
+      expect(getPreselectIntentSelectors(ACCOUNT_ID, '/other-entry')).toEqual({ checkout_step: ['.next-step'] });
+
+      mockConfig.current = [
+        { ...CONFIG_ENTRY, checkoutStepIntent: true, intentLabels: { commit: ['continue'] } },
+        other,
+      ];
+      expect(getPreselectIntentSelectors(ACCOUNT_ID, PATHNAME)).toEqual({
+        checkout_step: ['.next-step'],
+        commit_labels: ['continue'],
+      });
     });
     it('never reads an order or payment key from the user profile, while other keys still resolve there', () => {
       mockConfig.current = [
@@ -2436,6 +2459,29 @@ describe('preselection', () => {
           mockConfig.current = [{ ...CONFIG_ENTRY, dispatchDelayMs: 5000 }];
           deliver(routeAway());
           expect(selectPlacementsCalls).toHaveLength(0);
+        });
+
+        it('fires the step a selector names on an entry that lists labels, and only observes a moved confirm', () => {
+          mockConfig.current = [
+            { ...CONFIG_ENTRY, dispatchDelayMs: 5000, checkoutStepIntent: true, intentLabels: { commit: ['continue'] } },
+          ];
+          const clickedAt = routeAway();
+          handlePreselectIntentSignal(
+            state,
+            host,
+            Object.freeze({ kind: 'commit' as const, t: clickedAt - 1, source: 'selector', pathname: PATHNAME }),
+          );
+          expect(selectPlacementsCalls).toHaveLength(0);
+
+          handlePreselectIntentSignal(
+            state,
+            host,
+            Object.freeze({ kind: 'checkout_step' as const, t: clickedAt, source: 'selector', pathname: PATHNAME }),
+          );
+          expect(selectPlacementsCalls).toHaveLength(1);
+          expect(selectPlacementsCalls[0].attributes).toEqual(
+            tagged({ [ATTRIBUTE_KEY]: 'gold' }, 'intent_checkout_step'),
+          );
         });
 
         it('tags a click on a wildcard route in pathnames with the configured pattern', () => {
