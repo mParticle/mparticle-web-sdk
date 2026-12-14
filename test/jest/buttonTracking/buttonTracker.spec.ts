@@ -716,6 +716,19 @@ describe('ButtonTracker', () => {
         expect(notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'commit', t: 1000000 }));
     });
 
+    it('classifies a submit from a hidden submit button by its raw text', () => {
+        startTracker();
+        const form = document.createElement('form');
+        form.innerHTML = '<button type="submit" style="display:none"><i aria-hidden="true"></i> Place order</button>';
+        document.body.appendChild(form);
+        const submitter = form.querySelector('button')!;
+
+        listener(winAdd, 'submit')({ ...trustedSubmit(submitter), target: form });
+        afterPaint();
+
+        expect(notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'commit', source: 'label' }));
+    });
+
     it("applies the kit's checkout intent selectors to clicks and submits", () => {
         roktManager.attachKit(({
             filters: {},

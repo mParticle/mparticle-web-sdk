@@ -4,7 +4,10 @@ import {
     classifyPaymentFrame,
     namesWallet,
 } from '../../../src/buttonTracking/checkoutIntent';
-import { IButtonClick } from '../../../src/buttonTracking/buttonDescription';
+import {
+    describeButtonClick,
+    IButtonClick,
+} from '../../../src/buttonTracking/buttonDescription';
 import { findControl } from '../../../src/buttonTracking/controls';
 
 const frameKind = (frame: Element) => {
@@ -614,6 +617,156 @@ describe('checkoutIntent', () => {
         it('gives no intent inside messaging that renders in a shadow root', () => {
             const path = shadowPath('klarna-placement', '<button>Klarna</button>');
             expect(classify(path, '/checkout')).toBeUndefined();
+        });
+    });
+
+    describe('label text as the control renders it', () => {
+        const rendered = (html: string) => {
+            document.body.innerHTML = html;
+            return document.body.firstElementChild!;
+        };
+        const firstButton = (html: string) => {
+            document.body.innerHTML = html;
+            return document.querySelector('button')!;
+        };
+        afterEach(() => {
+            document.body.innerHTML = '';
+        });
+
+        it.each([
+            ['a display:none status line', '<button type="submit">Place order - $123.45<span style="display:none">Processing</span></button>'],
+            ['a hidden attribute', '<button type="submit">Place order - $123.45<span hidden>Please wait</span></button>'],
+            ['a visibility:hidden span', '<button type="submit">Place order - $123.45<span style="visibility:hidden">Processing</span></button>'],
+        ])('reads a confirm button past %s, as its logged label does', (_, html) => {
+            const button = rendered(html);
+            expect(button.textContent).not.toBe('Place order - $123.45');
+            expect(classify([button], '/checkout/order-review')).toBe('commit');
+            expect(describeButtonClick(button, [button]).label).toBe('place order - $#');
+        });
+
+        describe.each([['aria-hidden', 'aria-hidden="true"'], ['inert', 'inert']])(
+            '%s text, which is still on screen',
+            (_, attribute) => {
+                it('is read, though the logged label leaves it out', () => {
+                    const button = rendered(
+                        `<button type="submit">Place order - $123.45<span ${attribute}>Loading</span></button>`
+                    );
+                    expect(classify([button], '/checkout/order-review')).toBeUndefined();
+                    expect(describeButtonClick(button, [button]).label).toBe('place order - $#');
+                    expect(classify([rendered(`<button><span ${attribute}>Place order</span></button>`)], '/checkout')).toBe(
+                        'commit'
+                    );
+                });
+
+                it.each([
+                    ['a financing suffix', `<button>Pay <span ${attribute}>in 4 installments</span></button>`],
+                    [
+                        'a financing suffix the aria-label repeats',
+                        `<button aria-label="Pay in 4 installments">Pay <span ${attribute}>in 4 installments</span></button>`,
+                    ],
+                    ['a pay-later suffix', `<button>Pay <span ${attribute}>later</span></button>`],
+                ])('keeps %s from reading as a confirm click', (_, html) => {
+                    expect(classify([rendered(html)], '/checkout')).toBeUndefined();
+                });
+
+                it('keeps a hidden ampersand in a confirm label', () => {
+                    expect(
+                        classify([rendered(`<button>Agree <span ${attribute}>&amp;</span> Place Order</button>`)], '/checkout')
+                    ).toBe('commit');
+                });
+
+                // A known gap: the slot check keeps the label's hide rule to fit
+                // the module's size budget.
+                it('still drops a suffix a shadow root slots inside such an element', () => {
+                    const host = rendered('<pay-button role="button">Pay <span slot="suffix">in 4 installments</span></pay-button>');
+                    host.attachShadow({ mode: 'open' }).innerHTML = `<slot></slot> <span ${attribute}><slot name="suffix"></slot></span>`;
+                    expect(classify([host], '/checkout')).toBe('commit');
+                });
+            }
+        );
+
+        it('reads a [hidden] element that page CSS shows', () => {
+            const button = firstButton(
+                '<style>.shown[hidden] { display: inline; }</style><button>Pay <span class="shown" hidden>with PayPal</span></button>'
+            );
+            expect(classify([button], '/checkout')).toBe('wallet');
+            expect(classify([firstButton('<button>Pay <span hidden>with PayPal</span></button>')], '/checkout')).toBe(
+                'commit'
+            );
+        });
+
+        it('reads a non-Latin confirm label past a hidden status line', () => {
+            const label = '\u6CE8\u6587\u3092\u78BA\u5B9A';
+            expect(classify([rendered(`<button>${label}</button>`)], '/checkout')).toBe('commit');
+            expect(classify([rendered(`<button>${label}<span hidden>Processing</span></button>`)], '/checkout')).toBe(
+                'commit'
+            );
+        });
+
+        it('reads a confirm button whose markup indentation runs its raw text past 128 characters', () => {
+            const pad = '\n' + ' '.repeat(40);
+            const button = rendered(
+                `<button type="submit">${pad}<span>Place order</span>${pad}<span>-</span>${pad}<span>$123.45</span>${pad}</button>`
+            );
+            expect(button.textContent.length).toBeGreaterThan(128);
+            expect(classify([button], '/checkout/order-review')).toBe('commit');
+            expect(describeButtonClick(button, [button]).label).toBe('place order - $#');
+        });
+
+        it('counts only rendered words toward the eight-word limit', () => {
+            expect(classify([rendered('<button>Agree and place your final order using card</button>')], '/checkout')).toBe(
+                'commit'
+            );
+            expect(
+                classify([rendered('<button>Agree and place your final order using credit card</button>')], '/checkout')
+            ).toBeUndefined();
+            expect(
+                classify(
+                    [rendered('<button>Agree and place your final order using <span hidden>credit </span>card</button>')],
+                    '/checkout'
+                )
+            ).toBe('commit');
+        });
+
+        it('keeps the 128-character limit on the rendered text', () => {
+            const label = (length: number) => 'Place order ' + '1'.repeat(length - 'Place order '.length);
+            expect(classify([rendered(`<button>${label(128)}</button>`)], '/checkout')).toBe('commit');
+            expect(classify([rendered(`<button>${label(129)}</button>`)], '/checkout')).toBeUndefined();
+            const hiddenTail = rendered(`<button>${label(124)}<span hidden>Processing</span></button>`);
+            expect(hiddenTail.textContent.length).toBeGreaterThan(128);
+            expect(classify([hiddenTail], '/checkout')).toBe('commit');
+        });
+
+        it.each([
+            ['a disclosure toggle', '<button aria-expanded="false">Place order<span hidden>Processing</span></button>'],
+            ['a pressed toggle', '<button aria-pressed="false">Place order<span hidden>Processing</span></button>'],
+            ['a button in a radio group', '<div role="radiogroup"><button>Place order<span hidden>Processing</span></button></div>'],
+            ['a button in a tab list', '<div role="tablist"><button>Place order<span hidden>Processing</span></button></div>'],
+        ])('keeps %s quiet once hidden words no longer block its label', (_, html) => {
+            const button = firstButton(html);
+            expect(findControl([button])).toBe(button);
+            expect(classify([button], '/checkout')).toBeUndefined();
+        });
+
+        it.each([
+            ['a hidden submit button a script submits its form with', '<button type="submit" style="display:none">Place order</button>'],
+            ['a hidden submit button holding an aria-hidden icon', '<button type="submit" style="display:none"><i aria-hidden="true"></i> Place order</button>'],
+        ])('reads the raw text of %s, which renders none', (_, html) => {
+            expect(classify([rendered(html)], '/checkout')).toBe('commit');
+        });
+
+        it('reads no text label from a control that renders only a price or a glyph, so only its aria-label counts', () => {
+            expect(classify([rendered('<button><span hidden>Place order</span> $123.45</button>')], '/checkout')).toBeUndefined();
+            expect(classify([rendered('<button><span hidden>Place order</span> \u2192</button>')], '/checkout')).toBeUndefined();
+            expect(
+                classify([rendered('<button aria-label="Place order"><span hidden>Place order</span> $123.45</button>')], '/checkout')
+            ).toBe('commit');
+        });
+
+        it('reads the raw text of a control nested past the node budget of the rendered-text reader', () => {
+            const button = rendered(`<button type="submit">${'<span>'.repeat(65)}Place order${'</span>'.repeat(65)}</button>`);
+            expect(describeButtonClick(button, [button]).label).toBeUndefined();
+            expect(classify([button], '/checkout/order-review')).toBe('commit');
         });
     });
 
@@ -1828,5 +1981,14 @@ describe('namesWallet', () => {
     it('reads no wallet from a plain confirm label', () => {
         expect(namesWallet(control('Place order'))).toBe(false);
         expect(namesWallet(control('Place order'), loggedClick({ label: 'place order', testId: 'place-order' }))).toBe(false);
+    });
+
+    it('reads an unlogged control by the text it renders, as a logged click is read by its label', () => {
+        document.body.innerHTML = '<button>Place order<span hidden> with PayPal</span></button>';
+        const element = document.querySelector('button')!;
+
+        expect(namesWallet(element)).toBe(false);
+        expect(namesWallet(element, describeButtonClick(element, [element]))).toBe(false);
+        document.body.innerHTML = '';
     });
 });

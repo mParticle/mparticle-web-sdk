@@ -7,7 +7,12 @@ import {
     isWalletNamedControl,
     vendorButtonKind,
 } from './controls';
-import { IButtonClick, TEST_ID_ATTRIBUTES } from './buttonDescription';
+import {
+    IButtonClick,
+    NOT_DRAWN,
+    renderedText,
+    TEST_ID_ATTRIBUTES,
+} from './buttonDescription';
 
 // Classifies a click, submit or frame focus as checkout intent for the Rokt kit.
 // Reads only short control labels, never form field values, and stores nothing.
@@ -256,9 +261,16 @@ function coreLabel(text: string): string {
     return core || text.replace(EDGE_SYMBOLS, '');
 }
 
-// Labels come from aria-label then visible text. Only submit and button inputs
-// have their value read, so a typed field value is never touched. A control
-// holding form fields or more than four children gives only its aria-label.
+// Labels come from aria-label then the text the control draws on screen, read as
+// button tracking reads a label except that aria-hidden and inert text count,
+// since the shopper still sees it. When the control draws no text (a hidden
+// submit button a script submits its form with), or its text runs past the
+// reader's node or length budget or takes in a slotted form field, the raw text
+// is read as before. A control that draws only a price or a glyph while its
+// words are hidden gives no text label: the module's size budget has no room
+// for that fallback. Only submit and button inputs have their value read, so a
+// typed field value is never touched. A control holding form fields or more than
+// four children gives only its aria-label.
 function labelSources(element: Element): Array<string | null> {
     if (element instanceof HTMLInputElement) {
         const type = element.type;
@@ -273,7 +285,10 @@ function labelSources(element: Element): Array<string | null> {
     if (element.children.length > 4 || isUnsafeTextSource(element)) {
         return [element.getAttribute('aria-label')];
     }
-    return [element.getAttribute('aria-label'), element.textContent];
+    return [
+        element.getAttribute('aria-label'),
+        renderedText(element, NOT_DRAWN) || element.textContent,
+    ];
 }
 
 function labels(element: Element): string[] {

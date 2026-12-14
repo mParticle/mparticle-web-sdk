@@ -73,6 +73,13 @@ function elementKind(control: Element): ButtonElementKind {
     return control.matches(LINK_CONTROL) ? 'link' : 'role';
 }
 
+// aria-hidden and inert text is still drawn on screen, and page CSS can show a
+// [hidden] element: a label leaves them out, naming the button as a screen
+// reader would, but a reader of what the shopper sees goes by computed display.
+// Both are written out in full: Terser keeps a join of the two at runtime,
+// which the module's size budget has no room for.
+/** @internal */
+export const NOT_DRAWN = 'script, style, template';
 const NOT_RENDERED =
     'script, style, template, [hidden], [aria-hidden="true"], [inert]';
 
@@ -101,8 +108,8 @@ function isUnslotted(node: Element | Text): boolean {
 // Hides the element and all it holds, whatever their own style says.
 // Screen-reader-only text is clipped rather than hidden, so it is not. An SVG
 // title is never drawn but names its icon, so it is not either.
-function hidesSubtree(element: Element): boolean {
-    if (element.matches(NOT_RENDERED) || isUnslotted(element)) {
+function hidesSubtree(element: Element, hides?: string): boolean {
+    if (element.matches(hides || NOT_RENDERED) || isUnslotted(element)) {
         return true;
     }
     return (
@@ -123,7 +130,10 @@ function isShown(element: Element, until?: Element): boolean {
 }
 
 // A shadow host shows a light child only through a slot, and only while
-// nothing from that slot up to the host hides it.
+// nothing from that slot up to the host hides it. This always goes by the
+// label's rule, so a slot inside aria-hidden or inert reads as hidden even for
+// a reader of what is drawn: the module's size budget has no room to pass the
+// other rule down.
 function isShownThroughSlot(node: Element | Text, host: Element): boolean {
     const slot = node.assignedSlot;
     return !!slot && isShown(slot, host);
@@ -146,14 +156,15 @@ function isBlank(node: Element | Text): boolean {
 // collapsed. Undefined when that runs past what maskLabel keeps, takes more
 // than MAX_READS nodes to read, or takes in a form field through a slot, so a
 // label is never cut short at a node boundary.
-function renderedText(root: Element): string | undefined {
+/** @internal */
+export function renderedText(root: Element, hides?: string): string | undefined {
     let text = '';
     let reads = 0;
     const append = (value: string) => {
         text = (text + value).replace(/\s+/g, ' ');
     };
     const read = (element: Element): boolean => {
-        if (hidesSubtree(element)) {
+        if (hidesSubtree(element, hides)) {
             return true;
         }
         const assigned = assignedNodes(element);
