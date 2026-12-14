@@ -1,4 +1,5 @@
 import Forwarders from '../../src/forwarders';
+import Constants from '../../src/constants';
 import Helpers from '../../src/helpers';
 import KitBlocker from '../../src/kitBlocking';
 import KitFilterHelper from '../../src/kitFilterHelper';
@@ -1874,6 +1875,380 @@ describe('Forwarders kit blocking', () => {
 
             forwarders.initForwarders(userIdentitiesByName, jest.fn());
             expect(setOptOutSpy).toHaveBeenCalledTimes(3);
+        });
+    });
+
+    describe('re-entrant initForwarders consent and filter preservation', () => {
+        it('should not restore a denied higher-priority kit when a lower-priority kit revokes consent during init', () => {
+            let consentEnabled = true;
+
+            const gatedKit = createRecordingKit();
+            gatedKit.name = 'GatedKit';
+            gatedKit.id = 10;
+            gatedKit.settings = { PriorityValue: 10 };
+            gatedKit.filteringConsentRuleValues = {
+                includeOnMatch: true,
+                values: [{ consentPurpose: 'marketing', hasConsented: true }],
+            } as any;
+            const onConsentChangedSpy = jest.fn();
+            const processSpy = jest.fn();
+            const setUserAttributeSpy = jest.fn();
+            const onIdentifyCompleteSpy = jest.fn();
+            gatedKit.onConsentChanged = onConsentChangedSpy;
+            gatedKit.process = processSpy;
+            gatedKit.setUserAttribute = setUserAttributeSpy;
+            (gatedKit as any).onIdentifyComplete = onIdentifyCompleteSpy;
+
+            const consentManagerKit = createRecordingKit();
+            consentManagerKit.name = 'ConsentManagerKit';
+            consentManagerKit.id = 20;
+            consentManagerKit.settings = { PriorityValue: 1 };
+
+            const mpInstance = createMpInstance(gatedKit);
+            mpInstance._Store.configuredForwarders = [
+                gatedKit,
+                consentManagerKit,
+            ];
+            mpInstance._Store.activeForwarders = [];
+            mpInstance._Consent.isEnabledForUserConsent = rules => {
+                if (rules && (rules as any).values) {
+                    return consentEnabled;
+                }
+                return true;
+            };
+
+            const forwarders = createForwarders(mpInstance);
+            let triggeredReentry = false;
+            consentManagerKit.init = () => {
+                if (!triggeredReentry) {
+                    triggeredReentry = true;
+                    consentEnabled = false;
+                    forwarders.initForwarders(userIdentitiesByName, jest.fn());
+                }
+                return '';
+            };
+
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+
+            expect(gatedKit.initialized).toBe(true);
+            expect(consentManagerKit.initialized).toBe(true);
+            expect(mpInstance._Store.activeForwarders).toEqual([
+                consentManagerKit,
+            ]);
+            expect(onConsentChangedSpy).toHaveBeenCalledTimes(1);
+            expect(onConsentChangedSpy.mock.calls[0][1]).toBe(false);
+
+            forwarders.sendEventToForwarders({
+                EventName: 'Test Event',
+                EventDataType: 4,
+                EventCategory: 1,
+                EventAttributes: {},
+            } as any);
+            forwarders.handleForwarderUserAttributes(
+                'setUserAttribute',
+                'plan',
+                'pro'
+            );
+            forwarders.setForwarderOnIdentityComplete(
+                mpInstance.Identity.getCurrentUser(),
+                Constants.IdentityMethods.Identify
+            );
+
+            expect(processSpy).not.toHaveBeenCalled();
+            expect(setUserAttributeSpy).not.toHaveBeenCalled();
+            expect(onIdentifyCompleteSpy).not.toHaveBeenCalled();
+        });
+
+        it('should keep a higher-priority kit enabled when a lower-priority kit grants consent during init', () => {
+            let consentEnabled = false;
+
+            const gatedKit = createRecordingKit();
+            gatedKit.name = 'GatedKit';
+            gatedKit.id = 10;
+            gatedKit.settings = { PriorityValue: 10 };
+            gatedKit.filteringConsentRuleValues = {
+                includeOnMatch: true,
+                values: [{ consentPurpose: 'marketing', hasConsented: true }],
+            } as any;
+
+            const consentManagerKit = createRecordingKit();
+            consentManagerKit.name = 'ConsentManagerKit';
+            consentManagerKit.id = 20;
+            consentManagerKit.settings = { PriorityValue: 1 };
+
+            const mpInstance = createMpInstance(gatedKit);
+            mpInstance._Store.configuredForwarders = [
+                gatedKit,
+                consentManagerKit,
+            ];
+            mpInstance._Store.activeForwarders = [];
+            mpInstance._Consent.isEnabledForUserConsent = rules => {
+                if (rules && (rules as any).values) {
+                    return consentEnabled;
+                }
+                return true;
+            };
+
+            const forwarders = createForwarders(mpInstance);
+            let triggeredReentry = false;
+            consentManagerKit.init = () => {
+                if (!triggeredReentry) {
+                    triggeredReentry = true;
+                    consentEnabled = true;
+                    forwarders.initForwarders(userIdentitiesByName, jest.fn());
+                }
+                return '';
+            };
+
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+
+            expect(gatedKit.initialized).toBe(true);
+            expect(consentManagerKit.initialized).toBe(true);
+            expect(mpInstance._Store.activeForwarders).toEqual([
+                gatedKit,
+                consentManagerKit,
+            ]);
+        });
+
+        it('should exclude a kit that revokes its own consent during init', () => {
+            let consentEnabled = true;
+
+            const selfRevokingKit = createRecordingKit();
+            selfRevokingKit.name = 'SelfRevokingKit';
+            selfRevokingKit.id = 30;
+            selfRevokingKit.filteringConsentRuleValues = {
+                includeOnMatch: true,
+                values: [{ consentPurpose: 'analytics', hasConsented: true }],
+            } as any;
+
+            const mpInstance = createMpInstance(selfRevokingKit);
+            mpInstance._Store.configuredForwarders = [selfRevokingKit];
+            mpInstance._Store.activeForwarders = [];
+            mpInstance._Consent.isEnabledForUserConsent = () => consentEnabled;
+            const onConsentChanged = jest.fn();
+            selfRevokingKit.onConsentChanged = onConsentChanged;
+
+            const forwarders = createForwarders(mpInstance);
+            let triggeredReentry = false;
+            selfRevokingKit.init = () => {
+                if (!triggeredReentry) {
+                    triggeredReentry = true;
+                    consentEnabled = false;
+                    forwarders.initForwarders(userIdentitiesByName, jest.fn());
+                }
+                return '';
+            };
+
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+
+            expect(selfRevokingKit.initialized).toBe(true);
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+            expect(onConsentChanged).toHaveBeenCalledTimes(1);
+            expect(onConsentChanged.mock.calls[0][1]).toBe(false);
+
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(onConsentChanged).toHaveBeenCalledTimes(1);
+        });
+
+        it('should keep the list published by a pass that a consent callback starts during the rebuild', () => {
+            let consentEnabled = true;
+            const knownUser = ({
+                getMPID: () => 'user-1',
+                isLoggedIn: () => true,
+                getAllUserAttributes: () => ({}),
+            } as unknown) as IMParticleUser;
+            const anonymousUser = ({
+                getMPID: () => 'user-2',
+                isLoggedIn: () => false,
+                getAllUserAttributes: () => ({}),
+            } as unknown) as IMParticleUser;
+            let activeUser = knownUser;
+
+            const knownOnlyKit = createRecordingKit();
+            knownOnlyKit.name = 'KnownOnlyKit';
+            knownOnlyKit.id = 60;
+            knownOnlyKit.settings = { PriorityValue: 20 };
+            knownOnlyKit.excludeAnonymousUser = true;
+
+            const selfRevokingKit = createRecordingKit();
+            selfRevokingKit.name = 'SelfRevokingKit';
+            selfRevokingKit.id = 61;
+            selfRevokingKit.settings = { PriorityValue: 10 };
+            selfRevokingKit.filteringConsentRuleValues = {
+                includeOnMatch: true,
+                values: [{ consentPurpose: 'analytics', hasConsented: true }],
+            } as any;
+
+            const mpInstance = createMpInstance(knownOnlyKit);
+            mpInstance.Identity.getCurrentUser = () => activeUser;
+            mpInstance._Store.configuredForwarders = [
+                knownOnlyKit,
+                selfRevokingKit,
+            ];
+            mpInstance._Store.activeForwarders = [];
+            mpInstance._Consent.isEnabledForUserConsent = rules => {
+                if (rules && (rules as any).values) {
+                    return consentEnabled;
+                }
+                return true;
+            };
+
+            const forwarders = createForwarders(mpInstance);
+            let triggeredInitReentry = false;
+            selfRevokingKit.init = () => {
+                if (!triggeredInitReentry) {
+                    triggeredInitReentry = true;
+                    consentEnabled = false;
+                    forwarders.initForwarders(userIdentitiesByName, jest.fn());
+                }
+                return '';
+            };
+            let triggeredConsentReentry = false;
+            selfRevokingKit.onConsentChanged = () => {
+                if (!triggeredConsentReentry) {
+                    triggeredConsentReentry = true;
+                    activeUser = anonymousUser;
+                    forwarders.initForwarders(userIdentitiesByName, jest.fn());
+                }
+            };
+
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+
+            expect(triggeredConsentReentry).toBe(true);
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+        });
+
+        it('should notify a self-revoking kit once when its withdrawal callback re-enters with unchanged consent', () => {
+            let consentEnabled = true;
+
+            const selfRevokingKit = createRecordingKit();
+            selfRevokingKit.name = 'SelfRevokingKit';
+            selfRevokingKit.id = 70;
+            selfRevokingKit.filteringConsentRuleValues = {
+                includeOnMatch: true,
+                values: [{ consentPurpose: 'analytics', hasConsented: true }],
+            } as any;
+
+            const mpInstance = createMpInstance(selfRevokingKit);
+            mpInstance._Store.configuredForwarders = [selfRevokingKit];
+            mpInstance._Store.activeForwarders = [];
+            mpInstance._Consent.isEnabledForUserConsent = () => consentEnabled;
+
+            const forwarders = createForwarders(mpInstance);
+            let triggeredInitReentry = false;
+            selfRevokingKit.init = () => {
+                if (!triggeredInitReentry) {
+                    triggeredInitReentry = true;
+                    consentEnabled = false;
+                    forwarders.initForwarders(userIdentitiesByName, jest.fn());
+                }
+                return '';
+            };
+            const onConsentChanged = jest.fn(
+                (_user: unknown, _isActive: boolean) => {
+                    forwarders.initForwarders(userIdentitiesByName, jest.fn());
+                }
+            );
+            selfRevokingKit.onConsentChanged = onConsentChanged;
+
+            expect(() =>
+                forwarders.initForwarders(userIdentitiesByName, jest.fn())
+            ).not.toThrow();
+            expect(onConsentChanged).toHaveBeenCalledTimes(1);
+            expect(onConsentChanged.mock.calls[0][1]).toBe(false);
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+            expect(onConsentChanged).toHaveBeenCalledTimes(1);
+        });
+
+        it('should re-evaluate user attributes and logged-in state against the current user after re-entrant init', () => {
+            const initialUser = ({
+                getMPID: () => 'user-1',
+                isLoggedIn: () => true,
+                getAllUserAttributes: () => ({ plan: 'pro' }),
+            } as unknown) as IMParticleUser;
+            const switchedUser = ({
+                getMPID: () => 'user-2',
+                isLoggedIn: () => false,
+                getAllUserAttributes: () => ({ plan: 'free' }),
+            } as unknown) as IMParticleUser;
+            let activeUser = initialUser;
+
+            const knownOnlyKit = createRecordingKit();
+            knownOnlyKit.name = 'KnownOnlyKit';
+            knownOnlyKit.id = 40;
+            knownOnlyKit.settings = { PriorityValue: 20 };
+            knownOnlyKit.excludeAnonymousUser = true;
+
+            const proPlanKit = createRecordingKit();
+            proPlanKit.name = 'ProPlanKit';
+            proPlanKit.id = 45;
+            proPlanKit.settings = { PriorityValue: 10 };
+            proPlanKit.filteringUserAttributeValue = {
+                userAttributeName: KitFilterHelper.hashAttributeConditionalForwarding(
+                    'plan'
+                ),
+                userAttributeValue: KitFilterHelper.hashAttributeConditionalForwarding(
+                    'pro'
+                ),
+                includeOnMatch: true,
+            };
+
+            const switcherKit = createRecordingKit();
+            switcherKit.name = 'SwitcherKit';
+            switcherKit.id = 50;
+            switcherKit.settings = { PriorityValue: 1 };
+
+            const mpInstance = createMpInstance(knownOnlyKit);
+            mpInstance.Identity.getCurrentUser = () => activeUser;
+            mpInstance._Store.configuredForwarders = [
+                knownOnlyKit,
+                proPlanKit,
+                switcherKit,
+            ];
+            mpInstance._Store.activeForwarders = [];
+
+            const forwarders = createForwarders(mpInstance);
+            let triggeredReentry = false;
+            switcherKit.init = () => {
+                if (!triggeredReentry) {
+                    triggeredReentry = true;
+                    activeUser = switchedUser;
+                    forwarders.initForwarders(userIdentitiesByName, jest.fn());
+                }
+                return '';
+            };
+
+            forwarders.initForwarders(userIdentitiesByName, jest.fn());
+
+            expect(knownOnlyKit.initialized).toBe(true);
+            expect(proPlanKit.initialized).toBe(true);
+            expect(switcherKit.initialized).toBe(true);
+            expect(mpInstance._Store.activeForwarders).toEqual([switcherKit]);
+        });
+
+        it('should clear activeForwarders without throwing when a re-entrant call clears configuredForwarders', () => {
+            const kit = createRecordingKit();
+            const mpInstance = createMpInstance(kit);
+            mpInstance._Store.configuredForwarders = [kit];
+            mpInstance._Store.activeForwarders = [kit];
+
+            const forwarders = createForwarders(mpInstance);
+            let triggeredReentry = false;
+            kit.init = () => {
+                if (!triggeredReentry) {
+                    triggeredReentry = true;
+                    mpInstance._Store.configuredForwarders = null as any;
+                    forwarders.initForwarders(userIdentitiesByName, jest.fn());
+                }
+                return '';
+            };
+
+            expect(() =>
+                forwarders.initForwarders(userIdentitiesByName, jest.fn())
+            ).not.toThrow();
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
         });
     });
 });

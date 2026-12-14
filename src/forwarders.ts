@@ -143,6 +143,11 @@ export function notifyConsentChanged(
         f._lastConsentState = isActive;
         return;
     }
+    if (f._consentNotificationInFlight === isActive) {
+        return;
+    }
+    const previousInFlight = f._consentNotificationInFlight;
+    f._consentNotificationInFlight = isActive;
     try {
         invokeKitCallback(
             mpInstance,
@@ -158,6 +163,12 @@ export function notifyConsentChanged(
     } catch (e) {
         f._pendingConsent = isActive;
         logKitError(mpInstance, e);
+    } finally {
+        if (previousInFlight === undefined) {
+            delete f._consentNotificationInFlight;
+        } else {
+            f._consentNotificationInFlight = previousInFlight;
+        }
     }
 }
 
@@ -216,6 +227,7 @@ export default function Forwarders(
 ): void {
     const self = this;
     const initGeneration = ++forwardersInitGeneration;
+    let initPassGeneration = 0;
     this.forwarderStatsUploader = new APIClient(
         mpInstance,
         kitBlocker
@@ -226,10 +238,31 @@ export default function Forwarders(
         removeUserAttribute: 'removeUserAttribute',
     };
 
+    function isForwarderEnabled(
+        forwarder: ConfiguredKit,
+        targetUser: IMParticleUser
+    ): boolean {
+        return (
+            mpInstance._Consent.isEnabledForUserConsent(
+                forwarder.filteringConsentRuleValues,
+                targetUser
+            ) &&
+            self.isEnabledForUserAttributes(
+                forwarder.filteringUserAttributeValue,
+                targetUser
+            ) &&
+            self.isEnabledForUnknownUser(
+                forwarder.excludeAnonymousUser,
+                targetUser
+            )
+        );
+    }
+
     this.initForwarders = function(
         userIdentities: UserIdentities,
         forwardingStatsCallback: forwardingStatsCallback
     ): void {
+        const passGeneration = ++initPassGeneration;
         const user = mpInstance.Identity.getCurrentUser();
         if (
             !mpInstance._Store.webviewBridgeEnabled &&
@@ -252,7 +285,7 @@ export default function Forwarders(
             const previouslyActiveForwarders =
                 mpInstance._Store.activeForwarders || [];
 
-            mpInstance._Store.activeForwarders = mpInstance._Store.configuredForwarders.filter(
+            const filteredForwarders = mpInstance._Store.configuredForwarders.filter(
                 function(forwarder) {
                     const f = forwarder as any;
                     const wasActive =
@@ -441,6 +474,47 @@ export default function Forwarders(
                     return true;
                 }
             );
+
+            if (initPassGeneration === passGeneration) {
+                mpInstance._Store.activeForwarders = filteredForwarders;
+            } else if (
+                !mpInstance._Store.webviewBridgeEnabled &&
+                mpInstance._Store.configuredForwarders
+            ) {
+                const rebuildGeneration = initPassGeneration;
+                const currentUser = mpInstance.Identity.getCurrentUser();
+                const rebuiltForwarders = mpInstance._Store.configuredForwarders.filter(
+                    function(forwarder) {
+                        if (!forwarder.initialized) {
+                            return false;
+                        }
+                        if (
+                            !mpInstance._Consent.isEnabledForUserConsent(
+                                forwarder.filteringConsentRuleValues,
+                                currentUser
+                            )
+                        ) {
+                            if (
+                                (forwarder as any)._lastConsentState !== false
+                            ) {
+                                notifyConsentChanged(
+                                    mpInstance,
+                                    forwarder,
+                                    currentUser,
+                                    false
+                                );
+                            }
+                            return false;
+                        }
+                        return isForwarderEnabled(forwarder, currentUser);
+                    }
+                );
+                if (initPassGeneration === rebuildGeneration) {
+                    mpInstance._Store.activeForwarders = rebuiltForwarders;
+                }
+            } else {
+                mpInstance._Store.activeForwarders = [];
+            }
         }
     };
 
