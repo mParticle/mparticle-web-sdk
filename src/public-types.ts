@@ -90,3 +90,11 @@ export type { IRoktPrivacyControl } from './roktManager';
 
 // Utilities
 export type { Dictionary, valueof } from './utils';
+
+export type {
+    IAudienceCandidateIdentity,
+    IAudienceCandidatesOptions,
+    IAudienceCandidatesResult,
+    AudienceCandidatesError,
+    AudienceCandidatesCallback,
+} from './audienceCandidates';

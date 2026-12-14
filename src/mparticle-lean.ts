@@ -314,6 +314,9 @@ function mParticleInstanceManager(
     };
 
     this.Identity = {
+        getAudienceCandidates: function(options, callback) {
+            self.getInstance().Identity.getAudienceCandidates(options, callback);
+        },
         HTTPCodes: Constants.HTTPCodes,
         aliasUsers: function(aliasRequest, callback) {
             self.getInstance().Identity.aliasUsers(aliasRequest, callback);

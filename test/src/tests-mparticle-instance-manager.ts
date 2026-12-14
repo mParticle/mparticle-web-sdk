@@ -129,6 +129,7 @@ describe('mParticle instance manager', () => {
             'login',
             'modify',
             'getCurrentUser',
+            'getAudienceCandidates',
             'getUser',
             'getUsers',
             'aliasUsers',

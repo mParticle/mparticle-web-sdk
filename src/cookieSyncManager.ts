@@ -1,3 +1,4 @@
+import { hasTargetingOptOut } from './targetingOptOut';
 import {
     Dictionary,
     isEmpty,
@@ -121,12 +122,7 @@ export default function CookieSyncManager(
                 // For Rokt, block cookie sync under the noTargeting or doNotShareOrSell privacy flag,
                 // or when the browser sends Global Privacy Control
                 if (moduleId === PARTNER_MODULE_IDS.Rokt) {
-                    const nav = typeof navigator === 'undefined' ? undefined : (navigator as Navigator & { globalPrivacyControl?: boolean });
-                    if (
-                        mpInstance._CookieConsentManager.getNoTargeting() ||
-                        mpInstance._CookieConsentManager.getDoNotShareOrSell() ||
-                        (!!nav && nav.globalPrivacyControl === true)
-                    ) {
+                    if (hasTargetingOptOut(mpInstance._CookieConsentManager)) {
                         return;
                     }
                 }

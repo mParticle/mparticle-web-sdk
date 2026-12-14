@@ -1,3 +1,4 @@
+import { getAudienceCandidates, IAudienceCandidatesOptions, AudienceCandidatesCallback } from './audienceCandidates';
 import Constants, { HTTP_OK } from './constants';
 import Types, { IdentityType } from './types';
 import {
@@ -279,6 +280,9 @@ export default function Identity(
      */
     this.IdentityAPI = {
         HTTPCodes: HTTPCodes,
+        getAudienceCandidates: function(options: IAudienceCandidatesOptions, callback: AudienceCandidatesCallback) {
+            void getAudienceCandidates(mpInstance, options, callback);
+        },
         /**
          * Initiate a logout request to the mParticle server
          * @method identify

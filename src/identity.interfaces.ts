@@ -1,3 +1,4 @@
+import { IAudienceCandidatesOptions, AudienceCandidatesCallback } from './audienceCandidates';
 import { IdentityApiData, MPID, UserIdentities } from '@mparticle/web-sdk';
 import AudienceManager from './audienceManager';
 import { ICachedIdentityCall, IKnownIdentities } from './identity-utils';
@@ -163,6 +164,7 @@ export interface IAliasResult {
 }
 
 export interface SDKIdentityApi {
+    getAudienceCandidates?(options: IAudienceCandidatesOptions, callback: AudienceCandidatesCallback): void;
     HTTPCodes: typeof HTTPCodes;
     identify?(
         identityApiData?: IdentityApiData,

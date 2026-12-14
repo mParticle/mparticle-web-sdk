@@ -1,3 +1,4 @@
+import { hasGlobalPrivacyControl } from './targetingOptOut';
 import { IKitConfigs } from "./configAPIClient";
 import { UserAttributeFilters  } from "./forwarders.interfaces";
 import { IMParticleUser } from "./identity-user-interfaces";
@@ -599,8 +600,7 @@ export default class RoktManager {
         ) {
             return true;
         }
-        const nav = typeof navigator === 'undefined' ? undefined : (navigator as Navigator & { globalPrivacyControl?: boolean });
-        return !!nav && nav.globalPrivacyControl === true;
+        return hasGlobalPrivacyControl();
     }
 
     // Checkout intent is off unless the flag is on, and under opt-out, any Rokt

@@ -3,7 +3,11 @@ const mockPerformanceMark = jest.fn();
 
 // Extend jsdom's performance object with mark function
 if (globalThis.performance) {
-    globalThis.performance.mark = mockPerformanceMark;
+    Object.defineProperty(globalThis.performance, 'mark', {
+        value: mockPerformanceMark,
+        configurable: true,
+        writable: true,
+    });
 } else {
     globalThis.performance = {
         mark: mockPerformanceMark,

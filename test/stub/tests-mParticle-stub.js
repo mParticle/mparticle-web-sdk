@@ -104,6 +104,7 @@ describe('mParticle stubs', function() {
     });
 
     it('should invoke all Identity stubbed methods without errors', function(done) {
+        mParticle.Identity.getAudienceCandidates();
         mParticle.Identity.aliasUsers();
         var aliasRequest = mParticle.Identity.createAliasRequest();
         aliasRequest.sourceMpid.should.equal('a');

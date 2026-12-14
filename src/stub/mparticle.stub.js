@@ -45,6 +45,7 @@ let mParticle = {
         createGDPRConsent: returnGDPRConsent,
     },
     Identity: {
+        getAudienceCandidates: voidFunction,
         aliasUsers: voidFunction,
         createAliasRequest: createAliasRequest,
         getCurrentUser: returnUser,
