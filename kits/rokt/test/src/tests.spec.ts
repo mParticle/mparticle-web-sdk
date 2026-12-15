@@ -14723,6 +14723,27 @@ describe('Rokt Forwarder', () => {
         });
       });
 
+      it('sends the matchUnsent tokens on an entry without identityKeys', async () => {
+        pushDefaultsConfig({
+          attributeKeys: ['loyaltyTier', 'placementType', 'paymenttype'],
+          preselectAttributeDefaults: {
+            placementType: 'overlay',
+            paymenttype: { value: 'cardpayment', matchUnsent: true },
+          },
+        });
+
+        firePreselectPageview();
+        await waitForCondition(() => selectPlacementsCalls.length > 0);
+        await (window as any).mParticle.forwarder.selectPlacements({
+          attributes: { payment_method: 'paypal' },
+          identifier: PRESELECT_TARGET_PAGE_IDENTIFIER,
+        });
+
+        expect(selectPlacementsCalls[0]).not.toHaveProperty('cacheIdentityKeys');
+        expect(selectPlacementsCalls[0].cacheMatchTokens).toEqual({ paymenttype: 'default' });
+        expect(selectPlacementsCalls[1].cacheMatchTokens).toEqual({ paymenttype: 'other' });
+      });
+
       describe('on an entry declaring identityKeys', () => {
         const pushIdentityDefaultsConfig = (entry: Partial<PreselectionConfigEntry> = {}) => {
           pushDefaultsConfig({
@@ -14940,6 +14961,74 @@ describe('Rokt Forwarder', () => {
           expect(selectPlacementsCalls[1]).not.toHaveProperty('cacheMatchTokens');
         });
 
+        it.each([
+          ['paymenttype', 'payment_type'],
+          ['paymenttype', 'payment_method'],
+          ['payment_method', 'PaymentType'],
+        ])(
+          'sends the other-spelling token for a matchUnsent %s default the target page sends only as %s',
+          async (defaultKey, sentKey) => {
+            pushIdentityDefaultsConfig({
+              attributeKeys: ['loyaltyTier', 'placementType', defaultKey, 'customerid'],
+              preselectAttributeDefaults: {
+                placementType: 'overlay',
+                [defaultKey]: { value: 'cardpayment', matchUnsent: true },
+              },
+            });
+
+            firePreselectPageview();
+            await waitForCondition(() => selectPlacementsCalls.length > 0);
+            await (window as any).mParticle.forwarder.selectPlacements({
+              attributes: { [sentKey]: 'paypal' },
+              identifier: PRESELECT_TARGET_PAGE_IDENTIFIER,
+            });
+
+            expect(selectPlacementsCalls[0].cacheMatchTokens).toEqual({ [defaultKey]: 'default' });
+            expect(selectPlacementsCalls[1].cacheMatchTokens).toEqual({ [defaultKey]: 'other' });
+          },
+        );
+
+        it.each([
+          ['another payment name holds no value', { payment_type: '' }],
+          ['another payment name holds only spaces', { payment_type: '  ' }],
+          ['another payment name holds a number', { payment_method: 4 }],
+          ['the target page also sends it under its own name', { paymenttype: 'cardpayment', payment_method: 'visa' }],
+        ])('sends no token for a matchUnsent payment key when %s', async (_label, targetPageAttributes) => {
+          pushIdentityDefaultsConfig({
+            attributeKeys: ['loyaltyTier', 'placementType', 'paymenttype', 'customerid'],
+            preselectAttributeDefaults: {
+              placementType: 'overlay',
+              paymenttype: { value: 'cardpayment', matchUnsent: true },
+            },
+          });
+
+          firePreselectPageview();
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+          await (window as any).mParticle.forwarder.selectPlacements({
+            attributes: targetPageAttributes,
+            identifier: PRESELECT_TARGET_PAGE_IDENTIFIER,
+          });
+
+          expect(selectPlacementsCalls[0].cacheMatchTokens).toEqual({ paymenttype: 'default' });
+          expect(selectPlacementsCalls[1]).not.toHaveProperty('cacheMatchTokens');
+        });
+
+        it('sends no token for a matchUnsent key that is not a payment key', async () => {
+          pushIdentityDefaultsConfig({
+            preselectAttributeDefaults: { placementType: { value: 'overlay', matchUnsent: true } },
+          });
+
+          firePreselectPageview();
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+          await (window as any).mParticle.forwarder.selectPlacements({
+            attributes: { payment_type: 'paypal' },
+            identifier: PRESELECT_TARGET_PAGE_IDENTIFIER,
+          });
+
+          expect(selectPlacementsCalls[0].cacheMatchTokens).toEqual({ placementType: 'default' });
+          expect(selectPlacementsCalls[1]).not.toHaveProperty('cacheMatchTokens');
+        });
+
         it('keeps a matchUnsent default strict on a key the launcher reads as an identity, in any casing', async () => {
           pushIdentityDefaultsConfig({
             attributeKeys: ['loyaltyTier', 'placementType', 'customerid', 'Mobile_Number'],
@@ -15089,6 +15178,38 @@ describe('Rokt Forwarder', () => {
           expect(selectPlacementsCalls[0].attributes['rokt.preselectdefaulted']).toBe('placementType');
           expect(selectPlacementsCalls[0].cacheIdentityKeys).toEqual(['customerid', 'placementType']);
           expect(selectPlacementsCalls[0].cacheMatchValues).toEqual({ placementType: ['overlay', 'overlay-wide'] });
+        });
+
+        it('adds nothing on a widened tab for a matchUnsent default without matchGroups or skipValues', async () => {
+          pushIdentityDefaultsConfig({
+            widenedOptionalAttributeKeys: ['placementType'],
+            preselectAttributeDefaults: { placementType: { value: 'overlay', matchUnsent: true } },
+          });
+          (window as any).mParticle.forwarder.launcher.preselectVariant = 'widened';
+
+          firePreselectPageview();
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+
+          expect(selectPlacementsCalls[0].attributes).not.toHaveProperty('placementType');
+          expect(selectPlacementsCalls[0].cacheIdentityKeys).toEqual(['customerid']);
+          expect(selectPlacementsCalls[0]).not.toHaveProperty('cacheMatchTokens');
+        });
+
+        it('fills a matchUnsent default with matchGroups on a widened tab and leaves it out of the strict keys', async () => {
+          pushIdentityDefaultsConfig({
+            widenedOptionalAttributeKeys: ['placementType'],
+            preselectAttributeDefaults: {
+              placementType: { value: 'overlay', matchUnsent: true, matchGroups: [['overlay', 'overlay-wide']] },
+            },
+          });
+          (window as any).mParticle.forwarder.launcher.preselectVariant = 'widened';
+
+          firePreselectPageview();
+          await waitForCondition(() => selectPlacementsCalls.length > 0);
+
+          expect(selectPlacementsCalls[0].attributes.placementType).toBe('overlay');
+          expect(selectPlacementsCalls[0].cacheIdentityKeys).toEqual(['customerid']);
+          expect(selectPlacementsCalls[0].cacheMatchTokens).toEqual({ placementType: 'default' });
         });
       });
 

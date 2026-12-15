@@ -120,11 +120,19 @@ export function paymentFamilyFromPick(pick: { names?: readonly unknown[]; family
 
 const ARRIVAL_PAYMENT_KEYS = ['paymenttype', 'payment_type', 'paymentmethod', 'payment_method'];
 
+export function isArrivalPaymentKey(name: string): boolean {
+  return ARRIVAL_PAYMENT_KEYS.includes(name.toLowerCase());
+}
+
+export function isArrivalPaymentValue(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '';
+}
+
 // What the target page's own call says the shopper paid with: absent, a known family, or other.
 export function describeArrivalPayment(attributes: Record<string, unknown> | undefined): PaymentFamily | 'absent' | 'other' {
-  const key = attributes ? Object.keys(attributes).find((name) => ARRIVAL_PAYMENT_KEYS.includes(name.toLowerCase())) : undefined;
+  const key = attributes ? Object.keys(attributes).find(isArrivalPaymentKey) : undefined;
   const value = key ? attributes![key] : undefined;
-  if (typeof value !== 'string' || !value.trim()) {
+  if (!isArrivalPaymentValue(value)) {
     return 'absent';
   }
   return classifyPaymentFamily(value) ?? 'other';

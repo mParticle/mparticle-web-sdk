@@ -8,7 +8,12 @@ import {
 import { getEntryTargetPageIdentifiers, isIdentifier } from './preselectionConfigSetting';
 import { readPreselectPaymentPick } from './preselectArrivalStorage';
 import { type PreselectDiagnosticDetails } from './diagnosticTiming';
-import { classifyPaymentFamily, type PaymentFamily } from '../paymentFamily';
+import {
+  classifyPaymentFamily,
+  isArrivalPaymentKey,
+  isArrivalPaymentValue,
+  type PaymentFamily,
+} from '../paymentFamily';
 import { isEmpty, isObject, isString, readOwnValue } from '../utils';
 import { type PreselectHost } from './hostChecks';
 import { getPreselectionEntries, usesTargetPageIdentifierAttribute } from './entries';
@@ -307,8 +312,9 @@ export function preselectVariantDetail(host: PreselectHost): PreselectDiagnostic
 // because the launcher never reads a match token on an identity key; its token keeps it strict instead (see
 // getPreselectCacheMatchTokens). That holds only while the target page's call under this identifier is sure to find
 // the entry, since a call that finds none sends no token. A key whose default sets matchUnsent stays out under the same
-// condition, so a target page that sends it no value keeps the offers, while any value it does send is still compared;
-// its token stops a value sent under another spelling from passing as none.
+// condition, unless the launcher reads it as an identity (LAUNCHER_IDENTITY_KEYS), so a target page that sends it no
+// value keeps the offers, while any value it does send is still compared; its token stops a value sent under another
+// spelling from passing as none.
 export function getPreselectCacheIdentityKeys(
   configEntry: PreselectionConfigEntry | undefined,
   fills: Record<string, string> | undefined,
@@ -360,8 +366,9 @@ export function getPreselectCacheMatchValues(
 const NO_PAYMENT_VALUE_TOKEN = 'none';
 
 // Sent under a matchUnsent key: DEFAULTED_TOKEN by a speculative call that sends the key's default, and
-// OTHER_SPELLING_TOKEN by a target page call that sends the key under another spelling, which the launcher would
-// otherwise read as no value.
+// OTHER_SPELLING_TOKEN by a target page call that sends the key under another spelling, or that sends a payment key no
+// value under its own name but a payment value under another name describeArrivalPayment reads, which the launcher
+// would otherwise read as no value.
 const DEFAULTED_TOKEN = 'default';
 const OTHER_SPELLING_TOKEN = 'other';
 
@@ -374,7 +381,8 @@ function matchesUnsent(attributeDefault: string | PreselectAttributeDefault | un
 }
 
 // Keys the launcher reads as identities whatever the entry declares, folded as it folds them. It ignores a match token
-// on any of them, so a matchUnsent default on one stays strict rather than lose its other-spelling token.
+// on any of them, so a matchUnsent default on one stays strict rather than lose its other-spelling token. Mirrors the
+// launcher's own list of undeclared identity keys; keep the two in sync.
 const LAUNCHER_IDENTITY_KEYS = new Set([
   'email',
   'identityemail',
@@ -399,7 +407,7 @@ function isLauncherIdentityKey(key: string): boolean {
 // or one that also sends it under another spelling, sends NO_PAYMENT_VALUE_TOKEN, so an offer picked for one payment
 // type is never kept when the target page names none. A key whose default sets matchUnsent sends DEFAULTED_TOKEN from a
 // speculative call that sends its default, the only use of fills, and OTHER_SPELLING_TOKEN from a target page call that
-// sends the key under another spelling.
+// sends the key under another spelling, or a payment key only under another payment name.
 export function getPreselectCacheMatchTokens(
   configEntry: PreselectionConfigEntry | undefined,
   outgoing: Record<string, unknown>,
@@ -414,7 +422,7 @@ export function getPreselectCacheMatchTokens(
   const sentDefaults = !isTargetPageCall && fills ? getSentPreselectDefaults(fills, outgoing) : [];
   Object.keys(defaults).forEach((key) => {
     if (matchesUnsent(defaults[key])) {
-      if (isTargetPageCall ? hasOtherSpelling(outgoing, key) : sentDefaults.includes(key)) {
+      if (isTargetPageCall ? hasOtherSpellingOrPaymentName(outgoing, key) : sentDefaults.includes(key)) {
         matchTokens[key] = isTargetPageCall ? OTHER_SPELLING_TOKEN : DEFAULTED_TOKEN;
       }
       return;
@@ -446,6 +454,20 @@ function getSentPreselectDefaults(fills: Record<string, string>, outgoing: Recor
 function hasOtherSpelling(outgoing: Record<string, unknown>, key: string): boolean {
   return Object.keys(outgoing).some(
     (name) => name !== key && name.toLowerCase() === key.toLowerCase() && !isEmpty(outgoing[name]),
+  );
+}
+
+function hasOtherSpellingOrPaymentName(outgoing: Record<string, unknown>, key: string): boolean {
+  return (
+    hasOtherSpelling(outgoing, key) ||
+    (isArrivalPaymentKey(key) &&
+      isEmpty(readOwnValue(outgoing, key)) &&
+      Object.keys(outgoing).some(
+        (name) =>
+          name.toLowerCase() !== key.toLowerCase() &&
+          isArrivalPaymentKey(name) &&
+          isArrivalPaymentValue(outgoing[name]),
+      ))
   );
 }
 
