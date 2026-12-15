@@ -5,6 +5,8 @@ export type CheckoutIntentSource = 'vendor' | 'label' | 'brand' | 'frame' | 'sub
 export interface ICheckoutIntentSelectors {
     commit?: readonly string[];
     checkout_step?: readonly string[];
+    commit_labels?: readonly string[];
+    step_beats_commit_labels?: boolean;
 }
 export interface ICheckoutIntent {
     kind: Exclude<CheckoutIntentKind, 'frame'>;

@@ -22,3 +22,4 @@ export type { SDKProduct, SDKPromotion, SDKImpression, SDKProductImpression, } f
 export type { SDKConsentApi, SDKConsentState, SDKConsentStateData, SDKGDPRConsentState, SDKCCPAConsentState, } from './consent';
 export type { IRoktPrivacyControl } from './roktManager';
 export type { Dictionary, valueof } from './utils';
+export type { IAudienceCandidateIdentity, IAudienceCandidatesOptions, IAudienceCandidatesResult, AudienceCandidatesError, AudienceCandidatesCallback, } from './audienceCandidates';

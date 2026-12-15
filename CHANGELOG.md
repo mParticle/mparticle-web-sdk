@@ -2,6 +2,39 @@
 
 ## [Unreleased]
 
+## [3.44.0] - 2026-12-15
+
+### Added
+
+- Fill a pre-selection default from an element attribute on the page
+- Count an entry's listed confirm labels as commits on its own route
+- Fill a hashed email key from the typed email on opted-in pre-selection entries
+- Add audience candidates method
+- Let a pre-selection default keep the cached offers when the target page sends no value
+
+### Fixed
+
+- Scope Optimizely Full Stack clients and event snapshots
+- Send time on site on the Rokt kit's pre-selection call
+- Log skipped Optimizely host clients on project mismatch
+- Limit filtered init view
+- Read a confirm button's rendered text for checkout intent
+- Preserve consent updates during re-entrant forwarder init
+- Restrict Pay+ signal target origins and allow-list payload fields
+- Preserve forwarding rules and omit placement IDs from click telemetry
+- Keep a step-selector button a checkout step when its label is listed
+- Never carry total time on site into a later Rokt kit call
+- Stop a dropped pre-selection trigger replaying twice or for another shopper
+- Keep step selectors on every route and let a listed confirm win unless the route keeps the step
+- Treat another payment key name as another spelling for a matchUnsent default
+
+### Changed
+
+- Bump actions/checkout from 6.1.0 to 7.0.1 in /.github/workflows
+- Bump actions/github-script from 8.0.0 to 9.0.0 in /.github/workflows
+- Match any pinned AWS action SHA
+- Remove agent instruction files
+
 ## [3.43.2] - 2026-12-11
 
 ### Added

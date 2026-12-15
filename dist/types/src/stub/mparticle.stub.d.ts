@@ -46,6 +46,7 @@ declare namespace mParticle {
         export { returnGDPRConsent as createGDPRConsent };
     }
     export namespace Identity {
+        export { voidFunction as getAudienceCandidates };
         export { voidFunction as aliasUsers };
         export { createAliasRequest };
         export { returnUser as getCurrentUser };

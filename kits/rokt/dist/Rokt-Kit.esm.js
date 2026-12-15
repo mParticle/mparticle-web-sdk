@@ -1,4 +1,4 @@
-const Kr = [
+const us = [
   "amount",
   "cardtype",
   "cartitems",
@@ -24,7 +24,7 @@ const Kr = [
   "tax",
   "totalprice",
   "transactionid"
-], Ti = ["paymentserviceprovider"], Mr = new Set(Kr), xr = /* @__PURE__ */ new Set([
+], Gi = ["paymentserviceprovider"], ds = new Set(us), fs = /* @__PURE__ */ new Set([
   "active_time_on_site_ms",
   "billingaddress1",
   "billingaddress2",
@@ -51,27 +51,28 @@ const Kr = [
   "shippingmethod",
   "shippingstate",
   "shippingzipcode",
+  "total_time_on_site_ms",
   "totalprice"
 ]);
-function Wt(t) {
-  return xr.has(String(t).toLowerCase());
+function ai(t) {
+  return fs.has(String(t).toLowerCase());
 }
-function Oe(t) {
+function Ve(t) {
   return String(t).toLowerCase().replace(/[^a-z0-9.]/g, "");
 }
-function Gt(t) {
-  const e = Oe(t);
-  if (Mr.has(e))
+function ci(t) {
+  const e = Ve(t);
+  if (ds.has(e))
     return !0;
-  for (let i = 0; i < Ti.length; i++)
-    if (e.indexOf(Ti[i]) === 0)
+  for (let i = 0; i < Gi.length; i++)
+    if (e.indexOf(Gi[i]) === 0)
       return !0;
   return !1;
 }
-function pn(t) {
-  return Gt(t) || Wt(t);
+function Dn(t) {
+  return ci(t) || ai(t);
 }
-function Yt(t, e) {
+function li(t, e) {
   const i = {}, n = t || {}, r = Object.keys(n);
   for (let s = 0; s < r.length; s++) {
     const o = r[s];
@@ -79,16 +80,16 @@ function Yt(t, e) {
   }
   return i;
 }
-function mn(t) {
-  return Yt(t, Wt);
+function Nn(t) {
+  return li(t, ai);
 }
-function Vr(t, e) {
-  return Yt(
+function gs(t, e) {
+  return li(
     t,
-    (i) => Gt(i) || !!e && e.has(Oe(i))
+    (i) => ci(i) || !!e && e.has(Ve(i))
   );
 }
-function jr(t) {
+function hs(t) {
   const e = /* @__PURE__ */ new Set();
   if (!Array.isArray(t))
     return e;
@@ -98,57 +99,57 @@ function jr(t) {
     r && typeof r.map == "string" && typeof r.value == "string" && i.set(r.map, r.value);
   }
   return i.forEach((n, r) => {
-    Gt(r) && e.add(Oe(n));
+    ci(r) && e.add(Ve(n));
   }), e;
 }
-function $r(t, e) {
-  return Yt(
+function ps(t, e) {
+  return li(
     t,
-    (i) => pn(i) || e.has(Oe(i))
+    (i) => Dn(i) || e.has(Ve(i))
   );
 }
-function I(t) {
+function v(t) {
   return typeof t == "object" && t !== null && !Array.isArray(t);
 }
-function f(t) {
+function g(t) {
   return typeof t == "string";
 }
-function W(t) {
+function j(t) {
   return typeof t == "function";
 }
-function yn(t) {
+function Fn(t) {
   try {
     return JSON.parse(t.replace(/&quot;/g, '"'));
   } catch {
     return;
   }
 }
-function R(t) {
+function T(t) {
   return t == null ? !0 : typeof t == "string" ? t.length === 0 : typeof t == "object" ? Object.keys(t).length === 0 : !1;
 }
 function L(t, e) {
   return Object.prototype.hasOwnProperty.call(t, e) ? t[e] : void 0;
 }
-function Be(t) {
-  const e = _n(), i = e ? e(t, "full") : t, n = i.indexOf("#"), r = n === -1 ? "" : i.slice(n);
+function tt(t) {
+  const e = Un(), i = e ? e(t, "full") : t, n = i.indexOf("#"), r = n === -1 ? "" : i.slice(n);
   return (n === -1 ? i : i.slice(0, n)).split("?")[0] + r.split("?")[0];
 }
-function Bt(t) {
-  const e = _n();
+function ui(t) {
+  const e = Un();
   return e ? e(t, "report") : t.split(/[?#]/)[0];
 }
-function _n() {
+function Un() {
   const t = window.mParticle;
   return t && typeof t._cleanUrl == "function" ? t._cleanUrl : void 0;
 }
-function re(t) {
+function te(t) {
   let e = 5381;
   for (let i = 0; i < t.length; i++)
     e = (e << 5) + e + t.charCodeAt(i), e = e & e;
   return e;
 }
-const P = "mp-rokt-kit", Si = "__rokt_ls_probe__";
-function Li() {
+const I = "mp-rokt-kit", Yi = "__rokt_ls_probe__";
+function Bi() {
   const t = /* @__PURE__ */ new Map();
   return {
     getItem: (e) => t.get(e) ?? null,
@@ -160,23 +161,23 @@ function Li() {
     }
   };
 }
-let ye = null;
-function ki(t) {
-  t ? ye || (ye = { local: Li(), session: Li() }) : ye = null;
+let Pe = null;
+function zi(t) {
+  t ? Pe || (Pe = { local: Bi(), session: Bi() }) : Pe = null;
 }
-function Hr() {
-  return ye !== null;
+function ms() {
+  return Pe !== null;
 }
-const oe = () => ye?.local ?? window.localStorage, K = () => ye?.session ?? window.sessionStorage;
-function Ct() {
+const le = () => Pe?.local ?? window.localStorage, x = () => Pe?.session ?? window.sessionStorage;
+function xt() {
   try {
-    const t = oe();
-    return t.setItem(Si, "1"), t.removeItem(Si), !0;
+    const t = le();
+    return t.setItem(Yi, "1"), t.removeItem(Yi), !0;
   } catch {
     return !1;
   }
 }
-function rt(t, e = oe) {
+function dt(t, e = le) {
   try {
     const i = e().getItem(t);
     return i === null ? null : JSON.parse(i);
@@ -184,79 +185,79 @@ function rt(t, e = oe) {
     return null;
   }
 }
-function vn(t, e, i = oe) {
+function Kn(t, e, i = le) {
   try {
     return i().setItem(t, JSON.stringify(e)), !0;
   } catch {
     return !1;
   }
 }
-function Tt(t, e = oe) {
+function Ht(t, e = le) {
   try {
     e().removeItem(t);
   } catch {
   }
 }
-function Ri() {
-  Tt(P, () => window.localStorage), Tt(P, () => window.sessionStorage);
+function Xi() {
+  Ht(I, () => window.localStorage), Ht(I, () => window.sessionStorage);
 }
-function Y(t, e, i = oe) {
-  const n = rt(t, i);
-  return I(n) ? n[e] : void 0;
+function z(t, e, i = le) {
+  const n = dt(t, i);
+  return v(n) ? n[e] : void 0;
 }
-function J(t, e, i, n = oe) {
-  const r = rt(t, n), s = I(r) ? { ...r } : {};
-  return s[e] = i, vn(t, s, n);
+function Z(t, e, i, n = le) {
+  const r = dt(t, n), s = v(r) ? { ...r } : {};
+  return s[e] = i, Kn(t, s, n);
 }
-function En(t, e, i) {
-  Object.keys(e).length === 0 ? Tt(t, i) : vn(t, e, i);
+function Mn(t, e, i) {
+  Object.keys(e).length === 0 ? Ht(t, i) : Kn(t, e, i);
 }
-function ae(t, e, i = oe) {
-  const n = rt(t, i);
-  if (!I(n) || !(e in n))
+function ue(t, e, i = le) {
+  const n = dt(t, i);
+  if (!v(n) || !(e in n))
     return;
   const r = { ...n };
-  delete r[e], En(t, r, i);
+  delete r[e], Mn(t, r, i);
 }
-function _e(t, e, i = oe) {
-  const n = rt(t, i);
-  if (!I(n))
+function be(t, e, i = le) {
+  const n = dt(t, i);
+  if (!v(n))
     return;
   const r = Object.keys(n).filter((o) => o.startsWith(e));
   if (r.length === 0)
     return;
   const s = { ...n };
-  r.forEach((o) => delete s[o]), En(t, s, i);
+  r.forEach((o) => delete s[o]), Mn(t, s, i);
 }
-const zt = "pageViews", ze = "utmParams", In = 25, Wr = ["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content"];
-function Pn(t) {
-  return t.slice(-In);
+const di = "pageViews", it = "utmParams", xn = 25, _s = ["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content"];
+function Hn(t) {
+  return t.slice(-xn);
 }
-function Oi() {
-  const t = Y(P, zt);
-  return Array.isArray(t) ? t.filter(I).map(Gr) : [];
+function qi() {
+  const t = z(I, di);
+  return Array.isArray(t) ? t.filter(v).map(ys) : [];
 }
-function Gr(t) {
+function ys(t) {
   return {
     ...t,
-    ...f(t.pageUrl) ? { pageUrl: Be(t.pageUrl) } : {},
-    ...f(t.canonicalUrl) ? { canonicalUrl: Be(t.canonicalUrl) } : {}
+    ...g(t.pageUrl) ? { pageUrl: tt(t.pageUrl) } : {},
+    ...g(t.canonicalUrl) ? { canonicalUrl: tt(t.canonicalUrl) } : {}
   };
 }
-function Yr(t) {
-  const e = Pn(t);
+function vs(t) {
+  const e = Hn(t);
   for (let i = 0; i < e.length; i++) {
     const n = e.slice(i);
-    if (J(P, zt, n))
+    if (Z(I, di, n))
       return n.length;
   }
   return 0;
 }
-function je() {
-  ae(P, zt);
+function Xe() {
+  ue(I, di);
 }
-function Br(t) {
-  const e = Pn(t);
+function Es(t) {
+  const e = Hn(t);
   return e.map((i, n) => {
     const r = i.activeTimeOnSite, s = r !== void 0 && Number.isFinite(r), a = e[n + 1]?.activeTimeOnSite, c = a !== void 0 && Number.isFinite(a), l = s && c ? a - r : void 0;
     return {
@@ -270,22 +271,22 @@ function Br(t) {
     };
   });
 }
-function An(t, e = !1) {
+function Vn(t, e = !1) {
   return e || !!t && t.is_auto_page_view === !0;
 }
-function zr(t, e, i = !1) {
-  if (Y(P, ze) !== void 0)
+function As(t, e, i = !1) {
+  if (z(I, it) !== void 0)
     return;
-  const n = An(e, i), r = new URLSearchParams(window.location.search), s = {};
-  for (const a of Wr) {
+  const n = Vn(e, i), r = new URLSearchParams(window.location.search), s = {};
+  for (const a of _s) {
     const c = n ? (e || {})[a] : r.get(a);
-    f(c) && c && (s[a] = c);
+    g(c) && c && (s[a] = c);
   }
   if (Object.keys(s).length === 0)
     return;
   const o = Object.keys(s).join(", ");
-  if (!J(P, ze, s)) {
-    const a = Ct() ? "quota" : "ls_unavailable";
+  if (!Z(I, it, s)) {
+    const a = xt() ? "quota" : "ls_unavailable";
     t?.log({
       message: `Rokt Kit: Failed to persist UTM params [reason: ${a}]`,
       code: "UTM_CAPTURE_FAILED"
@@ -297,84 +298,84 @@ function zr(t, e, i = !1) {
     code: "UTM_CAPTURE_SUCCESS"
   });
 }
-function Xr() {
-  const t = Y(P, ze);
-  return I(t) ? t : null;
+function Is() {
+  const t = z(I, it);
+  return v(t) ? t : null;
 }
-function $e() {
-  ae(P, ze);
+function qe() {
+  ue(I, it);
 }
-function qr() {
+function Ps() {
   const e = document.querySelector('link[rel="canonical"]')?.href;
   if (e)
-    return Be(e);
+    return tt(e);
 }
-const Jr = 6e4, Xt = "activePreselect:";
-function Qr(t) {
-  return I(t) && typeof t.expiresAt == "number" && typeof t.attributesDigest == "number";
+const bs = 6e4, fi = "activePreselect:";
+function ws(t) {
+  return v(t) && typeof t.expiresAt == "number" && typeof t.attributesDigest == "number";
 }
-function Zr(t, e) {
-  return `${Xt}${t}:${e}`;
+function Cs(t, e) {
+  return `${fi}${t}:${e}`;
 }
-function ve(t) {
-  const e = Y(P, t, K);
-  return Qr(e) && e.expiresAt > Date.now() ? e : null;
+function we(t) {
+  const e = z(I, t, x);
+  return ws(e) && e.expiresAt > Date.now() ? e : null;
 }
-function es(t, e, i = !1) {
-  J(
-    P,
+function Ss(t, e, i = !1) {
+  Z(
+    I,
     t,
-    { expiresAt: Date.now() + Jr, attributesDigest: e, ...i ? { byEvent: !0 } : {} },
-    K
+    { expiresAt: Date.now() + bs, attributesDigest: e, ...i ? { byEvent: !0 } : {} },
+    x
   );
 }
-function ts(t, e, i) {
-  const n = ve(t);
-  n && n.attributesDigest !== i || (e && e.expiresAt > Date.now() ? J(P, t, e, K) : ae(P, t, K));
+function Ts(t, e, i) {
+  const n = we(t);
+  n && n.attributesDigest !== i || (e && e.expiresAt > Date.now() ? Z(I, t, e, x) : ue(I, t, x));
 }
-function Di(t) {
-  _e(
-    P,
-    `${Xt}${t}:`,
-    K
+function Ji(t) {
+  be(
+    I,
+    `${fi}${t}:`,
+    x
   );
 }
-function is() {
-  _e(P, Xt);
+function Ls() {
+  be(I, fi);
 }
-const ns = 5 * 6e4, bn = "pendingPreselect:";
-function rs(t) {
-  return I(t) && typeof t.expiresAt == "number" && f(t.pathname) && f(t.identifier) && I(t.attributes) && f(t.mpid);
+const ks = 5 * 6e4, $n = "pendingPreselect:";
+function Rs(t) {
+  return v(t) && typeof t.expiresAt == "number" && g(t.pathname) && g(t.identifier) && v(t.attributes) && g(t.mpid);
 }
-function qt(t) {
-  return `${bn}${t}`;
+function gi(t) {
+  return `${$n}${t}`;
 }
-function Jt(t) {
-  const e = qt(t), i = Y(P, e, K);
-  return rs(i) ? i.expiresAt <= Date.now() ? (ae(P, e, K), null) : i : null;
+function hi(t) {
+  const e = gi(t), i = z(I, e, x);
+  return Rs(i) ? i.expiresAt <= Date.now() ? (ue(I, e, x), null) : i : null;
 }
-function Ni(t, e, i, n, r, s = !1) {
-  return J(
-    P,
-    qt(t),
+function Qi(t, e, i, n, r, s = !1) {
+  return Z(
+    I,
+    gi(t),
     {
-      expiresAt: Date.now() + ns,
+      expiresAt: Date.now() + ks,
       pathname: e,
       identifier: i,
       attributes: n,
       mpid: r,
       ...s ? { byEvent: !0 } : {}
     },
-    K
+    x
   );
 }
-function le(t) {
-  ae(P, qt(t), K);
+function he(t) {
+  ue(I, gi(t), x);
 }
-function ss() {
-  _e(P, bn);
+function Os() {
+  be(I, $n);
 }
-const St = {
+const Vt = {
   apple_pay: /\bapple ?pay\b/,
   google_pay: /\b(?:google ?pay|g ?pay|android ?pay)\b/,
   venmo: /\bvenmo\b/,
@@ -389,54 +390,60 @@ const St = {
   sezzle: /\bsezzle\b/,
   samsung_pay: /\bsamsung ?pay\b/,
   card: /\b(?:credit ?card|debit ?card|credit|debit|cards?|visa|master ?card|mc|am ?ex|american ?express|discover)\b/
-}, os = /\b(?:gift cards?|store credit|rewards?|points?|balance|vouchers?|promo codes?|coupons?)\b/g, as = 12;
-function cs(t) {
+}, Ds = /\b(?:gift cards?|store credit|rewards?|points?|balance|vouchers?|promo codes?|coupons?)\b/g, Ns = 12;
+function Fs(t) {
   return t.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().replace(/[^a-z]+/g, " ").trim();
 }
-function De(t) {
+function $e(t) {
   if (typeof t != "string" || t.length > 128)
     return;
-  const e = cs(t).replace(os, " ").replace(/\s+/g, " ").trim();
-  if (!e || e.split(" ").length > as)
+  const e = Fs(t).replace(Ds, " ").replace(/\s+/g, " ").trim();
+  if (!e || e.split(" ").length > Ns)
     return;
-  const i = Object.keys(St).filter((r) => St[r].test(e)), n = i.filter((r) => r !== "card");
+  const i = Object.keys(Vt).filter((r) => Vt[r].test(e)), n = i.filter((r) => r !== "card");
   return n.length === 1 ? n[0] : n.length === 0 && i.length === 1 ? i[0] : void 0;
 }
-function st(t) {
-  return typeof t == "string" && Object.prototype.hasOwnProperty.call(St, t);
+function ft(t) {
+  return typeof t == "string" && Object.prototype.hasOwnProperty.call(Vt, t);
 }
-const ls = "radio", us = ["button", "role", "wallet"], ds = ["label", "aria_label", "test_id", "element_id", "element_name"], fs = ["label", "aria_label"];
-function gs(t) {
+const Us = "radio", Ks = ["button", "role", "wallet"], Ms = ["label", "aria_label", "test_id", "element_id", "element_name"], xs = ["label", "aria_label"];
+function Hs(t) {
   return !!t.label && t.label_source !== "heading" || !!t.aria_label;
 }
-function hs(t) {
+function Vs(t) {
   if (!t)
     return;
-  const e = String(t.checked), i = t.type === ls;
-  if (e === "false" || i && e !== "true" || t.type === "checkbox" || t.element === "link" || !i && t.type === void 0 && !us.includes(String(t.element)))
+  const e = String(t.checked), i = t.type === Us;
+  if (e === "false" || i && e !== "true" || t.type === "checkbox" || t.element === "link" || !i && t.type === void 0 && !Ks.includes(String(t.element)))
     return;
-  const n = !i && gs(t) ? fs : ds;
+  const n = !i && Hs(t) ? xs : Ms;
   for (const r of n) {
-    const s = De(t[r]);
+    const s = $e(t[r]);
     if (s && (i || s !== "card"))
       return s;
   }
 }
-function ps(t) {
-  if (st(t.family))
+function $s(t) {
+  if (ft(t.family))
     return t.family;
   for (const e of Array.isArray(t.names) ? t.names : []) {
-    const i = De(e);
+    const i = $e(e);
     if (i)
       return i;
   }
 }
-const ms = ["paymenttype", "payment_type", "paymentmethod", "payment_method"];
-function ys(t) {
-  const e = t ? Object.keys(t).find((n) => ms.includes(n.toLowerCase())) : void 0, i = e ? t[e] : void 0;
-  return typeof i != "string" || !i.trim() ? "absent" : De(i) ?? "other";
+const js = ["paymenttype", "payment_type", "paymentmethod", "payment_method"];
+function $t(t) {
+  return js.includes(t.toLowerCase());
 }
-const wn = "preselectArrival:", Cn = "preselectTriggerAnyTab:", ot = "preselectCartAdd:", Tn = "preselectTargetPath:", Sn = "preselectCartArrival:", _s = 30 * 6e4, Xe = 30 * 6e4, vs = 10080 * 6e4, Es = 10080 * 6e4, Lt = ["commit", "wallet", "frame", "checkout_step", "cart"], Is = [
+function jn(t) {
+  return typeof t == "string" && t.trim() !== "";
+}
+function Ws(t) {
+  const e = t ? Object.keys(t).find($t) : void 0, i = e ? t[e] : void 0;
+  return jn(i) ? $e(i) ?? "other" : "absent";
+}
+const Wn = "preselectArrival:", Gn = "preselectTriggerAnyTab:", gt = "preselectCartAdd:", Yn = "preselectTargetPath:", Bn = "preselectCartArrival:", Gs = 30 * 6e4, nt = 30 * 6e4, Ys = 10080 * 6e4, Bs = 10080 * 6e4, jt = ["commit", "wallet", "frame", "checkout_step", "cart"], zs = [
   "triggeredAt",
   "identitySeenAt",
   "firedAt",
@@ -444,74 +451,74 @@ const wn = "preselectArrival:", Cn = "preselectTriggerAnyTab:", ot = "preselectC
   "arrivedAt",
   "nearMissAt",
   "paymentPickAt"
-], Ps = ["paymentPick", "paymentAtFire"];
-function B(t, e) {
-  return `${wn}${t}:${e}`;
+], Xs = ["paymentPick", "paymentAtFire"];
+function X(t, e) {
+  return `${Wn}${t}:${e}`;
 }
-function Ln(t, e) {
-  return `${Cn}${t}:${e}`;
+function zn(t, e) {
+  return `${Gn}${t}:${e}`;
 }
-function Ne(t) {
-  const e = Y(P, t, K), i = {};
-  if (!I(e))
+function je(t) {
+  const e = z(I, t, x), i = {};
+  if (!v(e))
     return i;
-  for (const n of Is)
+  for (const n of zs)
     typeof e[n] == "number" && (i[n] = e[n]);
-  typeof e.intentAt == "number" && Lt.includes(e.intentKind) && (i.intentAt = e.intentAt, i.intentKind = e.intentKind);
-  for (const n of Ps)
-    st(e[n]) && (i[n] = e[n]);
+  typeof e.intentAt == "number" && jt.includes(e.intentKind) && (i.intentAt = e.intentAt, i.intentKind = e.intentKind);
+  for (const n of Xs)
+    ft(e[n]) && (i[n] = e[n]);
   return i.firedAt !== void 0 && e.firedByCart === !0 && (i.firedByCart = !0), i;
 }
-function de(t, e) {
-  return J(P, t, e, K);
+function me(t, e) {
+  return Z(I, t, e, x);
 }
-function ce(t) {
-  const e = Ne(t);
+function de(t) {
+  const e = je(t);
   return e.arrivedAt === void 0 ? e : e.paymentPick !== void 0 && e.paymentPickAt !== void 0 && e.paymentPickAt > e.arrivedAt ? { paymentPick: e.paymentPick, paymentPickAt: e.paymentPickAt } : {};
 }
-function As(t, e, i) {
-  const n = B(t, e), r = ce(n), s = Date.now();
-  de(n, {
+function qs(t, e, i) {
+  const n = X(t, e), r = de(n), s = Date.now();
+  me(n, {
     ...r,
     triggeredAt: r.triggeredAt ?? s,
     ...i ? { identitySeenAt: r.identitySeenAt ?? s } : {}
-  }), J(P, Ln(t, e), {
+  }), Z(I, zn(t, e), {
     triggeredAt: s
   });
 }
-function bs(t, e) {
-  const i = Y(P, Ln(t, e));
-  return !I(i) || typeof i.triggeredAt != "number" ? !1 : q(i.triggeredAt, _s);
+function Js(t, e) {
+  const i = z(I, zn(t, e));
+  return !v(i) || typeof i.triggeredAt != "number" ? !1 : Q(i.triggeredAt, Gs);
 }
-function ws(t, e, i) {
-  const n = `${ot}${t}`, r = Y(P, n), s = I(r) ? r.addedAt ?? r.forgottenAt : void 0;
-  typeof s == "number" && e <= s || J(P, n, { addedAt: e, mpid: i });
+function Qs(t, e, i) {
+  const n = `${gt}${t}`, r = z(I, n), s = v(r) ? r.addedAt ?? r.forgottenAt : void 0;
+  typeof s == "number" && e <= s || Z(I, n, { addedAt: e, mpid: i });
 }
-function Cs(t, e) {
-  const i = `${ot}${t}`, n = Y(P, i);
-  if (!I(n))
+function Zs(t, e) {
+  const i = `${gt}${t}`, n = z(I, i);
+  if (!v(n))
     return !1;
   const r = typeof n.addedAt == "number" ? n.addedAt : void 0, s = r ?? n.forgottenAt;
-  return typeof s != "number" ? !1 : q(s, vs) ? r !== void 0 && e !== null && n.mpid === e : (ae(P, i), !1);
+  return typeof s != "number" ? !1 : Q(s, Ys) ? r !== void 0 && e !== null && n.mpid === e : (ue(I, i), !1);
 }
-function Ts(t, e) {
-  const i = `${ot}${t}`;
-  e ? J(P, i, { forgottenAt: Date.now() }) : ae(P, i);
+function eo(t, e) {
+  const i = `${gt}${t}`;
+  e ? Z(I, i, { forgottenAt: Date.now() }) : ue(I, i);
 }
-function Ss(t, e) {
-  const i = B(t, e), n = Ne(i);
-  n.arrivedAt !== void 0 || n.nearMissAt !== void 0 || de(i, { ...n, nearMissAt: Date.now() });
+function to(t, e) {
+  const i = X(t, e), n = je(i);
+  n.arrivedAt !== void 0 || n.nearMissAt !== void 0 || me(i, { ...n, nearMissAt: Date.now() });
 }
-function Ls(t, e, i, n = !1, r) {
-  const s = B(t, e), o = ce(s), a = o.firedAt !== void 0 && q(o.firedAt) ? {
+function io(t, e, i, n = !1, r) {
+  const s = X(t, e), o = de(s), a = o.firedAt !== void 0 && Q(o.firedAt) ? {
     firedAt: o.firedAt,
     ...o.firedDigest !== void 0 ? { firedDigest: o.firedDigest } : {},
     ...o.firedByCart ? { firedByCart: !0 } : {},
     ...o.paymentAtFire !== void 0 ? { paymentAtFire: o.paymentAtFire } : {}
-  } : void 0, c = r !== void 0 ? r ?? void 0 : o.paymentPick !== void 0 && o.paymentPickAt !== void 0 && q(o.paymentPickAt) ? o.paymentPick : void 0;
-  return de(
+  } : void 0, c = r !== void 0 ? r ?? void 0 : o.paymentPick !== void 0 && o.paymentPickAt !== void 0 && Q(o.paymentPickAt) ? o.paymentPick : void 0;
+  return me(
     s,
-    kn(o, {
+    Xn(o, {
       firedAt: a && !(a.firedByCart && !n) ? a.firedAt : Date.now(),
       firedDigest: i,
       ...n ? { firedByCart: !0 } : {},
@@ -519,11 +526,11 @@ function Ls(t, e, i, n = !1, r) {
     })
   ), a;
 }
-function ks(t, e, i, n) {
-  const r = B(t, e), s = ce(r);
-  s.firedAt === void 0 || s.firedDigest !== n || de(r, kn(s, i));
+function no(t, e, i, n) {
+  const r = X(t, e), s = de(r);
+  s.firedAt === void 0 || s.firedDigest !== n || me(r, Xn(s, i));
 }
-function kn(t, e) {
+function Xn(t, e) {
   const i = { ...t };
   return delete i.firedAt, delete i.firedDigest, delete i.firedByCart, delete i.paymentAtFire, e ? {
     ...i,
@@ -533,99 +540,99 @@ function kn(t, e) {
     ...e.paymentAtFire !== void 0 ? { paymentAtFire: e.paymentAtFire } : {}
   } : i;
 }
-function Rs(t, e) {
-  const i = ce(B(t, e));
-  return i.triggeredAt === void 0 ? !1 : q(i.triggeredAt);
+function ro(t, e) {
+  const i = de(X(t, e));
+  return i.triggeredAt === void 0 ? !1 : Q(i.triggeredAt);
 }
-function kt(t, e, i, n = !1) {
-  const r = ce(B(t, e));
-  return r.firedAt === void 0 || n && r.firedByCart || i !== void 0 && r.firedDigest !== void 0 && r.firedDigest !== i ? !1 : q(r.firedAt);
+function Wt(t, e, i, n = !1) {
+  const r = de(X(t, e));
+  return r.firedAt === void 0 || n && r.firedByCart || i !== void 0 && r.firedDigest !== void 0 && r.firedDigest !== i ? !1 : Q(r.firedAt);
 }
-function Os(t, e, i, n) {
-  const r = B(t, e), s = ce(r);
-  if (s.intentAt !== void 0 && s.intentKind !== void 0 && q(s.intentAt)) {
-    const o = Lt.indexOf(s.intentKind), a = Lt.indexOf(i);
+function so(t, e, i, n) {
+  const r = X(t, e), s = de(r);
+  if (s.intentAt !== void 0 && s.intentKind !== void 0 && Q(s.intentAt)) {
+    const o = jt.indexOf(s.intentKind), a = jt.indexOf(i);
     if (o < a || o === a && s.intentAt >= n)
       return;
   }
-  de(r, { ...s, intentAt: n, intentKind: i });
+  me(r, { ...s, intentAt: n, intentKind: i });
 }
-function q(t, e = Xe) {
+function Q(t, e = nt) {
   const i = Date.now() - t;
   return i >= 0 && i < e;
 }
-function Ds(t, e, i, n) {
-  const r = B(t, e), s = Ne(r);
-  s.arrivedAt !== void 0 && n <= s.arrivedAt || s.paymentPickAt !== void 0 && s.paymentPickAt > n || de(r, { ...s, paymentPick: i, paymentPickAt: n });
+function oo(t, e, i, n) {
+  const r = X(t, e), s = je(r);
+  s.arrivedAt !== void 0 && n <= s.arrivedAt || s.paymentPickAt !== void 0 && s.paymentPickAt > n || me(r, { ...s, paymentPick: i, paymentPickAt: n });
 }
-function Ns(t, e) {
-  const i = ce(B(t, e));
-  return i.firedAt !== void 0 && q(i.firedAt) ? i.paymentAtFire : void 0;
+function ao(t, e) {
+  const i = de(X(t, e));
+  return i.firedAt !== void 0 && Q(i.firedAt) ? i.paymentAtFire : void 0;
 }
-function Fi(t, e, i) {
-  const n = ce(B(t, e));
-  return n.paymentPick !== void 0 && n.paymentPickAt !== void 0 && q(n.paymentPickAt) && (i === void 0 || n.paymentPickAt >= i) ? n.paymentPick : void 0;
+function Zi(t, e, i) {
+  const n = de(X(t, e));
+  return n.paymentPick !== void 0 && n.paymentPickAt !== void 0 && Q(n.paymentPickAt) && (i === void 0 || n.paymentPickAt >= i) ? n.paymentPick : void 0;
 }
-function Fs(t, e) {
-  const i = B(t, e), n = Ne(i);
+function co(t, e) {
+  const i = X(t, e), n = je(i);
   if (n.arrivedAt !== void 0)
     return;
   const r = { ...n, arrivedAt: Date.now() };
-  if (delete r.paymentPick, delete r.paymentPickAt, !!de(i, r))
+  if (delete r.paymentPick, delete r.paymentPickAt, !!me(i, r))
     return n;
 }
-function Rn(t, e) {
-  return `${Sn}${t}:${e}`;
+function qn(t, e) {
+  return `${Bn}${t}:${e}`;
 }
-function Us(t, e, i, n) {
-  const r = Rn(t, e);
+function lo(t, e, i, n) {
+  const r = qn(t, e);
   if (i === void 0 || n === null) {
-    ae(P, r, K);
+    ue(I, r, x);
     return;
   }
-  J(
-    P,
+  Z(
+    I,
     r,
     { arrivedAt: Date.now(), cartDigest: i, mpid: n },
-    K
+    x
   );
 }
-function Ks(t, e, i, n) {
-  const r = Y(
-    P,
-    Rn(t, e),
-    K
+function uo(t, e, i, n) {
+  const r = z(
+    I,
+    qn(t, e),
+    x
   );
-  if (!I(r) || typeof r.arrivedAt != "number" || r.cartDigest !== i || n === null || r.mpid !== n)
+  if (!v(r) || typeof r.arrivedAt != "number" || r.cartDigest !== i || n === null || r.mpid !== n)
     return !1;
-  const { firedAt: s } = Ne(B(t, e)), o = Y(P, `${ot}${t}`), a = I(o) && typeof o.addedAt == "number" && o.mpid === n ? o.addedAt : void 0;
-  return q(r.arrivedAt) && !(s !== void 0 && s >= r.arrivedAt) && !(a !== void 0 && a >= r.arrivedAt);
+  const { firedAt: s } = je(X(t, e)), o = z(I, `${gt}${t}`), a = v(o) && typeof o.addedAt == "number" && o.mpid === n ? o.addedAt : void 0;
+  return Q(r.arrivedAt) && !(s !== void 0 && s >= r.arrivedAt) && !(a !== void 0 && a >= r.arrivedAt);
 }
-function Ms(t, e, i) {
-  J(P, `${Tn}${t}:${e}`, {
+function fo(t, e, i) {
+  Z(I, `${Yn}${t}:${e}`, {
     pathDigest: i,
     learnedAt: Date.now()
   });
 }
-function xs(t, e, i) {
-  const n = Y(
-    P,
-    `${Tn}${t}:${e}`
+function go(t, e, i) {
+  const n = z(
+    I,
+    `${Yn}${t}:${e}`
   );
-  return !I(n) || n.pathDigest !== i || typeof n.learnedAt != "number" ? !1 : q(n.learnedAt, Es);
+  return !v(n) || n.pathDigest !== i || typeof n.learnedAt != "number" ? !1 : Q(n.learnedAt, Bs);
 }
-function Ui(t) {
-  _e(
-    P,
-    `${wn}${t}:`,
-    K
-  ), _e(
-    P,
-    `${Sn}${t}:`,
-    K
-  ), _e(P, `${Cn}${t}:`);
+function en(t) {
+  be(
+    I,
+    `${Wn}${t}:`,
+    x
+  ), be(
+    I,
+    `${Bn}${t}:`,
+    x
+  ), be(I, `${Gn}${t}:`);
 }
-function Qt(t, e, i = {}) {
+function pi(t, e, i = {}) {
   const n = {
     fired: "PRESELECT_FIRED",
     missed: "PRESELECT_MISSED",
@@ -640,121 +647,154 @@ function Qt(t, e, i = {}) {
     code: n[t]
   };
 }
-function at(t) {
+function ht(t) {
   return t === void 0 ? {} : { since_trigger_ms: Date.now() - t };
 }
-const On = /^[^\s@]+@[^\s@]+\.(?:[a-zA-Z]{2,}|xn--[a-zA-Z0-9-]+|[^\s@.\x00-\x7F]{2,})$/, Dn = 254;
-function qe(t) {
-  return t.length <= Dn && On.test(t);
+const Jn = /^[^\s@]+@[^\s@]+\.(?:[a-zA-Z]{2,}|xn--[a-zA-Z0-9-]+|[^\s@.\x00-\x7F]{2,})$/, Qn = 254;
+function rt(t) {
+  return t.length <= Qn && Jn.test(t);
 }
-const ne = /* @__PURE__ */ new WeakSet(), Te = /* @__PURE__ */ new WeakSet(), me = /* @__PURE__ */ new WeakSet(), Se = /* @__PURE__ */ new WeakSet(), Rt = /* @__PURE__ */ new WeakSet(), Ki = /* @__PURE__ */ new WeakSet();
-function Je(t) {
+const ae = /* @__PURE__ */ new WeakSet(), Ne = /* @__PURE__ */ new WeakSet(), Ae = /* @__PURE__ */ new WeakSet(), Fe = /* @__PURE__ */ new WeakSet(), Gt = /* @__PURE__ */ new WeakSet(), tn = /* @__PURE__ */ new WeakSet();
+function st(t) {
   if (!(t instanceof HTMLInputElement)) return !1;
   const e = t.type;
   return e === "text" || e === "email" || t.getAttribute("autocomplete") === "email" && e !== "hidden" && e !== "password";
 }
-function Ot(t) {
+function Yt(t) {
   const e = t.target;
   if (!(e instanceof HTMLInputElement)) return;
   if (t.type === "blur" || t.type === "focusout") {
     if (t.isTrusted !== !0) return;
-    !Je(e) || !Te.has(e) ? (ne.delete(e), me.delete(e)) : ne.has(e) || Se.add(e);
+    !st(e) || !Ne.has(e) ? (ae.delete(e), Ae.delete(e)) : ae.has(e) || Fe.add(e);
     return;
   }
-  const i = !Ki.has(t);
-  if (Ki.add(t), t.isTrusted !== !0) {
-    Rt.add(e), ne.delete(e), Te.delete(e), me.delete(e), Se.delete(e);
+  const i = !tn.has(t);
+  if (tn.add(t), t.isTrusted !== !0) {
+    Gt.add(e), ae.delete(e), Ne.delete(e), Ae.delete(e), Fe.delete(e);
     return;
   }
-  if (i && Rt.delete(e), !Je(e)) {
-    ne.delete(e), Te.delete(e), me.delete(e), Se.delete(e);
+  if (i && Gt.delete(e), !st(e)) {
+    ae.delete(e), Ne.delete(e), Ae.delete(e), Fe.delete(e);
     return;
   }
-  i && (me.add(e), Se.delete(e), e.addEventListener("input", Ot, !0), e.addEventListener("change", Ot, !0), t.type === "change" ? (ne.add(e), Te.add(e)) : ne.delete(e));
+  i && (Ae.add(e), Fe.delete(e), e.addEventListener("input", Yt, !0), e.addEventListener("change", Yt, !0), t.type === "change" ? (ae.add(e), Ne.add(e)) : ae.delete(e));
 }
-function Vs(t) {
-  return Je(t) && (t.type === "email" || t.getAttribute("autocomplete") === "email" || qe(t.value.trim()));
+function Zn(t) {
+  return st(t) && (t.type === "email" || t.getAttribute("autocomplete") === "email" || rt(t.value.trim()));
 }
-function Nn(t) {
-  return !qe(t.trim());
+function er(t) {
+  return !rt(t.trim());
 }
-function js(t) {
+function ho(t) {
   return t.type === "email" || t.getAttribute("autocomplete") === "email" || t.value.includes("@");
 }
-function $s(t) {
-  return js(t) || Te.has(t) && !ne.has(t) && !(Se.has(t) && t !== document.activeElement);
+function po(t) {
+  return ho(t) || Ne.has(t) && !ae.has(t) && !(Fe.has(t) && t !== document.activeElement);
 }
-function Fn(t) {
+function tr(t) {
   const e = /* @__PURE__ */ new Map(), i = [];
   let n = 0, r = !1;
   document.querySelectorAll("input").forEach((a) => {
-    if (!Je(a)) return;
-    const c = ne.has(a), l = me.has(a);
+    if (!st(a)) return;
+    const c = ae.has(a), l = Ae.has(a);
     if (!c) {
-      l && $s(a) && (n += 1), t && i.push(a);
+      l && po(a) && (n += 1), t && i.push(a);
       return;
     }
     const u = a.value.trim();
-    qe(u) ? e.has(u.toLowerCase()) || e.set(u.toLowerCase(), u) : u.length > Dn && On.test(u) && (r = !0);
+    rt(u) ? e.has(u.toLowerCase()) || e.set(u.toLowerCase(), u) : u.length > Qn && Jn.test(u) && (r = !0);
   });
   const s = e.size > 0 && (n > 0 || r);
   let o;
   return t && !s && e.size === 0 && i.forEach((a) => {
     const c = a.value.trim();
-    qe(c) && (Rt.has(a) ? o = "untrusted_fill" : o !== "untrusted_fill" && (me.has(a) || a === document.activeElement ? o = "uncommitted_fill" : o !== "uncommitted_fill" && (o = "unseen_fill")));
+    rt(c) && (Gt.has(a) ? o = "untrusted_fill" : o !== "untrusted_fill" && (Ae.has(a) || a === document.activeElement ? o = "uncommitted_fill" : o !== "uncommitted_fill" && (o = "unseen_fill")));
   }), { emails: e, ambiguous: s, unfilled: o };
 }
-function Hs() {
-  const { emails: t, ambiguous: e } = Fn(!1);
+function mi() {
+  const { emails: t, ambiguous: e } = tr(!1);
   return t.size === 1 && !e ? t.values().next().value : void 0;
 }
-function Zt(t) {
+const ir = "emailsha256", mo = /^[0-9a-f]{64}$/, nn = /* @__PURE__ */ new WeakMap(), pt = {};
+function mt(t) {
+  const e = nn.get(t) ?? {};
+  return nn.set(t, e), e;
+}
+function nr(t = pt) {
+  const e = mt(t);
+  e.held = void 0, e.hashing = void 0;
+}
+function _o(t, e = pt) {
+  const i = mt(e);
+  i.held && i.held.user !== t && (i.held = void 0), i.hashing && i.hashing.user !== t && (i.hashing = void 0);
+}
+function _i(t, e, i = pt) {
+  const n = mt(i).held;
+  return n?.id === te(t.toLowerCase()) && n.user === e ? n.hash : void 0;
+}
+function yo(t, e, i, n, r = pt) {
+  const s = t.toLowerCase(), o = te(s), a = mt(r);
+  if (_i(s, e, r))
+    return a.hashing = void 0, !1;
+  if (a.hashing?.id === o && a.hashing.user === e)
+    return a.hashing.waiters.push(n), !0;
+  const c = { id: o, user: e, waiters: [n] };
+  a.hashing = c;
+  const l = (u) => {
+    if (a.hashing !== c) return;
+    a.hashing = void 0;
+    const d = c.waiters.filter((f) => f.keep());
+    typeof u == "string" && mo.test(u) && d.length > 0 && (a.held = { id: o, user: e, hash: u }, d.forEach((f) => f.onHashed()));
+  };
+  return Promise.resolve().then(() => i(s)).then(l, () => l(void 0)), !0;
+}
+function _t(t) {
   const e = N(t.filteredUser), i = t.getCurrentUser();
   return e !== null && N(i) === e && i?.isLoggedIn?.() === !0;
 }
-function Re(t) {
+function Me(t) {
   if (!t?.getUserIdentities)
     return [];
   const e = t.getUserIdentities().userIdentities;
   return e ? Object.keys(e).filter((i) => {
     const n = e[i];
-    return f(n) && n.length > 0;
+    return g(n) && n.length > 0;
   }).sort() : [];
 }
-function V(t) {
-  return Re(t).length > 0;
+function H(t) {
+  return Me(t).length > 0;
 }
-function Qe(t) {
+function ot(t) {
   return t.length > 0 ? t.join(",") : "none";
 }
 function N(t) {
   const e = t?.getMPID?.();
   return e == null ? null : String(e);
 }
-function ei(t) {
+function yi(t) {
   return !t.isTargetingDisabled() && t.isPreselectionPrivacyAllowed() && t.isForwardingAllowed();
 }
-function ti(t) {
+function vi(t) {
   return !t.isTargetingDisabled() && t.isPreselectionPrivacyAllowed() && t.isKitReady() && t.isPreselectionEnabled();
 }
-function ii(t) {
+function Ei(t) {
   return t.isCheckoutIntentActive() && t.isPreselectionPrivacyAllowed();
 }
-function ct(t) {
-  return ii(t) && !t.isLinkIntentWithheld();
+function yt(t) {
+  return Ei(t) && !t.isLinkIntentWithheld();
 }
 function O(t, e, i, n) {
-  t.logPlacementDiagnostic(Qt(e, i, n));
+  t.logPlacementDiagnostic(pi(e, i, n));
 }
-const Un = "skip", Ws = [], Gs = 8, Ys = /^[\w$-]{1,64}$/, Bs = ["__proto__", "constructor", "prototype"];
-function Kn(t) {
-  if (!f(t))
+const rr = "skip", vo = [], Eo = 200, Ao = /^data-[a-z0-9_.-]{1,64}$/, Io = 8, Po = /^[\w$-]{1,64}$/, bo = ["__proto__", "constructor", "prototype"];
+function sr(t) {
+  if (!g(t))
     return !1;
   const e = t.split(".");
-  return e.length <= Gs && e.every((i) => Ys.test(i) && !Bs.includes(i));
+  return e.length <= Io && e.every((i) => Po.test(i) && !bo.includes(i));
 }
-function zs(t) {
-  if (Kn(t))
+function wo(t) {
+  if (sr(t))
     try {
       let e = window;
       for (const i of t.split(".")) {
@@ -765,93 +805,129 @@ function zs(t) {
           return;
         e = n.value;
       }
-      return f(e) ? e : typeof e == "number" && Number.isFinite(e) ? String(e) : void 0;
+      return g(e) ? e : typeof e == "number" && Number.isFinite(e) ? String(e) : void 0;
     } catch {
       return;
     }
 }
-function Xs({ path: t, values: e }) {
-  const i = zs(t);
-  return i === void 0 ? void 0 : L(e, i.trim().toLowerCase());
+function or(t, e) {
+  return e === void 0 ? void 0 : L(t, e.trim().toLowerCase());
 }
-const qs = 1, Js = 6e4;
-function F(t) {
-  return Array.isArray(t) && t.every(f);
+function Co({ path: t, values: e }) {
+  return or(e, wo(t));
 }
-function te(t) {
-  return f(t) && t !== "";
+function ar(t) {
+  return g(t) && Ao.test(t);
 }
-const Mn = ["DesktopWeb", "MobileWeb"], Qs = 50;
-function Zs(t, e) {
-  if (!Array.isArray(t) || t.length === 0 || !t.every((r) => F(r) && r.length >= 2 && r.every(te)))
+function cr(t) {
+  if (!g(t) || t.trim() === "" || t.length > Eo)
+    return !1;
+  try {
+    return document.createDocumentFragment().querySelector(t), !0;
+  } catch {
+    return !1;
+  }
+}
+function So({ selector: t, attribute: e, values: i }) {
+  if (!cr(t) || !ar(e))
+    return;
+  const n = document.querySelector(t);
+  return or(i, n ? n.getAttribute(e) ?? void 0 : void 0);
+}
+const To = 1, Lo = 6e4;
+function U(t) {
+  return Array.isArray(t) && t.every(g);
+}
+function se(t) {
+  return g(t) && t !== "";
+}
+const lr = ["DesktopWeb", "MobileWeb"], ko = 50;
+function Ro(t, e) {
+  if (!Array.isArray(t) || t.length === 0 || !t.every((r) => U(r) && r.length >= 2 && r.every(se)))
     return !1;
   const i = t.flat();
-  if (i.length > Qs || new Set(i).size !== i.length)
+  if (i.length > ko || new Set(i).size !== i.length)
     return !1;
-  const n = F(e) ? e.map((r) => r.toLowerCase()) : [];
+  const n = U(e) ? e.map((r) => r.toLowerCase()) : [];
   return !i.some((r) => n.includes(r.toLowerCase()));
 }
-const eo = 10, to = 256, io = ["commit", "checkoutStep"];
-function no(t) {
-  if (!I(t))
+const Oo = 10, Do = 256, No = ["commit", "checkoutStep"];
+function Fo(t) {
+  if (!v(t))
     return !1;
-  const e = io.filter((i) => t[i] !== void 0);
+  const e = No.filter((i) => t[i] !== void 0);
   return e.length > 0 && e.every((i) => {
     const n = t[i];
-    return F(n) && n.length > 0 && n.length <= eo && n.every((r) => r.trim() !== "" && r.length <= to);
+    return U(n) && n.length > 0 && n.length <= Oo && n.every((r) => r.trim() !== "" && r.length <= Do);
   });
 }
-function ro(t) {
-  return I(t) && Kn(t.path) && I(t.values) && Object.keys(t.values).length > 0 && Object.entries(t.values).every(
-    ([e, i]) => e !== "" && e === e.trim().toLowerCase() && te(i)
+const Uo = 10, Ko = 128, Mo = /[&<>]|[^ -~]/;
+function xo(t) {
+  if (!v(t))
+    return !1;
+  const e = t.commit;
+  return U(e) && e.length > 0 && e.length <= Uo && e.every(
+    (i) => i.trim() !== "" && i.length <= Ko && !Mo.test(i)
   );
 }
-function so(t) {
-  if (te(t))
+function ur(t) {
+  return v(t) && Object.keys(t).length > 0 && Object.entries(t).every(
+    ([e, i]) => e !== "" && e === e.trim().toLowerCase() && se(i)
+  );
+}
+function Ho(t) {
+  return v(t) && sr(t.path) && ur(t.values);
+}
+function Vo(t) {
+  return v(t) && cr(t.selector) && ar(t.attribute) && ur(t.values);
+}
+function $o(t) {
+  if (se(t))
     return !0;
-  if (!I(t))
+  if (!v(t))
     return !1;
-  const { byClientType: e, byHostname: i, byPaymentPick: n, skipRemembered: r, skipValues: s, matchGroups: o, matchPaymentFamily: a } = t, { byPageValue: c } = t;
-  if (t.value !== void 0 && !te(t.value) || c !== void 0 && !ro(c) || e !== void 0 && (!I(e) || !Object.entries(e).every(
-    ([l, u]) => Mn.includes(l) && te(u)
-  )) || i !== void 0 && (!I(i) || !Object.entries(i).every(
-    ([l, u]) => l !== "" && l === l.toLowerCase() && te(u)
-  )) || n !== void 0 && (!I(n) || Object.keys(n).length === 0 || !Object.entries(n).every(
-    ([l, u]) => st(l) && te(u)
-  )) || r !== void 0 && typeof r != "boolean" || a !== void 0 && typeof a != "boolean" || s !== void 0 && (!F(s) || s.length === 0 || !s.every(te)))
+  const { byClientType: e, byHostname: i, byPaymentPick: n, skipRemembered: r, skipValues: s, matchGroups: o, matchPaymentFamily: a } = t, { byPageValue: c, byPageAttribute: l, matchUnsent: u } = t;
+  if (t.value !== void 0 && !se(t.value) || c !== void 0 && !Ho(c) || l !== void 0 && !Vo(l) || e !== void 0 && (!v(e) || !Object.entries(e).every(
+    ([d, f]) => lr.includes(d) && se(f)
+  )) || i !== void 0 && (!v(i) || !Object.entries(i).every(
+    ([d, f]) => d !== "" && d === d.toLowerCase() && se(f)
+  )) || n !== void 0 && (!v(n) || Object.keys(n).length === 0 || !Object.entries(n).every(
+    ([d, f]) => ft(d) && se(f)
+  )) || r !== void 0 && typeof r != "boolean" || a !== void 0 && typeof a != "boolean" || u !== void 0 && (typeof u != "boolean" || u && a === !0) || s !== void 0 && (!U(s) || s.length === 0 || !s.every(se)))
     return !1;
-  if (F(s)) {
-    const l = s.map((d) => d.toLowerCase());
+  if (U(s)) {
+    const d = s.map((_) => _.toLowerCase());
     if ([
       t.value,
-      ...Object.values(e ?? {}).filter((d) => d !== Un),
+      ...Object.values(e ?? {}).filter((_) => _ !== rr),
       ...Object.values(i ?? {}),
       ...Object.values(n ?? {}),
-      ...Object.values(c?.values ?? {})
-    ].some((d) => f(d) && l.includes(d.toLowerCase())))
+      ...Object.values(c?.values ?? {}),
+      ...Object.values(l?.values ?? {})
+    ].some((_) => g(_) && d.includes(_.toLowerCase())))
       return !1;
   }
-  return o !== void 0 && !Zs(o, s) ? !1 : t.value !== void 0 || e !== void 0 || i !== void 0 || n !== void 0;
+  return o !== void 0 && !Ro(o, s) ? !1 : t.value !== void 0 || e !== void 0 || i !== void 0 || n !== void 0;
 }
-function xn(t) {
-  return te(t) && !/\s/.test(t) && !Array.from(t).some(
+function dr(t) {
+  return se(t) && !/\s/.test(t) && !Array.from(t).some(
     (e) => e.charCodeAt(0) < 32 || e.charCodeAt(0) >= 127 && e.charCodeAt(0) <= 159
   );
 }
-function oo(t, e) {
-  return I(t) && Object.keys(t).length > 0 && Object.entries(t).every(([i, n]) => e(i) && xn(n));
+function jo(t, e) {
+  return v(t) && Object.keys(t).length > 0 && Object.entries(t).every(([i, n]) => e(i) && dr(n));
 }
-function ao(t) {
-  if (!I(t))
+function Wo(t) {
+  if (!v(t))
     return !1;
   const { byPaymentPick: e, byHostname: i, byClientType: n } = t, s = [
-    [e, st],
+    [e, ft],
     [i, (o) => o !== "" && o === o.toLowerCase()],
-    [n, (o) => Mn.includes(o)]
+    [n, (o) => lr.includes(o)]
   ].filter(([o]) => o !== void 0);
-  return s.length > 0 && s.every(([o, a]) => oo(o, a));
+  return s.length > 0 && s.every(([o, a]) => jo(o, a));
 }
-function Dt(t) {
+function Bt(t) {
   const e = t.alternateTargetPageIdentifiers;
   return [
     t.targetPageIdentifier,
@@ -860,73 +936,78 @@ function Dt(t) {
     ...Object.values(e?.byClientType ?? {})
   ];
 }
-function co(t, e) {
-  if (!I(e))
+function Go(t, e) {
+  if (!v(e))
     return "not an object";
-  const { pathname: i, pathnames: n, targetPageIdentifier: r, attributeKeys: s, optionalAttributeKeys: o, identityKeys: a, dispatchDelayMs: c } = e, { triggerEventNames: l, releaseHoldOnRouteChange: u, readEmailInput: d, cartIntent: h, cartUserAttribute: v } = e, { checkoutStepIntent: g, intentSelectors: m, hosts: T } = e, b = e.preselectAttributeOverrides, C = e.preselectAttributeDefaults !== void 0 ? e.preselectAttributeDefaults : b, _ = e.widenedOptionalAttributeKeys, { targetPageIdentifierAttribute: k } = e, w = e.alternateTargetPageIdentifiers;
+  const { pathname: i, pathnames: n, targetPageIdentifier: r, attributeKeys: s, optionalAttributeKeys: o, identityKeys: a, dispatchDelayMs: c } = e, { triggerEventNames: l, releaseHoldOnRouteChange: u, readEmailInput: d, cartIntent: f, cartUserAttribute: _ } = e, { checkoutStepIntent: h, intentSelectors: y, intentLabels: A, hosts: S } = e, P = e.preselectAttributeOverrides, E = e.preselectAttributeDefaults !== void 0 ? e.preselectAttributeDefaults : P, k = e.widenedOptionalAttributeKeys, { targetPageIdentifierAttribute: D } = e, m = e.alternateTargetPageIdentifiers;
   if (e.accountId !== void 0 && e.accountId !== t)
     return "accountId";
-  if (!f(i) || !i.startsWith("/"))
+  if (!g(i) || !i.startsWith("/"))
     return "pathname";
-  if (n !== void 0 && (!F(n) || n.length === 0 || !n.every((A) => A.startsWith("/"))))
+  if (n !== void 0 && (!U(n) || n.length === 0 || !n.every((w) => w.startsWith("/"))))
     return "pathnames";
-  if (!f(r) || r === "")
+  if (!g(r) || r === "")
     return "targetPageIdentifier";
-  if (k !== void 0 && (!f(k) || k.trim() === "" || Wt(k.trim())))
+  if (D !== void 0 && (!g(D) || D.trim() === "" || ai(D.trim())))
     return "targetPageIdentifierAttribute";
-  if (w !== void 0 && (k !== void 0 || !ao(w)))
+  if (m !== void 0 && (D !== void 0 || !Wo(m)))
     return "alternateTargetPageIdentifiers";
-  if (!F(s) || s.length === 0)
+  if (!U(s) || s.length === 0)
     return "attributeKeys";
-  if (o !== void 0 && (!F(o) || !o.every((A) => s.includes(A))))
+  if (o !== void 0 && (!U(o) || !o.every((w) => s.includes(w))))
     return "optionalAttributeKeys";
-  if (_ !== void 0 && (!F(_) || !_.every((A) => s.includes(A))))
+  if (k !== void 0 && (!U(k) || !k.every((w) => s.includes(w))))
     return "widenedOptionalAttributeKeys";
-  if (a !== void 0 && (!F(a) || a.length === 0 || !a.every((A) => s.includes(A))))
+  if (a !== void 0 && (!U(a) || a.length === 0 || !a.every((w) => s.includes(w))))
     return "identityKeys";
-  if (F(_) && _.length > 0) {
-    const A = (F(o) ? o : []).concat(_).map((H) => H.toLowerCase());
-    if (!F(a) || a.some((H) => A.includes(H.toLowerCase())))
+  if (U(k) && k.length > 0) {
+    const w = (U(o) ? o : []).concat(k).map(($) => $.toLowerCase());
+    if (!U(a) || a.some(($) => w.includes($.toLowerCase())))
       return "identityKeys";
   }
-  if (c !== void 0 && (!Number.isInteger(c) || c < 0 || c > Js))
+  if (c !== void 0 && (!Number.isInteger(c) || c < 0 || c > Lo))
     return "dispatchDelayMs";
   if (u !== void 0 && typeof u != "boolean")
     return "releaseHoldOnRouteChange";
-  if (g !== void 0 && typeof g != "boolean")
-    return "checkoutStepIntent";
   if (h !== void 0 && typeof h != "boolean")
+    return "checkoutStepIntent";
+  if (f !== void 0 && typeof f != "boolean")
     return "cartIntent";
-  if (m !== void 0 && !no(m))
+  if (y !== void 0 && !Fo(y))
     return "intentSelectors";
-  if (T !== void 0 && (!F(T) || T.length === 0 || !T.every((A) => A !== "" && A === A.toLowerCase())))
+  if (A !== void 0 && (f === !0 || !xo(A)))
+    return "intentLabels";
+  if (S !== void 0 && (!U(S) || S.length === 0 || !S.every((w) => w !== "" && w === w.toLowerCase())))
     return "hosts";
-  if (d !== void 0 && (typeof d != "boolean" || !s.includes("email") || F(o) && o.includes("email") || // The runtime matches optional keys in any casing, so an 'Email' key would make email optional too.
-  F(_) && _.some((A) => A.toLowerCase() === "email") || // A default makes its key optional too, and would send a guessed email as the shopper's.
-  I(C) && Object.keys(C).some((A) => A.toLowerCase() === "email")))
+  const b = s.includes("email") ? "email" : !s.some((w) => w.toLowerCase() === "email") && s.includes("emailsha256") ? "emailsha256" : void 0;
+  if (d !== void 0 && (typeof d != "boolean" || b === void 0 || // The runtime matches optional keys in any casing, so an 'Email' key would make email optional too.
+  [o, k].some(
+    (w) => U(w) && w.some(($) => $.toLowerCase() === b)
+  ) || // A default makes its key optional too, and would send a guessed email as the shopper's.
+  v(E) && Object.keys(E).some((w) => w.toLowerCase() === b)))
     return "readEmailInput";
-  if (e.preselectAttributeDefaults !== void 0 && b !== void 0)
+  if (e.preselectAttributeDefaults !== void 0 && P !== void 0)
     return "preselectAttributeDefaults";
-  let y;
-  if (C !== void 0) {
-    const A = e.preselectAttributeDefaults !== void 0 ? "preselectAttributeDefaults" : "preselectAttributeOverrides";
-    if (!I(C))
-      return A;
-    const H = (F(a) ? a : []).map((U) => U.toLowerCase()), Z = ([U, x]) => so(x) && s.includes(U) && !["email", "emailsha256"].includes(U.toLowerCase()) && !H.includes(U.toLowerCase()), z = ([U, x]) => b !== void 0 && f(x) && s.includes(U) && !(F(a) && a.includes(U)), Q = Object.entries(C);
-    if (!Q.every((U) => Z(U) || z(U)))
-      return A;
-    y = Object.fromEntries(Q.filter(Z));
+  let C;
+  if (E !== void 0) {
+    const w = e.preselectAttributeDefaults !== void 0 ? "preselectAttributeDefaults" : "preselectAttributeOverrides";
+    if (!v(E))
+      return w;
+    const $ = (U(a) ? a : []).map((M) => M.toLowerCase()), ee = ([M, ne]) => $o(ne) && s.includes(M) && !["email", "emailsha256"].includes(M.toLowerCase()) && !$.includes(M.toLowerCase()), q = ([M, ne]) => P !== void 0 && g(ne) && s.includes(M) && !(U(a) && a.includes(M)), ge = Object.entries(E);
+    if (!ge.every((M) => ee(M) || q(M)))
+      return w;
+    C = Object.fromEntries(ge.filter(ee));
   }
-  if (l !== void 0 && (!F(l) || l.length === 0 || l.some((A) => A === "")))
+  if (l !== void 0 && (!U(l) || l.length === 0 || l.some((w) => w === "")))
     return "triggerEventNames";
-  const E = { accountId: t, pathname: i, targetPageIdentifier: r, attributeKeys: s }, D = (A, H, Z) => Z.forEach((z) => {
-    A[z] !== void 0 && (H[z] = A[z]);
+  const F = { accountId: t, pathname: i, targetPageIdentifier: r, attributeKeys: s }, ie = (w, $, ee) => ee.forEach((q) => {
+    w[q] !== void 0 && ($[q] = w[q]);
   });
-  return D(e, E, ["pathnames"]), k !== void 0 && (E.targetPageIdentifierAttribute = k.trim()), w !== void 0 && (E.alternateTargetPageIdentifiers = {}, D(w, E.alternateTargetPageIdentifiers, [
+  return ie(e, F, ["pathnames"]), D !== void 0 && (F.targetPageIdentifierAttribute = D.trim()), m !== void 0 && (F.alternateTargetPageIdentifiers = {}, ie(m, F.alternateTargetPageIdentifiers, [
     "byPaymentPick",
     "byHostname",
     "byClientType"
-  ])), D(e, E, [
+  ])), ie(e, F, [
     "optionalAttributeKeys",
     "widenedOptionalAttributeKeys",
     "identityKeys",
@@ -934,55 +1015,56 @@ function co(t, e) {
     "releaseHoldOnRouteChange",
     "checkoutStepIntent",
     "intentSelectors",
+    "intentLabels",
     "hosts",
     "readEmailInput"
-  ]), y !== void 0 && (E.preselectAttributeDefaults = y), D(e, E, ["triggerEventNames", "cartIntent"]), h === !0 && f(v) && v !== "" && (E.cartUserAttribute = v), E;
+  ]), C !== void 0 && (F.preselectAttributeDefaults = C), ie(e, F, ["triggerEventNames", "cartIntent"]), f === !0 && g(_) && _ !== "" && (F.cartUserAttribute = _), F;
 }
-function lo(t, e) {
-  const i = yn(e);
+function Yo(t, e) {
+  const i = Fn(e);
   if (i === void 0)
     return { error: "invalid JSON" };
-  if (!I(i))
+  if (!v(i))
     return { error: "not an object" };
-  if (i.schemaVersion !== qs)
+  if (i.schemaVersion !== To)
     return { error: "schemaVersion" };
   if (!Array.isArray(i.entries))
     return { error: "entries" };
   const n = [];
   for (let r = 0; r < i.entries.length; r++) {
-    const s = co(t, i.entries[r]);
-    if (f(s))
+    const s = Go(t, i.entries[r]);
+    if (g(s))
       return { error: `entry ${r + 1} ${s}` };
-    const o = Dt(s);
-    if (n.some((a) => Dt(a).some((c) => o.includes(c))))
+    const o = Bt(s);
+    if (n.some((a) => Bt(a).some((c) => o.includes(c))))
       return { error: `entry ${r + 1} targetPageIdentifier` };
     n.push(s);
   }
   return { entries: n };
 }
-const Nt = /* @__PURE__ */ new Map();
-function uo(t, e) {
-  if (Nt.delete(t), !e)
+const zt = /* @__PURE__ */ new Map();
+function Bo(t, e) {
+  if (zt.delete(t), !e)
     return;
-  const i = lo(t, e);
+  const i = Yo(t, e);
   if ("error" in i)
     return i.error;
-  Nt.set(t, i.entries);
+  zt.set(t, i.entries);
 }
-function j(t) {
-  return Nt.get(t) ?? Ws.filter((e) => e.accountId === t);
+function V(t) {
+  return zt.get(t) ?? vo.filter((e) => e.accountId === t);
 }
-function Vn(t) {
+function fr(t) {
   return t.pathnames ? [t.pathname, ...t.pathnames] : [t.pathname];
 }
-function jn(t, e) {
-  return Vn(t).find((i) => We(i, e));
+function gr(t, e) {
+  return fr(t).find((i) => Qe(i, e));
 }
-function $n(t, e) {
-  return jn(t, e) !== void 0;
+function hr(t, e) {
+  return gr(t, e) !== void 0;
 }
-function We(t, e) {
-  const i = S(t), n = S(e);
+function Qe(t, e) {
+  const i = R(t), n = R(e);
   if (!i.includes("*"))
     return i === n;
   const r = i.split("/"), s = n.split("/");
@@ -990,117 +1072,117 @@ function We(t, e) {
     (o, a) => o === "*" ? s[a] !== "" : o === s[a]
   );
 }
-function S(t) {
+function R(t) {
   return t.length > 1 && t.endsWith("/") ? t.slice(0, -1) : t;
 }
-function fo(t, e) {
-  const i = S(t).toLowerCase(), n = S(e).toLowerCase().split("/"), r = i.split("/").length;
-  return We(i, n.join("/")) || We(i, ["", ...n.slice(2)].join("/")) || n.length > r && We(i, n.slice(0, r).join("/"));
+function zo(t, e) {
+  const i = R(t).toLowerCase(), n = R(e).toLowerCase().split("/"), r = i.split("/").length;
+  return Qe(i, n.join("/")) || Qe(i, ["", ...n.slice(2)].join("/")) || n.length > r && Qe(i, n.slice(0, r).join("/"));
 }
-function lt(t) {
-  return j(t).filter((e) => e.cartIntent === !0);
+function vt(t) {
+  return V(t).filter((e) => e.cartIntent === !0);
 }
-function M(t, e) {
+function K(t, e) {
   if (t)
-    return j(t).find((i) => $n(i, e));
+    return V(t).find((i) => hr(i, e));
 }
-function go(t, e) {
+function Xo(t, e) {
   const i = new Set(
-    Object.keys(e).filter((r) => !R(e[r])).map((r) => r.toLowerCase())
+    Object.keys(e).filter((r) => !T(e[r])).map((r) => r.toLowerCase())
   ), n = {};
   for (const r of Object.keys(t))
     i.has(r.toLowerCase()) || (n[r] = t[r]);
   for (const r of Object.keys(e))
-    R(e[r]) || (n[r] = e[r]);
+    T(e[r]) || (n[r] = e[r]);
   return n;
 }
-function Hn(t) {
-  return !!t && j(t).some((e) => e.targetPageIdentifierAttribute !== void 0);
+function pr(t) {
+  return !!t && V(t).some((e) => e.targetPageIdentifierAttribute !== void 0);
 }
-function Ze(t, e) {
+function at(t, e) {
   if (!(!t || e === void 0))
-    return j(t).find((i) => i.targetPageIdentifier === e);
+    return V(t).find((i) => i.targetPageIdentifier === e);
 }
-function Ge(t) {
-  return t ? j(t).length > 0 : !1;
+function Ze(t) {
+  return t ? V(t).length > 0 : !1;
 }
-function ho(t) {
-  return !!t && j(t).some((e) => e.readEmailInput === !0);
+function qo(t) {
+  return !!t && V(t).some((e) => e.readEmailInput === !0);
 }
-const ni = "enc", Mi = ["email", "emailsha256"];
-function Wn(t) {
-  return f(t) && t !== "" ? [...Mi, t.toLowerCase()] : Mi;
+const Ai = "enc", rn = ["email", "emailsha256"];
+function mr(t) {
+  return g(t) && t !== "" ? [...rn, t.toLowerCase()] : rn;
 }
-function Fe(t, e) {
+function We(t, e) {
   const i = t.toLowerCase();
-  return Wn(e).some(
-    (n) => i === n || i === n + ni
+  return mr(e).some(
+    (n) => i === n || i === n + Ai
   );
 }
-function po(t, e) {
+function Jo(t, e) {
   const i = t.toLowerCase();
-  return Wn(e).some((n) => i === n + ni);
+  return mr(e).some((n) => i === n + Ai);
 }
-function Gn(t, e) {
+function _r(t, e) {
   return Object.keys(t).some(
-    (i) => Fe(i, e) && !R(L(t, i))
+    (i) => We(i, e) && !T(L(t, i))
   );
 }
-const xi = "rokt.preselectdefaulted", mo = /^[A-Za-z][A-Za-z0-9_.]{0,63}$/, yo = 16;
-function ri(t, e, i) {
-  if (!t || !f(e))
+const sn = "rokt.preselectdefaulted", Qo = /^[A-Za-z][A-Za-z0-9_.]{0,63}$/, Zo = 16;
+function Ii(t, e, i) {
+  if (!t || !g(e))
     return;
-  const n = j(t).filter(
-    (r) => r.targetPageIdentifierAttribute === void 0 ? Dt(r).includes(e) : i !== void 0 && Ie(r, i) === e
+  const n = V(t).filter(
+    (r) => r.targetPageIdentifierAttribute === void 0 ? Bt(r).includes(e) : i !== void 0 && Ce(r, i) === e
   );
   return n.length === 1 ? n[0] : void 0;
 }
-function Yn(t, e) {
+function Et(t, e) {
   const i = L(t, e);
-  if (!R(i))
+  if (!T(i))
     return i;
-  const n = e.toLowerCase(), r = Object.keys(t).filter((s) => s.toLowerCase() === n && !R(t[s])).map((s) => t[s]);
+  const n = e.toLowerCase(), r = Object.keys(t).filter((s) => s.toLowerCase() === n && !T(t[s])).map((s) => t[s]);
   return r.length > 0 && r.every((s) => s === r[0]) ? r[0] : void 0;
 }
-const _o = Date.now(), Ft = /* @__PURE__ */ new Map();
-function vo(t, e) {
+const ea = Date.now(), Xt = /* @__PURE__ */ new Map();
+function ta(t, e) {
   const i = `${t.accountId}:${t.targetPageIdentifier}`;
-  Ft.set(i, Math.max(Ft.get(i) ?? 0, e));
+  Xt.set(i, Math.max(Xt.get(i) ?? 0, e));
 }
-function si(t) {
+function Pi(t) {
   const { accountId: e, targetPageIdentifier: i } = t;
   if (!t.alternateTargetPageIdentifiers)
-    return Fi(e, i);
-  const n = Ft.get(`${e}:${i}`) ?? _o;
-  return Fi(e, i, n);
+    return Zi(e, i);
+  const n = Xt.get(`${e}:${i}`) ?? ea;
+  return Zi(e, i, n);
 }
-function Eo(t, e) {
-  return Bn(
+function ia(t, e) {
+  return yr(
     e,
-    e.byPaymentPick ? si(t) : void 0
+    e.byPaymentPick ? Pi(t) : void 0
   );
 }
-function Bn(t, e) {
-  const { byPaymentPick: i, byHostname: n, byClientType: r } = t, s = r ? Xn(navigator.userAgent) : void 0;
+function yr(t, e) {
+  const { byPaymentPick: i, byHostname: n, byClientType: r } = t, s = r ? Er(navigator.userAgent) : void 0;
   return [
     i && e ? L(i, e) : void 0,
     n ? L(n, window.location.hostname) : void 0,
     r && s ? L(r, s) : void 0
-  ].find(f);
+  ].find(g);
 }
-function Ie(t, e) {
+function Ce(t, e) {
   const i = t.targetPageIdentifierAttribute;
   if (i === void 0) {
     const s = t.alternateTargetPageIdentifiers;
-    return (s ? Eo(t, s) : void 0) ?? t.targetPageIdentifier;
+    return (s ? ia(t, s) : void 0) ?? t.targetPageIdentifier;
   }
-  const n = Yn(e, i);
-  if (!f(n))
+  const n = Et(e, i);
+  if (!g(n))
     return;
   const r = n.trim();
-  return xn(r) ? r : void 0;
+  return dr(r) ? r : void 0;
 }
-function Ut(t, e) {
+function qt(t, e) {
   if (!e)
     return t;
   const i = new Set(Object.keys(e).map((r) => r.toLowerCase())), n = {};
@@ -1108,132 +1190,158 @@ function Ut(t, e) {
     i.has(r.toLowerCase()) || (n[r] = s);
   return { ...n, ...e };
 }
-function zn(t) {
+function vr(t) {
   return t.getPreselectVariant() === "widened";
 }
-const Io = /iP(hone|od|ad)|Android|BlackBerry|BB10|IEMobile|Kindle/, Po = /Win(dows|16|95|98|CE)|Pocket Internet Explorer|OpenBSD|SunOS|CrOS|Linux|X11|Mac_PowerPC|Macintosh|QNX|BeOS|OS\/2/;
-function Xn(t) {
-  return Io.test(t) ? "MobileWeb" : Po.test(t) ? "DesktopWeb" : void 0;
+const na = /iP(hone|od|ad)|Android|BlackBerry|BB10|IEMobile|Kindle/, ra = /Win(dows|16|95|98|CE)|Pocket Internet Explorer|OpenBSD|SunOS|CrOS|Linux|X11|Mac_PowerPC|Macintosh|QNX|BeOS|OS\/2/;
+function Er(t) {
+  return na.test(t) ? "MobileWeb" : ra.test(t) ? "DesktopWeb" : void 0;
 }
-function et(t, e) {
-  if (f(t))
+function ct(t, e) {
+  if (g(t))
     return t;
-  const i = Xn(navigator.userAgent), n = i ? t.byClientType?.[i] : void 0;
-  if (n === Un)
+  const i = Er(navigator.userAgent), n = i ? t.byClientType?.[i] : void 0;
+  if (n === rr)
     return;
-  const r = e && t.byPaymentPick ? L(t.byPaymentPick, e) : void 0, s = t.byHostname ? L(t.byHostname, window.location.hostname) : void 0;
-  return (t.byPageValue ? Xs(t.byPageValue) : void 0) ?? r ?? s ?? n ?? t.value;
+  const r = e && t.byPaymentPick ? L(t.byPaymentPick, e) : void 0, s = t.byHostname ? L(t.byHostname, window.location.hostname) : void 0, o = t.byPageValue ? Co(t.byPageValue) : void 0, a = t.byPageAttribute ? So(t.byPageAttribute) : void 0;
+  return o ?? a ?? r ?? s ?? n ?? t.value;
 }
-function qn(t) {
-  return Object.values(t.preselectAttributeDefaults ?? {}).some((i) => I(i) && i.byPaymentPick) ? si(t) : void 0;
+function Ar(t) {
+  return Object.values(t.preselectAttributeDefaults ?? {}).some((i) => v(i) && i.byPaymentPick) ? Pi(t) : void 0;
 }
-function It(t) {
+function Nt(t) {
   return new Set(
-    Object.keys(t).filter((e) => !R(t[e])).map((e) => e.toLowerCase())
+    Object.keys(t).filter((e) => !T(t[e])).map((e) => e.toLowerCase())
   );
 }
-function Jn(t, e) {
-  return !zn(t) || !f(e) && !!(e.matchGroups || e.skipValues);
+function Ir(t, e) {
+  return !vr(t) || !g(e) && !!(e.matchGroups || e.skipValues);
 }
-function ut(t, e, i) {
+function At(t, e, i) {
   const n = e.preselectAttributeDefaults;
   if (!n)
     return {};
-  const r = /* @__PURE__ */ new Set([...It(t.getUserIdentities()), ...It(i)]), s = It(t.userAttributes ?? {}), o = qn(e), a = {};
+  const r = /* @__PURE__ */ new Set([...Nt(t.getUserIdentities()), ...Nt(i)]), s = Nt(t.userAttributes ?? {}), o = Ar(e), a = {};
   for (const c of Object.keys(n)) {
     const l = c.toLowerCase();
-    if (!Jn(t, n[c]) || Fe(c, t.mappedEmailSha256Key) || r.has(l) || s.has(l) && !Qn(t, e, c))
+    if (!Ir(t, n[c]) || We(c, t.mappedEmailSha256Key) || r.has(l) || s.has(l) && !Pr(t, e, c))
       continue;
-    const u = et(n[c], o);
+    const u = ct(n[c], o);
     u !== void 0 && (a[c] = u);
   }
   return a;
 }
-function Qn(t, e, i) {
+function Pr(t, e, i) {
   const n = L(e.preselectAttributeDefaults ?? {}, i);
-  return I(n) && n.skipRemembered === !0 && Jn(t, n) && !Fe(i, t.mappedEmailSha256Key) && et(
+  return v(n) && n.skipRemembered === !0 && Ir(t, n) && !We(i, t.mappedEmailSha256Key) && ct(
     n,
-    qn(e)
+    Ar(e)
   ) !== void 0;
 }
-function Ao(t, e) {
+function sa(t, e) {
   const i = t.preselectAttributeDefaults ?? {};
   return Object.keys(i).find((n) => {
     const r = i[n];
-    if (f(r) || !r.skipValues)
+    if (g(r) || !r.skipValues)
       return !1;
     const s = r.skipValues.map((o) => o.toLowerCase());
     return Object.keys(e).some((o) => {
       const a = e[o];
-      return o.toLowerCase() === n.toLowerCase() && (f(a) || typeof a == "number" || typeof a == "boolean") && s.includes(String(a).toLowerCase());
+      return o.toLowerCase() === n.toLowerCase() && (g(a) || typeof a == "number" || typeof a == "boolean") && s.includes(String(a).toLowerCase());
     });
   });
 }
-function oi(t) {
+function bi(t) {
   const e = t.getPreselectVariant();
   return e === "widened" || e === "standard" ? { variant: e } : {};
 }
-function bo(t, e, i, n) {
+function oa(t, e, i, n) {
   const r = t?.identityKeys;
   if (!t || !r?.length || !e)
     return r;
-  const s = t.preselectAttributeDefaults, o = !Hn(t.accountId) && ri(t.accountId, n) === t, a = ai(e, i).filter(
-    (c) => !(o && Zn(s?.[c]) && De(e[c]) !== void 0)
-  );
-  return a.length > 0 ? [...r, ...a] : r;
+  const s = t.preselectAttributeDefaults, o = !pr(t.accountId) && Ii(t.accountId, n) === t, a = (l) => o && (wr(s?.[l]) && !fa(l) || br(s?.[l]) && $e(e[l]) !== void 0), c = It(e, i).filter((l) => !a(l));
+  return c.length > 0 ? [...r, ...c] : r;
 }
-function wo(t, e, i) {
+function aa(t, e, i) {
   const n = t?.preselectAttributeDefaults;
   if (!n || !e)
     return;
   const r = {};
-  return ai(e, i).forEach((s) => {
-    const o = n[s], a = f(o) ? void 0 : o?.matchGroups?.find((c) => c.includes(e[s]));
+  return It(e, i).forEach((s) => {
+    const o = n[s], a = g(o) ? void 0 : o?.matchGroups?.find((c) => c.includes(e[s]));
     a && (r[s] = a);
   }), Object.keys(r).length > 0 ? r : void 0;
 }
-const Co = "none";
-function Zn(t) {
-  return !f(t) && t?.matchPaymentFamily === !0;
+const ca = "none", la = "default", ua = "other";
+function br(t) {
+  return !g(t) && t?.matchPaymentFamily === !0;
 }
-function To(t, e, i) {
-  const n = t?.preselectAttributeDefaults;
-  if (!n)
+function wr(t) {
+  return !g(t) && t?.matchUnsent === !0;
+}
+const da = /* @__PURE__ */ new Set([
+  "email",
+  "identityemail",
+  "emailsha256",
+  "hashedemail",
+  "emailmd5",
+  "phone",
+  "identityphone",
+  "mobile",
+  "mobilenumber",
+  "mobilephonenumber",
+  "mobilesha256"
+]);
+function fa(t) {
+  return da.has(t.toLowerCase().replace(/[^a-z0-9]/g, ""));
+}
+function ga(t, e, i, n) {
+  const r = t?.preselectAttributeDefaults;
+  if (!r)
     return;
-  const r = {};
-  return Object.keys(n).forEach((s) => {
-    if (!Zn(n[s]))
+  const s = {}, o = !i && n ? It(n, e) : [];
+  return Object.keys(r).forEach((a) => {
+    if (wr(r[a])) {
+      (i ? ha(e, a) : o.includes(a)) && (s[a] = i ? ua : la);
       return;
-    const o = L(e, s), a = er(e, s) || R(o), c = a ? void 0 : De(o);
-    c ? r[s] = c : a && i && (r[s] = Co);
-  }), Object.keys(r).length > 0 ? r : void 0;
+    }
+    if (!br(r[a]))
+      return;
+    const c = L(e, a), l = wi(e, a) || T(c), u = l ? void 0 : $e(c);
+    u ? s[a] = u : l && i && (s[a] = ca);
+  }), Object.keys(s).length > 0 ? s : void 0;
 }
-function ai(t, e) {
+function It(t, e) {
   return Object.keys(t).filter(
-    (i) => L(e, i) === t[i] && !er(e, i)
+    (i) => L(e, i) === t[i] && !wi(e, i)
   );
 }
-function er(t, e) {
+function wi(t, e) {
   return Object.keys(t).some(
-    (i) => i !== e && i.toLowerCase() === e.toLowerCase() && !R(t[i])
+    (i) => i !== e && i.toLowerCase() === e.toLowerCase() && !T(t[i])
   );
 }
-function tr(t, e) {
+function ha(t, e) {
+  return wi(t, e) || $t(e) && T(L(t, e)) && Object.keys(t).some(
+    (i) => i.toLowerCase() !== e.toLowerCase() && $t(i) && jn(t[i])
+  );
+}
+function Cr(t, e) {
   if (!t)
     return;
-  const i = ai(t, e).filter((n) => mo.test(n)).slice(0, yo);
+  const i = It(t, e).filter((n) => Qo.test(n)).slice(0, Zo);
   return i.length > 0 ? i.join(",") : void 0;
 }
-function ir(t) {
+function Sr(t) {
   const e = Object.keys(t.preselectAttributeDefaults ?? {});
   return [...t.attributeKeys, ...e.filter((i) => !t.attributeKeys.includes(i))];
 }
-const So = ["", "0", "[]", "{}", "false", "null"];
-function nr(t) {
-  if (R(t)) return !1;
+const pa = ["", "0", "[]", "{}", "false", "null"];
+function Tr(t) {
+  if (T(t)) return !1;
   if (Array.isArray(t)) return !0;
   const e = String(t).trim();
-  if (So.includes(e.toLowerCase())) return !1;
+  if (pa.includes(e.toLowerCase())) return !1;
   try {
     const i = JSON.parse(e);
     return !Array.isArray(i) || i.length > 0;
@@ -1241,105 +1349,105 @@ function nr(t) {
     return !0;
   }
 }
-function we(t) {
-  const e = t ? lt(t) : [];
+function ke(t) {
+  const e = t ? vt(t) : [];
   return e.length === 1 && e[0].cartUserAttribute ? e[0] : void 0;
 }
-function Lo(t) {
-  return we(t) !== void 0;
+function ma(t) {
+  return ke(t) !== void 0;
 }
-function Pt(t, e) {
-  const i = we(t)?.cartUserAttribute;
-  return f(i) && i.toLowerCase() === e.toLowerCase();
+function Ft(t, e) {
+  const i = ke(t)?.cartUserAttribute;
+  return g(i) && i.toLowerCase() === e.toLowerCase();
 }
-function Vi(t, e, i) {
-  const n = we(t)?.cartUserAttribute?.toLowerCase();
-  if (!n || i && ir(i).some((s) => s.toLowerCase() === n))
+function on(t, e, i) {
+  const n = ke(t)?.cartUserAttribute?.toLowerCase();
+  if (!n || i && Sr(i).some((s) => s.toLowerCase() === n))
     return e;
   const r = {};
   for (const [s, o] of Object.entries(e))
     s.toLowerCase() !== n && (r[s] = o);
   return r;
 }
-function rr(t, e) {
+function Lr(t, e) {
   const i = t.filteredUser?.getAllUserAttributes?.() ?? {}, n = Object.keys(i).find((r) => r.toLowerCase() === e.toLowerCase());
   return n === void 0 ? void 0 : i[n];
 }
-function sr(t) {
+function kr(t) {
   const { search: e, hash: i } = window.location, n = /^#!|^#[^?&]*\//.test(i);
-  return S(t) + e + (n ? i : "");
+  return R(t) + e + (n ? i : "");
 }
-function or(t) {
+function Rr(t) {
   try {
-    return re(f(t) ? t : JSON.stringify(t) ?? "");
+    return te(g(t) ? t : JSON.stringify(t) ?? "");
   } catch {
     return;
   }
 }
-const $ = [];
-function ko(t) {
-  const e = $[$.length - 1];
+const W = [];
+function _a(t) {
+  const e = W[W.length - 1];
   return t !== void 0 && (e === void 0 || t < e.since);
 }
-function Ro() {
+function ya() {
   try {
     return new URL(document.referrer).origin === window.location.origin ? "same_origin" : "other_origin";
   } catch {
     return "none";
   }
 }
-function Oo(t, e, i, n = i) {
-  if (!t.accountId || !ti(t))
+function va(t, e, i, n = i) {
+  if (!t.accountId || !vi(t))
     return;
-  const r = ri(t.accountId, e, n);
+  const r = Ii(t.accountId, e, n);
   if (!r)
     return;
-  const s = we(t.accountId);
+  const s = ke(t.accountId);
   if (s?.targetPageIdentifier === r.targetPageIdentifier) {
-    const c = sr(window.location.pathname);
-    c !== "/" && Ms(t.accountId, r.targetPageIdentifier, re(c));
-    const l = rr(t, s.cartUserAttribute);
-    Us(
+    const c = kr(window.location.pathname);
+    c !== "/" && fo(t.accountId, r.targetPageIdentifier, te(c));
+    const l = Lr(t, s.cartUserAttribute);
+    lo(
       t.accountId,
       r.targetPageIdentifier,
-      nr(l) ? or(l) : void 0,
+      Tr(l) ? Rr(l) : void 0,
       N(t.filteredUser)
     );
   }
-  const o = Fs(t.accountId, r.targetPageIdentifier);
-  if (!o || (ii(t) && t.isForwardingAllowed() && O(t, "arrived", "intent_arrival", {
-    ...Do(o),
-    ...No(o, i)
+  const o = co(t.accountId, r.targetPageIdentifier);
+  if (!o || (Ei(t) && t.isForwardingAllowed() && O(t, "arrived", "intent_arrival", {
+    ...Ea(o),
+    ...Aa(o, i)
   }), o.firedAt !== void 0))
     return;
   const a = o.triggeredAt !== void 0;
   O(t, "missed", "arrival_without_fire", {
     trigger_seen: a,
     identity_seen_on_trigger_path: o.identitySeenAt !== void 0,
-    has_identity: V(t.filteredUser),
+    has_identity: H(t.filteredUser),
     // Another tab's checkout caches its offers in that tab, so this arrival still misses. This tab's
     // own trigger counts too: the device marker can expire, be cleared by another tab or fail to save.
-    trigger_seen_any_tab: a || bs(t.accountId, r.targetPageIdentifier),
-    ...at(o.triggeredAt),
-    near_miss_seen: ko(o.nearMissAt),
+    trigger_seen_any_tab: a || Js(t.accountId, r.targetPageIdentifier),
+    ...ht(o.triggeredAt),
+    near_miss_seen: _a(o.nearMissAt),
     // Page memory loses the trigger record on a full navigation, so trigger_seen reads false.
-    storage: Hr() ? "page" : "device",
-    referrer: Ro()
+    storage: ms() ? "page" : "device",
+    referrer: ya()
   });
 }
-function Do(t) {
-  const e = t.intentAt === void 0 || t.intentKind === void 0 ? "none" : Uo(Date.now() - t.intentAt);
+function Ea(t) {
+  const e = t.intentAt === void 0 || t.intentKind === void 0 ? "none" : Pa(Date.now() - t.intentAt);
   return {
     intent_seen: e === "none" ? "none" : t.intentKind,
     lead: e,
     fired: t.firedAt !== void 0
   };
 }
-function No(t, e) {
-  const i = ys(e), n = t.paymentPickAt === void 0 ? -1 : Date.now() - t.paymentPickAt, r = t.paymentPick && n >= 0 && n < Xe ? t.paymentPick : "none";
+function Aa(t, e) {
+  const i = Ws(e), n = t.paymentPickAt === void 0 ? -1 : Date.now() - t.paymentPickAt, r = t.paymentPick && n >= 0 && n < nt ? t.paymentPick : "none";
   if (r === "none" && i === "absent")
     return {};
-  const s = t.firedAt === void 0 ? -1 : Date.now() - t.firedAt, o = t.paymentAtFire && s >= 0 && s < Xe ? t.paymentAtFire : "none";
+  const s = t.firedAt === void 0 ? -1 : Date.now() - t.firedAt, o = t.paymentAtFire && s >= 0 && s < nt ? t.paymentAtFire : "none";
   return {
     payment_guess: o,
     payment_pick: r,
@@ -1347,7 +1455,7 @@ function No(t, e) {
     payment_match: o !== "none" && i !== "absent" && i !== "other" ? o === i : "n/a"
   };
 }
-const Fo = [
+const Ia = [
   [1e3, "lt1s"],
   [2e3, "1s_2s"],
   [5e3, "2s_5s"],
@@ -1355,236 +1463,236 @@ const Fo = [
   [2e4, "10s_20s"],
   [6e4, "20s_60s"],
   [3e5, "60s_300s"],
-  [Xe, "300s_1800s"]
+  [nt, "300s_1800s"]
 ];
-function Uo(t) {
+function Pa(t) {
   if (t < 0)
     return "none";
-  const e = Fo.find(([i]) => t < i);
+  const e = Ia.find(([i]) => t < i);
   return e ? e[1] : "none";
 }
-const ar = {}, cr = {}, lr = {}, ci = {}, ur = {}, Ko = {}, Mo = ["commit", "wallet", "checkout_step", "frame", "cart"], xo = ["vendor", "label", "brand", "frame", "submit", "name", "api", "selector"], Vo = 512;
-function dr(t) {
+const Or = {}, Dr = {}, Nr = {}, Ci = {}, Fr = {}, ba = {}, wa = ["commit", "wallet", "checkout_step", "frame", "cart"], Ca = ["vendor", "label", "brand", "frame", "submit", "name", "api", "selector"], Sa = 512;
+function Ur(t) {
   return t === "commit" ? "intent_commit" : t === "checkout_step" ? "intent_checkout_step" : t === "cart" ? "intent_cart" : "intent_wallet";
 }
-function fr(t) {
-  return t === "intent_commit" ? cr : t === "intent_checkout_step" ? ci : t === "intent_cart" ? ur : lr;
+function Kr(t) {
+  return t === "intent_commit" ? Dr : t === "intent_checkout_step" ? Ci : t === "intent_cart" ? Fr : Nr;
 }
-const jo = 1e3;
-function Kt(t) {
+const Ta = 1e3;
+function Jt(t) {
   const e = Date.now() - t.t;
-  return e >= 0 && e < jo;
+  return e >= 0 && e < Ta;
 }
-function dt(t) {
-  return typeof t.source == "string" && xo.includes(t.source) ? t.source : void 0;
+function Pt(t) {
+  return typeof t.source == "string" && Ca.includes(t.source) ? t.source : void 0;
 }
-function gr(t) {
-  return [...new Set(j(t).map((i) => i.targetPageIdentifier))].some((i) => Rs(t, i)) ? "left" : "before_entry";
+function Mr(t) {
+  return [...new Set(V(t).map((i) => i.targetPageIdentifier))].some((i) => ro(t, i)) ? "left" : "before_entry";
 }
-const hr = 2e4;
-function $o(t) {
+const xr = 2e4;
+function La(t) {
   const e = t.pathname;
-  return typeof e == "string" && e.charAt(0) === "/" && e.length <= Vo ? S(e) : void 0;
+  return typeof e == "string" && e.charAt(0) === "/" && e.length <= Sa ? R(e) : void 0;
 }
-const Ce = /* @__PURE__ */ new Set(), Mt = /* @__PURE__ */ new Set();
-function Ee(t) {
-  if (t === cr) return "intent_commit";
-  if (t === lr) return "intent_wallet";
-  if (t === ci) return "intent_checkout_step";
-  if (t === ur) return "intent_cart";
+const De = /* @__PURE__ */ new Set(), Qt = /* @__PURE__ */ new Set();
+function ce(t) {
+  if (t === Dr) return "intent_commit";
+  if (t === Nr) return "intent_wallet";
+  if (t === Ci) return "intent_checkout_step";
+  if (t === Fr) return "intent_cart";
 }
-function Ue(t) {
-  return Ee(t) !== void 0;
+function Ge(t) {
+  return ce(t) !== void 0;
 }
-function At(t, e = Date.now()) {
-  t = S(t), $[$.length - 1]?.pathname !== t && ($.push({ pathname: t, since: e }), $.length > 8 && $.shift(), Mt.clear());
+function Ut(t, e = Date.now()) {
+  t = R(t), W[W.length - 1]?.pathname !== t && (W.push({ pathname: t, since: e }), W.length > 8 && W.shift(), Qt.clear());
 }
-function ft(t) {
-  return !t.isTargetingDisabled() && t.isForwardingAllowed() && ii(t) && t.isKitReady() && t.isPreselectionEnabled() && Ge(t.accountId);
+function bt(t) {
+  return !t.isTargetingDisabled() && t.isForwardingAllowed() && Ei(t) && t.isKitReady() && t.isPreselectionEnabled() && Ze(t.accountId);
 }
-function Ho(t, e) {
-  const i = e.kind === "cart" ? lt(t) : j(t);
-  new Set(i.map((r) => r.targetPageIdentifier)).forEach((r) => Os(t, r, e.kind, e.t));
+function ka(t, e) {
+  const i = e.kind === "cart" ? vt(t) : V(t);
+  new Set(i.map((r) => r.targetPageIdentifier)).forEach((r) => so(t, r, e.kind, e.t));
 }
-function Pe(t) {
-  return t === ar;
+function Se(t) {
+  return t === Or;
 }
-function pr(t) {
-  return ft(t) ? t.accountId : void 0;
+function Hr(t) {
+  return bt(t) ? t.accountId : void 0;
 }
-function mr(t) {
+function Vr(t) {
   const e = Date.now();
   return typeof t == "number" && Number.isFinite(t) && t <= e ? t : e;
 }
-function yr(t, e, i) {
+function $r(t, e, i) {
   if (!e) return;
-  const n = new Set(j(t).map((s) => s.targetPageIdentifier)), r = mr(i);
-  n.forEach((s) => Ds(t, s, e, r));
+  const n = new Set(V(t).map((s) => s.targetPageIdentifier)), r = Vr(i);
+  n.forEach((s) => oo(t, s, e, r));
 }
-const Wo = 1e3;
-function gt(t, e, i, n, r = {}, s = !1) {
+const Ra = 1e3;
+function wt(t, e, i, n, r = {}, s = !1) {
   const o = `${n}:${i}:${e.kind}${s ? ":wait" : ""}`;
-  if (Mt.has(o)) return;
-  Mt.add(o);
-  const a = dt(e);
+  if (Qt.has(o)) return;
+  Qt.add(o);
+  const a = Pt(e);
   O(t, "skipped", "intent_observed", {
     intent_kind: e.kind,
     intent_route: i,
     ...a ? { intent_source: a } : {},
-    has_email: xe(t, {}),
-    has_identity: V(t.filteredUser),
+    has_email: Be(t, {}),
+    has_identity: H(t.filteredUser),
     ...r
   });
 }
-function xt(t, e, i, n, r, s = !1) {
-  const o = e.accountId, a = gr(o), c = Zt(e), l = (_, k = s) => gt(e, i, a, r, { logged_in: c, ..._ ? { cause: _ } : {} }, k), u = i.kind === "cart", d = i.kind === "wallet" && !c && (s || !V(e.filteredUser));
+function Zt(t, e, i, n, r, s = !1) {
+  const o = e.accountId, a = Mr(o), c = _t(e), l = (E, k = s) => wt(e, i, a, r, { logged_in: c, ...E ? { cause: E } : {} }, k), u = i.kind === "cart", d = i.kind === "wallet" && !c && (s || !H(e.filteredUser));
   if (!u && !c && (s || l(), !d))
     return;
-  const h = u ? lt(o) : j(o).filter((_) => _.cartIntent !== !0);
-  if (h.length === 0) return l("cart_entry_only");
-  if (h.length !== 1) return l("multiple_entries");
-  if (n !== S(window.location.pathname) && !(u && Kt(i)))
+  const f = u ? vt(o) : V(o).filter((E) => E.cartIntent !== !0);
+  if (f.length === 0) return l("cart_entry_only");
+  if (f.length !== 1) return l("multiple_entries");
+  if (n !== R(window.location.pathname) && !(u && Jt(i)))
     return l("path_changed");
-  const v = h[0];
-  if (v.hosts && !v.hosts.includes(window.location.hostname) && M(o, n)?.targetPageIdentifier !== v.targetPageIdentifier)
+  const _ = f[0];
+  if (_.hosts && !_.hosts.includes(window.location.hostname) && K(o, n)?.targetPageIdentifier !== _.targetPageIdentifier)
     return l("unlisted_host", d);
-  if (!V(e.filteredUser))
-    return d && !s ? Yo(t, e, i, n, r) : l("no_valid_identity");
-  const g = dr(i.kind), m = `${g}_off_entry`, { collected: T, missingKeys: b } = fe(e, fr(g), v, !1), C = pt(e, o, v.targetPageIdentifier, T);
-  if (mi(o, v.targetPageIdentifier, C, !u))
+  if (!H(e.filteredUser))
+    return d && !s ? Da(t, e, i, n, r) : l("no_valid_identity");
+  const h = Ur(i.kind), y = `${h}_off_entry`, { collected: A, missingKeys: S } = _e(e, Kr(h), _, !1), P = Lt(e, o, _.targetPageIdentifier, A);
+  if (Oi(o, _.targetPageIdentifier, P, !u))
     return l("active_preselection");
-  if (b.length > 0) return l("missing_attribute");
-  if (!xe(e, T, v.targetPageIdentifier)) return l("no_strict_email");
-  mt(
+  if (S.length > 0) return l("missing_attribute");
+  if (!Be(e, A, _.targetPageIdentifier)) return l("no_strict_email");
+  kt(
     e,
     o,
-    v.targetPageIdentifier,
-    T,
+    _.targetPageIdentifier,
+    A,
     "intent",
-    Ke(m, v),
-    g,
-    dt(i),
+    Ye(y, _),
+    h,
+    Pt(i),
     { route: a, loggedIn: c, requireLogin: !u && !d }
   );
 }
-function Go(t, e, i, n, r) {
-  const s = (c) => gt(t, e, "entry", r, { cause: c });
-  if (!V(t.filteredUser)) return s("no_valid_identity");
-  const { collected: o, missingKeys: a } = fe(t, ci, i, !1);
+function Oa(t, e, i, n, r) {
+  const s = (c) => wt(t, e, "entry", r, { cause: c });
+  if (!H(t.filteredUser)) return s("no_valid_identity");
+  const { collected: o, missingKeys: a } = _e(t, Ci, i, !1);
   if (a.length > 0) return s("missing_attribute");
-  if (!xe(t, o, i.targetPageIdentifier)) return s("no_strict_email");
-  mt(
+  if (!Be(t, o, i.targetPageIdentifier)) return s("no_strict_email");
+  kt(
     t,
     t.accountId,
     i.targetPageIdentifier,
     o,
     "intent",
-    Ke("intent_checkout_step", i, n),
+    Ye("intent_checkout_step", i, n),
     "intent_checkout_step",
-    dt(e),
-    { route: "entry", loggedIn: Zt(t), requireLogin: !1 }
+    Pt(e),
+    { route: "entry", loggedIn: _t(t), requireLogin: !1 }
   );
 }
-function Yo(t, e, i, n, r) {
-  _r(t);
+function Da(t, e, i, n, r) {
+  jr(t);
   const s = () => {
     t.identityWait = void 0;
     const a = e.getCurrentHost();
-    ft(a) && vr(a, o);
+    bt(a) && Wr(a, o);
   }, o = {
     signal: i,
     clickPathname: n,
     visitKey: r,
-    route: $[$.length - 1],
-    timer: setTimeout(s, Math.max(0, i.t + hr - Date.now()))
+    route: W[W.length - 1],
+    timer: setTimeout(s, Math.max(0, i.t + xr - Date.now()))
   };
   t.identityWait = o;
 }
-function _r(t) {
+function jr(t) {
   t.identityWait && clearTimeout(t.identityWait.timer), t.identityWait = void 0;
 }
-function vr(t, e) {
-  const i = gr(t.accountId), n = { logged_in: Zt(t), cause: "identity_wait_expired" };
-  gt(t, e.signal, i, e.visitKey, n, !0);
+function Wr(t, e) {
+  const i = Mr(t.accountId), n = { logged_in: _t(t), cause: "identity_wait_expired" };
+  wt(t, e.signal, i, e.visitKey, n, !0);
 }
-function Bo(t, e) {
+function Na(t, e) {
   const i = t.identityWait;
-  if (!i || !V(e.filteredUser) || (_r(t), !ft(e))) return;
+  if (!i || !H(e.filteredUser) || (jr(t), !bt(e))) return;
   if (O(e, "identity_arrived", "pending_identity", {
     intent_kind: i.signal.kind,
-    ...at(i.signal.t)
-  }), $[$.length - 1] !== i.route || i.clickPathname !== S(window.location.pathname) || Date.now() - i.signal.t >= hr) return vr(e, i);
-  xt(t, e, i.signal, i.clickPathname, i.visitKey, !0);
+    ...ht(i.signal.t)
+  }), W[W.length - 1] !== i.route || i.clickPathname !== R(window.location.pathname) || Date.now() - i.signal.t >= xr) return Wr(e, i);
+  Zt(t, e, i.signal, i.clickPathname, i.visitKey, !0);
 }
-function zo(t, e, i) {
-  if (!i || !Mo.includes(i.kind) || typeof i.t != "number" || !Number.isFinite(i.t))
+function Fa(t, e, i) {
+  if (!i || !wa.includes(i.kind) || typeof i.t != "number" || !Number.isFinite(i.t))
     return;
   const n = `${i.kind}:${i.t}${i.adds === !0 ? ":adds" : ""}`;
-  if (Ce.has(n) || (Ce.add(n), Ce.size > 4096 && Ce.delete(Ce.values().next().value), !ft(e)) || i.kind === "cart" && lt(e.accountId).length === 0) return;
-  Ho(e.accountId, i);
+  if (De.has(n) || (De.add(n), De.size > 4096 && De.delete(De.values().next().value), !bt(e)) || i.kind === "cart" && vt(e.accountId).length === 0) return;
+  ka(e.accountId, i);
   const r = N(e.filteredUser);
-  i.kind === "cart" && i.adds === !0 && r !== null && we(e.accountId) && ws(e.accountId, i.t, r);
-  const s = [...$].reverse().find((_) => _.since <= i.t), o = $o(i) ?? s?.pathname;
+  i.kind === "cart" && i.adds === !0 && r !== null && ke(e.accountId) && Qs(e.accountId, i.t, r);
+  const s = [...W].reverse().find((E) => E.since <= i.t), o = La(i) ?? s?.pathname;
   if (!o) return;
-  const a = s && s.pathname === o ? s.since : 0, c = `${o}:${a}`, l = i.kind === "cart", u = i.kind === "commit" || i.kind === "wallet" || l, d = M(e.accountId, o);
+  const a = s && s.pathname === o ? s.since : 0, c = `${o}:${a}`, l = i.kind === "cart", u = i.kind === "commit" || i.kind === "wallet" || l, d = K(e.accountId, o);
   if (!d || (l ? d.cartIntent !== !0 : d.cartIntent === !0)) {
-    u && xt(t, e, i, o, c);
+    u && Zt(t, e, i, o, c);
     return;
   }
-  const h = window.location.pathname, v = o === S(h);
-  if (l && !v && Kt(i)) {
-    xt(t, e, i, o, c);
+  const f = window.location.pathname, _ = o === R(f);
+  if (l && !_ && Jt(i)) {
+    Zt(t, e, i, o, c);
     return;
   }
-  const g = i.kind === "checkout_step" && d.checkoutStepIntent === !0;
-  if (g && !v && Kt(i)) {
-    Go(e, i, d, o, c);
+  const h = i.kind === "checkout_step" && d.checkoutStepIntent === !0;
+  if (h && !_ && Jt(i)) {
+    Oa(e, i, d, o, c);
     return;
   }
-  if (!(u || g) || !v) {
-    gt(e, i, "entry", c);
+  if (!(u || h) || !_) {
+    wt(e, i, "entry", c);
     return;
   }
-  t.intentSource = dt(i);
-  const m = dr(i.kind), T = (_) => (t.latestIntentFire = l ? void 0 : { pathname: S(h), t: i.t, userId: N(e.filteredUser), refire: _ }, _), b = t.scheduledDispatch;
-  if (b && S(b.pathname) === S(h)) {
-    ui(t), T((_) => Lr(t, _, b, "intent_released", m))(e);
+  t.intentSource = Pt(i);
+  const y = Ur(i.kind), A = (E) => (t.latestIntentFire = l ? void 0 : { pathname: R(f), t: i.t, userId: N(e.filteredUser), refire: E }, E), S = t.scheduledDispatch;
+  if (S && R(S.pathname) === R(f)) {
+    Ti(t), A((E) => Ni(t, E, S, "intent_released", y))(e);
     return;
   }
-  const C = t.pending.find(
-    (_) => S(_.pathname) === S(h)
+  const P = t.pending.find(
+    (E) => R(E.pathname) === R(f)
   );
-  if (C) {
-    C.intentSeen = m, C.lateRefire = void 0;
-    const { event: _, triggeringUserId: k, triggeredAt: w } = C, y = T(
-      (E) => Ae(t, E, _, h, k, w, m)
+  if (P) {
+    P.intentSeen = y, P.lateRefire = void 0;
+    const { event: E, triggeringUserId: k, triggeredAt: D } = P, m = A(
+      (b) => Te(t, b, E, f, k, D, y)
     );
-    C.waitingFor === "intent" && (t.pending = t.pending.filter((E) => E !== C), y(e));
+    P.waitingFor === "intent" && (t.pending = t.pending.filter((b) => b !== P), m(e));
     return;
   }
-  T(
-    (_) => Ae(t, _, fr(m), h, void 0, i.t)
+  A(
+    (E) => Te(t, E, Kr(y), f, void 0, i.t)
   )(e);
 }
-const ht = 4, Xo = ["Auto Button Click", "Auto Link Click"], qo = ["is_auto_button_click", "is_auto_link_click"];
-function tt(t) {
-  return t.EventDataType === ht && Xo.includes(t.EventName ?? "") || qo.some((e) => String(t.EventAttributes?.[e]) === "true");
+const Ct = 4, Ua = ["Auto Button Click", "Auto Link Click"], Ka = ["is_auto_button_click", "is_auto_link_click"];
+function lt(t) {
+  return t.EventDataType === Ct && Ua.includes(t.EventName ?? "") || Ka.some((e) => String(t.EventAttributes?.[e]) === "true");
 }
-function Jo(t, e) {
-  const i = tt(e) ? pr(t) : void 0;
-  i && yr(
+function Ma(t, e) {
+  const i = lt(e) ? Hr(t) : void 0;
+  i && $r(
     i,
-    hs(e.EventAttributes),
+    Vs(e.EventAttributes),
     e.Timestamp
   );
 }
-function Qo(t, e, i) {
-  const n = pr(e);
+function xa(t, e, i) {
+  const n = Hr(e);
   if (!n) return;
-  const r = ps(i), s = Zo(t, e, n, r, i?.t);
-  yr(n, r, i?.t), s && (t.latestIntentFire = void 0, Er(t, !0, () => s.refire(e)));
+  const r = $s(i), s = Ha(t, e, n, r, i?.t);
+  $r(n, r, i?.t), s && (t.latestIntentFire = void 0, Gr(t, !0, () => s.refire(e)));
 }
-function Er(t, e, i) {
+function Gr(t, e, i) {
   const n = t.lateRefire;
   t.lateRefire = e;
   try {
@@ -1593,267 +1701,346 @@ function Er(t, e, i) {
     t.lateRefire = n;
   }
 }
-function Zo(t, e, i, n, r) {
+function Ha(t, e, i, n, r) {
   const s = t.latestIntentFire;
   if (!s || !n) return;
-  const o = mr(r) - s.t, a = S(window.location.pathname);
-  if (o < 0 || o > Wo || a !== s.pathname || N(e.filteredUser) !== s.userId) return;
-  const l = t.pending.some((u) => S(u.pathname) === a) || t.scheduledDispatch !== void 0 && S(t.scheduledDispatch.pathname) === a ? void 0 : M(i, a);
-  if (!(!l || l.cartIntent === !0 || !kt(i, l.targetPageIdentifier)))
-    return ea(l, Ns(i, l.targetPageIdentifier), n) ? s : void 0;
+  const o = Vr(r) - s.t, a = R(window.location.pathname);
+  if (o < 0 || o > Ra || a !== s.pathname || N(e.filteredUser) !== s.userId) return;
+  const l = t.pending.some((u) => R(u.pathname) === a) || t.scheduledDispatch !== void 0 && R(t.scheduledDispatch.pathname) === a ? void 0 : K(i, a);
+  if (!(!l || l.cartIntent === !0 || !Wt(i, l.targetPageIdentifier)))
+    return Va(l, ao(i, l.targetPageIdentifier), n) ? s : void 0;
 }
-function ea(t, e, i) {
+function Va(t, e, i) {
   if (e === i) return !1;
   const n = Object.values(t.preselectAttributeDefaults ?? {}).some(
-    (o) => I(o) && o.byPaymentPick !== void 0 && et(o, e) !== et(o, i)
-  ), r = t.targetPageIdentifierAttribute === void 0 ? t.alternateTargetPageIdentifiers : void 0, s = (o) => (r ? Bn(r, o) : void 0) ?? t.targetPageIdentifier;
+    (o) => v(o) && o.byPaymentPick !== void 0 && ct(o, e) !== ct(o, i)
+  ), r = t.targetPageIdentifierAttribute === void 0 ? t.alternateTargetPageIdentifiers : void 0, s = (o) => (r ? yr(r, o) : void 0) ?? t.targetPageIdentifier;
   return n || s(e) !== s(i);
 }
-function ue(t, e) {
-  return e.EventDataType === ht && f(e.EventName) && !tt(e) && (t.triggerEventNames ?? []).includes(e.EventName);
+function pe(t, e) {
+  return e.EventDataType === Ct && g(e.EventName) && !lt(e) && (t.triggerEventNames ?? []).includes(e.EventName);
 }
-const Ir = "rokt.preselecttrigger", it = "preselectFormEmail", Vt = "preselectBoundUser", jt = "preselectEntry";
-function Ke(t, e, i) {
-  const n = (i !== void 0 ? jn(e, i) : void 0) ?? e.pathname;
+const Yr = "rokt.preselecttrigger", ut = "preselectFormEmail", ei = "preselectSessionEmail", ti = "preselectBoundUser", ii = "preselectEntry";
+function Ye(t, e, i) {
+  const n = (i !== void 0 ? gr(e, i) : void 0) ?? e.pathname;
   return `${t}|${n}`;
 }
-function ta(t) {
+function $a(t, e) {
   if (!t)
     return;
-  const e = j(t), i = [...new Set(e.flatMap((r) => r.intentSelectors?.commit ?? []))], n = [...new Set(e.flatMap((r) => r.intentSelectors?.checkoutStep ?? []))];
-  if (!(i.length === 0 && n.length === 0))
+  const i = V(t), n = K(t, e), r = n?.intentLabels?.commit, s = [...new Set(i.flatMap((a) => a.intentSelectors?.commit ?? []))], o = [...new Set(i.flatMap((a) => a.intentSelectors?.checkoutStep ?? []))];
+  if (!(s.length === 0 && o.length === 0 && !r))
     return {
-      ...i.length > 0 ? { commit: i } : {},
-      ...n.length > 0 ? { checkout_step: n } : {}
+      ...s.length > 0 ? { commit: s } : {},
+      ...o.length > 0 ? { checkout_step: o } : {},
+      ...r ? { commit_labels: r } : {},
+      ...r && n?.checkoutStepIntent === !0 ? { step_beats_commit_labels: !0 } : {}
     };
 }
-function ia(t, e, i = window.location.pathname) {
-  if (t.pending.some((r) => r.pathname === i && !Pe(r.event)))
+function ja(t, e, i = window.location.pathname) {
+  if (t.pending.some((r) => r.pathname === i && !Se(r.event)))
     return;
   const n = t.scheduledDispatch;
-  n && n.pathname === i && !Pe(n.event) || Ae(t, e, ar, i);
+  n && n.pathname === i && !Se(n.event) || Te(t, e, Or, i);
 }
-function na(t, e) {
-  return !t || !f(e) ? !1 : j(t).some((i) => (i.triggerEventNames ?? []).includes(e));
+function Wa(t, e) {
+  return !t || !g(e) ? !1 : V(t).some((i) => (i.triggerEventNames ?? []).includes(e));
 }
-function nt(t) {
-  return !Pe(t) && !Ue(t) && t.EventDataType !== ht;
+function xe(t) {
+  return !Se(t) && !Ge(t) && t.EventDataType !== Ct;
 }
-function ra(t, e) {
+function Ga(t, e) {
   const i = t.scheduledDispatch;
-  return i && i.pathname === e && nt(i.event) ? !0 : t.pending.some((n) => n.pathname === e && nt(n.event));
+  return i && i.pathname === e && xe(i.event) ? !0 : t.pending.some((n) => n.pathname === e && xe(n.event));
 }
-function li(t, e, i, n) {
-  const r = i?.alternateTargetPageIdentifiers ? Ie(i, n) : void 0;
-  return Zr(
+function Si(t, e, i, n) {
+  const r = i?.alternateTargetPageIdentifiers ? Ce(i, n) : void 0;
+  return Cs(
     t,
     r !== void 0 && r !== i?.targetPageIdentifier ? `${e}@${r}` : e
   );
 }
-function sa(t, e, i, n) {
-  if (!t.isKitReady() || !t.isPreselectionEnabled() || !gi(t, i))
+function Ya(t, e, i, n) {
+  if (!t.isKitReady() || !t.isPreselectionEnabled() || !ki(t, i))
     return "waits";
-  const { collected: r, missingKeys: s } = fe(t, e, i);
+  const { collected: r, missingKeys: s } = _e(t, e, i);
   if (s.length > 0)
     return "waits";
-  const o = t.accountId || "", a = ve(
-    li(o, S(n), i, r)
+  const o = t.accountId || "", a = we(
+    Si(o, R(n), i, r)
   );
   if (!a)
     return "now";
-  const c = pt(t, o, i.targetPageIdentifier, r);
-  return a.byEvent || pi(a.attributesDigest, c) ? "skipped" : "now";
+  const c = Lt(t, o, i.targetPageIdentifier, r);
+  return a.byEvent || Ri(a.attributesDigest, c) ? "skipped" : "now";
 }
-function oa(t, e, i) {
+function Ba(t, e, i) {
   t.pending = t.pending.filter((r) => r.pathname !== i);
-  const n = e.accountId ? Jt(e.accountId) : null;
-  e.accountId && n && n.pathname === i && le(e.accountId);
+  const n = e.accountId ? hi(e.accountId) : null;
+  e.accountId && n && n.pathname === i && he(e.accountId);
 }
-function aa(t, e, i, n = window.location.pathname) {
-  const r = M(e.accountId, n);
-  if (!r || !ue(r, i))
+function za(t, e, i, n = window.location.pathname) {
+  const r = K(e.accountId, n);
+  if (!r || !pe(r, i))
     return;
-  const s = sa(e, i, r, n);
+  const s = Ya(e, i, r, n);
   if (s === "now")
-    oa(t, e, n);
-  else if (ra(t, n) || s === "skipped" && t.scheduledDispatch?.pathname === n)
+    Ba(t, e, n);
+  else if (Ga(t, n) || s === "skipped" && t.scheduledDispatch?.pathname === n)
     return;
-  Ae(t, e, i, n);
+  Te(t, e, i, n);
 }
-function ca(t, e) {
-  return t ? j(t).some((i) => i.attributeKeys.includes(e)) : !1;
+function Xa(t, e) {
+  return t ? V(t).some((i) => i.attributeKeys.includes(e)) : !1;
 }
-function la() {
+function qa() {
   return { pending: [] };
 }
-function ui(t) {
+function Ti(t) {
   if (t.dispatchTimer === void 0)
     return;
   const e = t.scheduledDispatch;
   return clearTimeout(t.dispatchTimer), t.dispatchTimer = void 0, t.scheduledDispatch = void 0, e;
 }
-function ua(t, e) {
+function Br(t, e) {
   return t === void 0 ? e : e === void 0 ? t : Math.min(t, e);
 }
-function ji(t) {
-  return Pe(t) ? 0 : Ue(t) || t.EventDataType === ht ? 2 : 1;
+function Ie(t) {
+  return Se(t) ? 0 : Ge(t) || t.EventDataType === Ct ? 2 : 1;
 }
-function da(t, e) {
-  const i = M(t.accountId, e.pathname);
-  return !!i && fe(t, e.event, i).missingKeys.length > 0;
+function zr(t, e) {
+  const i = K(t.accountId, e.pathname);
+  return !!i && _e(t, e.event, i).missingKeys.length > 0;
 }
-function Pr(t, e, i, n) {
+function Xr(t, e, i, n) {
   const r = t.pending.find((s) => s.pathname === n);
-  return !!r && ji(i) < ji(r.event) && !(nt(i) && da(e, r));
+  return !!r && Ie(i) < Ie(r.event) && !(xe(i) && zr(e, r));
 }
-function se(t, e, i) {
+function Ja(t, e, i) {
+  const n = t.scheduledDispatch;
+  if (n?.pathname === i.pathname && (i.triggeringUserId === void 0 || i.triggeringUserId === n.heldForUserId) && (Ie(i.event) <= Ie(n.event) || xe(n.event) && zr(e, i))) {
+    n.triggeredAt = Math.min(n.triggeredAt, i.triggeredAt ?? n.triggeredAt), n.intentSeen ?? (n.intentSeen = i.intentSeen ?? ce(i.event));
+    return;
+  }
+  const r = t.pending.findIndex((o) => o.pathname === i.pathname), s = t.pending[r];
+  if (!s || Ie(i.event) > Ie(s.event)) {
+    oe(t, e, i);
+    return;
+  }
+  t.pending[r] = {
+    ...s,
+    triggeredAt: Br(s.triggeredAt, i.triggeredAt),
+    intentSeen: s.intentSeen ?? i.intentSeen ?? ce(i.event)
+  };
+}
+function oe(t, e, i) {
   const n = t.pending.findIndex((r) => r.pathname === i.pathname);
   if (n >= 0) {
-    if (Pr(t, e, i.event, i.pathname))
+    if (Xr(t, e, i.event, i.pathname))
       return;
     const r = t.pending[n];
     t.pending[n] = {
       ...i,
-      triggeredAt: ua(r.triggeredAt, i.triggeredAt),
-      intentSeen: i.intentSeen ?? r.intentSeen ?? Ee(r.event),
+      triggeredAt: Br(r.triggeredAt, i.triggeredAt),
+      intentSeen: i.intentSeen ?? r.intentSeen ?? ce(r.event),
       ...t.lateRefire || r.lateRefire ? { lateRefire: !0 } : {}
     };
     return;
   }
   t.pending.push(t.lateRefire ? { ...i, lateRefire: !0 } : i);
 }
-function Me(t) {
-  return t.attributeKeys.find((e) => e.toLowerCase() === "email");
+function fe(t) {
+  const e = t.attributeKeys;
+  return e.find((i) => i.toLowerCase() === "email") ?? (t.readEmailInput === !0 ? e.find((i) => i.toLowerCase() === ir) : void 0);
 }
-function di(t, e, i = {}, n = () => !0) {
-  const r = e.toLowerCase(), s = new Set(
-    [e, "emailsha256", t.mappedEmailSha256Key].filter((c) => f(c) && c !== "").flatMap((c) => [c.toLowerCase(), c.toLowerCase() + ni])
-  ), o = t.getCurrentUser();
-  return [
+function St(t) {
+  return t.toLowerCase() === ir;
+}
+function He(t) {
+  const e = N(t.filteredUser);
+  return e === null ? null : `${e}:${_t(t)}`;
+}
+function Qa(t) {
+  _o(He(t), t.formEmailOwner);
+}
+function Li(t, e, i = {}, n = () => !0, r = !0) {
+  const s = e.toLowerCase(), o = new Set(
+    [e, "email", "emailsha256", t.mappedEmailSha256Key].filter((u) => g(u) && u !== "").flatMap((u) => [u.toLowerCase(), u.toLowerCase() + Ai])
+  ), a = t.getCurrentUser(), c = { ...t.getLocalSessionAttributes() };
+  return r || delete c[e], [
     i,
     t.userAttributes,
     t.filteredUser?.getAllUserAttributes?.() ?? {},
     t.getUserIdentities(),
-    o?.getAllUserAttributes?.() ?? {},
-    o?.getUserIdentities?.().userIdentities ?? {}
+    a?.getAllUserAttributes?.() ?? {},
+    a?.getUserIdentities?.().userIdentities ?? {},
+    c
   ].some(
-    (c) => Object.keys(c).some((l) => {
-      const u = l.toLowerCase(), d = L(c, l);
-      return s.has(u) && !R(d) && (u !== r || n(d));
+    (u) => Object.keys(u).some((d) => {
+      const f = d.toLowerCase(), _ = L(u, d);
+      return o.has(f) && !T(_) && (f !== s || n(_));
     })
   );
 }
-function Ar(t) {
-  return (e) => !f(e) || !Nn(e) && (t === void 0 || e.trim().toLowerCase() !== t.toLowerCase());
+function qr(t) {
+  return (e) => !g(e) || !er(e) && (t === void 0 || e.trim().toLowerCase() !== t.toLowerCase());
 }
-function xe(t, e, i) {
-  return Gn(t.getOutgoingAttributes(e, i), t.mappedEmailSha256Key);
+function Be(t, e, i) {
+  return _r(t.getOutgoingAttributes(e, i), t.mappedEmailSha256Key);
 }
-function fi(t, e, i, n = {}, r) {
-  return e.readEmailInput !== !0 ? "read_disabled" : $n(e, window.location.pathname) ? !t.isForwardingAllowed() || !t.isPreselectionPrivacyAllowed() || t.isTargetingDisabled() ? "privacy_blocked" : t.isEmailIdentityFiltered() ? "email_filtered" : di(t, i, n, r) ? "partner_email" : void 0 : "off_route";
+function ze(t, e, i, n = {}, r) {
+  return e.readEmailInput !== !0 ? "read_disabled" : hr(e, window.location.pathname) ? !t.isForwardingAllowed() || !t.isPreselectionPrivacyAllowed() || t.isTargetingDisabled() ? (nr(t.formEmailOwner), "privacy_blocked") : t.isEmailIdentityFiltered() ? "email_filtered" : Li(t, i, n, r) ? "partner_email" : void 0 : "off_route";
 }
-function fa(t, e, i, n) {
-  const r = fi(t, e, i, n.EventAttributes ?? {});
+function Za(t, e, i, n) {
+  const r = ze(t, e, i, n.EventAttributes ?? {});
   if (r) return r;
-  const { emails: s, ambiguous: o, unfilled: a } = Fn(!0);
-  return s.size > 1 || o ? "multiple_emails" : a ?? "no_field";
+  const { emails: s, ambiguous: o, unfilled: a } = tr(!0);
+  return s.size > 1 || o ? "multiple_emails" : s.size === 1 && St(i) ? "unhashed" : a ?? "no_field";
 }
-function ga(t, e, i) {
-  const n = window.location.pathname, r = M(e.accountId, n), s = r && Me(r);
-  return !!s && t.pending.some(
-    (o) => o.pathname === n && !fi(e, r, s, o.event.EventAttributes ?? {})
-  ) && i.isTrusted === !0 && Vs(i.target);
+function ec(t, e, i) {
+  const n = window.location.pathname, r = K(e.accountId, n), s = r && fe(r);
+  return !!s && ni(t, n).length > 0 && ni(t, n).every(
+    (o) => !ze(e, r, s, o.event.EventAttributes ?? {})
+  ) && i.isTrusted === !0 && Zn(i.target);
 }
-function br(t, e, i, n) {
-  const r = Me(e);
+function ni(t, e) {
+  return [...t.scheduledDispatch?.pathname === e ? [t.scheduledDispatch] : [], ...t.pending.filter((n) => n.pathname === e)];
+}
+function Jr(t, e, i, n) {
+  const r = fe(e);
   if (!r) return;
-  const s = L(i, r), o = !R(s), a = n.EventAttributes ?? {};
-  if (o && !(f(s) && Nn(s)) || fi(t, e, r, a, o ? Ar() : void 0))
+  const s = St(r), o = L(i, r), a = !T(o), c = n.EventAttributes ?? {};
+  if (
+    // A partner's hash never looks like an email, so it would read as malformed: it is never replaced.
+    a && (s || !(g(o) && er(o))) || ze(t, e, r, c, a ? qr() : void 0)
+  )
     return;
-  const c = Hs();
-  if (c)
-    return i[r] = c, { key: r, replaced: o };
+  const l = mi(), u = l && s ? _i(l, He(t), t.formEmailOwner) : l;
+  if (u)
+    return i[r] = u, { key: r, replaced: a };
 }
-function gi(t, e) {
-  const i = Me(e);
-  return V(t.filteredUser) || e.readEmailInput === !0 && !!i && hi(t, e, {}).includes(i);
+function tc(t, e, i, n) {
+  const r = window.location.pathname, s = K(e.accountId, r), o = s && fe(s), a = e.hashSha256, c = He(e), l = (f) => {
+    if (f.isKitReady() && !f.isPreselectionEnabled()) return !1;
+    const _ = ni(t, r), h = (y) => ze(f, s, o, y);
+    return _.length === 0 ? !h() : _.every((y) => !h(y.event.EventAttributes ?? {}));
+  };
+  if (!o || !St(o) || !a || i.isTrusted !== !0 || !l(e) || !Zn(i.target))
+    return !1;
+  const u = mi();
+  return !!u && yo(u, c, a, { keep: () => {
+    const f = e.getCurrentHost();
+    return He(f) === c && l(f);
+  }, onHashed: n }, e.formEmailOwner);
 }
-function wr(t, e) {
-  const i = Re(t.filteredUser), n = t.getCurrentUser(), r = Re(n), s = N(t.filteredUser), o = N(n), a = [...e.identityKeys ?? [], "email", "emailsha256"];
+function ic(t, e, i, n) {
+  if (!St(e)) return !0;
+  const r = K(t.accountId, window.location.pathname);
+  if (!r || r !== n || ze(t, r, e)) return !1;
+  const s = mi();
+  return !!s && _i(s, He(t), t.formEmailOwner) === i;
+}
+function ki(t, e) {
+  const i = fe(e);
+  return H(t.filteredUser) || e.readEmailInput === !0 && !!i && Tt(t, e, {}).includes(i);
+}
+function Qr(t, e) {
+  const i = Me(t.filteredUser), n = t.getCurrentUser(), r = Me(n), s = N(t.filteredUser), o = N(n), a = [...e.identityKeys ?? [], "email", "emailsha256"];
   t.mappedEmailSha256Key && a.push(t.mappedEmailSha256Key);
-  const c = new Set(a.map((h) => h.toLowerCase())), l = n?.getAllUserAttributes?.() ?? {}, u = [t.userAttributes, l].some(
-    (h) => Object.entries(h).some(
-      ([v, g]) => c.has(v.toLowerCase()) && f(g) && g.length > 0
+  const c = new Set(a.map((f) => f.toLowerCase())), l = n?.getAllUserAttributes?.() ?? {}, u = [t.userAttributes, l].some(
+    (f) => Object.entries(f).some(
+      ([_, h]) => c.has(_.toLowerCase()) && g(h) && h.length > 0
     )
   );
   let d = "no_identities";
   return t.filteredUser ? o !== null && s !== o ? d = "mpid_mismatch" : r.length > 0 && (d = "kit_user_lacks_identities") : d = "no_filtered_user", {
     identity_reason: d,
-    kit_identity_types: Qe(i),
-    current_identity_types: Qe(r),
+    kit_identity_types: ot(i),
+    current_identity_types: ot(r),
     mpid_match: o === null ? "unknown" : s === o,
     identity_attribute_present: u
   };
 }
-function hi(t, e, i) {
-  const n = zn(t) ? e.widenedOptionalAttributeKeys ?? [] : [], r = new Set(
+function Tt(t, e, i) {
+  const n = vr(t) ? e.widenedOptionalAttributeKeys ?? [] : [], r = new Set(
     [...e.optionalAttributeKeys ?? [], ...n].map((o) => o.toLowerCase())
-  ), s = ut(t, e, i);
+  ), s = At(t, e, i);
   return e.attributeKeys.filter(
-    (o) => !r.has(o.toLowerCase()) && R(L(i, o)) && L(s, o) === void 0
+    (o) => !r.has(o.toLowerCase()) && T(L(i, o)) && L(s, o) === void 0
   );
 }
-function fe(t, e, i, n = !0) {
-  const r = Vr(
+function _e(t, e, i, n = !0) {
+  const r = gs(
     t.filteredUser?.getAllUserAttributes?.() || {},
     t.perCallMappedNames
   ), s = new Set(i.identityKeys ?? []);
   let o;
   const a = {};
   for (const d of i.attributeKeys) {
-    const h = t.getEventAttributeValue(e, d), v = L(t.userAttributes, d);
-    let g = !R(h) || Qn(t, i, d) ? h : R(v) ? L(r, d) : v;
-    if (R(g) && s.has(d)) {
+    const f = t.getEventAttributeValue(e, d), _ = L(t.userAttributes, d);
+    let h = !T(f) || Pr(t, i, d) ? f : T(_) ? L(r, d) : _;
+    if (T(h) && s.has(d)) {
       o || (o = t.getUserIdentities());
-      const m = L(o, d);
-      g = f(m) && m !== "" ? m : void 0;
+      const y = L(o, d);
+      h = g(y) && y !== "" ? y : void 0;
     }
-    R(g) || (a[d] = g);
+    T(h) || (a[d] = h);
   }
   const c = i.targetPageIdentifierAttribute;
   if (c !== void 0) {
-    const d = [e.EventAttributes ?? {}, t.userAttributes, r].map((h) => Yn(h, c)).find((h) => !R(h));
+    const d = [e.EventAttributes ?? {}, t.userAttributes, r].map((f) => Et(f, c)).find((f) => !T(f));
     if (d !== void 0) {
-      const h = c.toLowerCase(), v = Object.keys(a).filter((g) => g.toLowerCase() === h);
-      for (const g of v.length > 0 ? v : [c])
-        a[g] = d;
+      const f = c.toLowerCase(), _ = Object.keys(a).filter((h) => h.toLowerCase() === f);
+      for (const h of _.length > 0 ? _ : [c])
+        a[h] = d;
     }
   }
   const l = e.EventAttributes ?? {};
   for (const d of Object.keys(i.preselectAttributeDefaults ?? {})) {
-    if (!R(t.getEventAttributeValue(e, d)))
+    if (!T(t.getEventAttributeValue(e, d)))
       continue;
-    const h = Object.keys(l).find(
-      (v) => v.toLowerCase() === d.toLowerCase() && !R(l[v])
+    const f = Object.keys(l).find(
+      (_) => _.toLowerCase() === d.toLowerCase() && !T(l[_])
     );
-    h !== void 0 && (a[h] = l[h]);
+    f !== void 0 && (a[f] = l[f]);
   }
-  const u = n ? br(t, i, a, e) : void 0;
+  const u = n ? Jr(t, i, a, e) : void 0;
   return {
     collected: a,
-    missingKeys: hi(t, i, a),
+    missingKeys: Zr(t, i, a),
     formEmail: u
   };
 }
-const Cr = /* @__PURE__ */ new WeakMap();
-function ha(t) {
-  return Cr.get(t);
+function Zr(t, e, i) {
+  const n = { ...i };
+  return ri(e, n, t.getLocalSessionAttributes()), Tt(t, e, n);
 }
-function pa(t, e, i) {
-  i && Cr.set(e, i);
+function nc(t, e, i, n) {
+  return e ? Tt(t, e, i).includes(n) : T(L(i, n));
+}
+function rc(t, e, i) {
+  const n = e.readEmailInput === !0 ? fe(e) : void 0;
+  return n && Tt(t, e, i).includes(n) && !T(Et(t.getLocalSessionAttributes(), n)) ? n : void 0;
+}
+function ri(t, e, i, n = !1) {
+  const r = t?.readEmailInput === !0 ? fe(t) : void 0;
+  if (!r || !n && !T(L(e, r))) return;
+  const s = Et(i, r);
+  T(s) || (e[r] = s);
+}
+const es = /* @__PURE__ */ new WeakMap();
+function sc(t) {
+  return es.get(t);
+}
+const ts = /* @__PURE__ */ new WeakMap();
+function oc(t) {
+  return ts.get(t);
+}
+function ac(t, e, i) {
+  i && es.set(e, i);
   const n = (s) => {
     i?.();
-    const o = e[it] ? "redacted" : s instanceof Error ? s.message : String(s);
+    const o = e[ut] ? "redacted" : s instanceof Error ? s.message : String(s);
     t.log({
       message: `Rokt Kit: Preselect selectPlacements call failed: ${o}`,
       code: "PRESELECT_DISPATCH_FAILED"
@@ -1868,12 +2055,12 @@ function pa(t, e, i) {
   }
   Promise.resolve(r).catch(n);
 }
-const $i = /* @__PURE__ */ new Map(), Hi = /* @__PURE__ */ new Map();
-function Wi(t, e, i) {
+const an = /* @__PURE__ */ new Map(), cn = /* @__PURE__ */ new Map();
+function ln(t, e, i) {
   const n = t.get(e), r = { previous: i, earlier: n };
   return n && (n.later = r), t.set(e, r), r;
 }
-function Gi(t, e, i, n) {
+function un(t, e, i, n) {
   const { earlier: r, later: s } = i;
   if (s) {
     s.previous = i.previous, s.earlier = r, r && (r.later = s);
@@ -1881,121 +2068,122 @@ function Gi(t, e, i, n) {
   }
   n(i.previous), r && (r.later = void 0), t.get(e) === i && (r ? t.set(e, r) : t.delete(e));
 }
-function pt(t, e, i, n) {
+function Lt(t, e, i, n) {
   try {
-    const r = Ze(e, i), s = r ? ut(t, r, n) : void 0, o = Ut(n, s), a = t.getOutgoingAttributes(n, i), c = Object.keys(a).sort().filter((y) => Fe(y, t.mappedEmailSha256Key) && !R(L(a, y))), l = (y) => po(y, t.mappedEmailSha256Key), u = [...new Set(c.filter(l).map((y) => y.toLowerCase()))].sort().map((y) => [y, !0]), d = [
-      ...c.filter((y) => !l(y)).map((y) => [y, L(a, y)]),
+    const r = at(e, i), s = r ? At(t, r, n) : void 0, o = qt(n, s), a = t.getOutgoingAttributes(n, i), c = Object.keys(a).sort().filter((m) => We(m, t.mappedEmailSha256Key) && !T(L(a, m))), l = (m) => Jo(m, t.mappedEmailSha256Key), u = [...new Set(c.filter(l).map((m) => m.toLowerCase()))].sort().map((m) => [m, !0]), d = [
+      ...c.filter((m) => !l(m)).map((m) => [m, L(a, m)]),
       ...u
-    ], h = Object.keys(r?.preselectAttributeDefaults ?? {}), v = (y) => h.some((E) => E.toLowerCase() === y.toLowerCase()), g = {};
-    for (const [y, E] of Object.entries(o))
-      v(y) || (g[y] = l(y) ? !R(E) : E);
-    for (const y of h) {
-      const E = Object.keys(a).filter((D) => D.toLowerCase() === y.toLowerCase() && !R(a[D])).sort().map((D) => [D, a[D]]);
-      E.length > 0 && (g[y] = l(y) ? !0 : E);
+    ], f = Object.keys(r?.preselectAttributeDefaults ?? {}), _ = (m) => f.some((b) => b.toLowerCase() === m.toLowerCase()), h = {};
+    for (const [m, b] of Object.entries(o))
+      _(m) || (h[m] = l(m) ? !T(b) : b);
+    for (const m of f) {
+      const b = Object.keys(a).filter((C) => C.toLowerCase() === m.toLowerCase() && !T(a[C])).sort().map((C) => [C, a[C]]);
+      b.length > 0 && (h[m] = l(m) ? !0 : b);
     }
-    const m = JSON.stringify(g), T = [.../* @__PURE__ */ new Set([...r?.attributeKeys ?? [], ...Object.keys(o)])].filter((y) => !v(y) && !l(y)).sort().filter((y) => {
-      const E = L(a, y);
-      return E !== void 0 && E !== L(o, y);
-    }).map((y) => [y, L(a, y)]), b = d.length > 0 ? `${m}|${JSON.stringify(d)}` : m, C = T.length > 0 ? `${b}>${JSON.stringify(T)}` : b, _ = r?.alternateTargetPageIdentifiers ? Ie(r, n) : void 0, k = _ !== void 0 && _ !== i ? `${C}@${_}` : C, w = tr(t.getPreselectFills(n, i) ?? s, a);
-    return w ? { digest: re(`${k}#${w}`), unmarkedDigest: re(k) } : { digest: re(k) };
+    const y = JSON.stringify(h), A = [.../* @__PURE__ */ new Set([...r?.attributeKeys ?? [], ...Object.keys(o)])].filter((m) => !_(m) && !l(m)).sort().filter((m) => {
+      const b = L(a, m);
+      return b !== void 0 && b !== L(o, m);
+    }).map((m) => [m, L(a, m)]), S = d.length > 0 ? `${y}|${JSON.stringify(d)}` : y, P = A.length > 0 ? `${S}>${JSON.stringify(A)}` : S, E = r?.alternateTargetPageIdentifiers ? Ce(r, n) : void 0, k = E !== void 0 && E !== i ? `${P}@${E}` : P, D = Cr(t.getPreselectFills(n, i) ?? s, a);
+    return D ? { digest: te(`${k}#${D}`), unmarkedDigest: te(k) } : { digest: te(k) };
   } catch {
     return {};
   }
 }
-function pi(t, e) {
+function Ri(t, e) {
   return t !== void 0 && e.digest !== void 0 && (t === e.digest || t === e.unmarkedDigest);
 }
-function mi(t, e, i, n) {
-  return kt(t, e, i.digest, n) || i.unmarkedDigest !== void 0 && kt(t, e, i.unmarkedDigest, n);
+function Oi(t, e, i, n) {
+  return Wt(t, e, i.digest, n) || i.unmarkedDigest !== void 0 && Wt(t, e, i.unmarkedDigest, n);
 }
-function Tr(t, e, i, n, r, s, o, a = !1, c, l = a, u, d, h, v = !1) {
-  if (!ei(t))
+function is(t, e, i, n, r, s, o, a = !1, c, l = a, u, d, f, _ = !1, h) {
+  if (!yi(t))
     return !1;
-  const g = c ? { intent_kind: c.replace("intent_", "") } : {}, m = Ze(e, n), T = m?.targetPageIdentifierAttribute !== void 0, b = m && (T || m.alternateTargetPageIdentifiers) ? Ie(m, t.filterAttributes(r)) : n;
-  if (b === void 0) {
-    const x = m !== void 0 && Ie(m, r) !== void 0;
+  const y = c ? { intent_kind: c.replace("intent_", "") } : {}, A = at(e, n), S = A?.targetPageIdentifierAttribute !== void 0, P = A && (S || A.alternateTargetPageIdentifiers) ? Ce(A, t.filterAttributes(r)) : n;
+  if (P === void 0) {
+    const B = A !== void 0 && Ce(A, r) !== void 0;
     return O(t, "missed", "no_target_page_identifier", {
-      ...g,
-      ...x ? { cause: "filtered" } : {}
+      ...y,
+      ...B ? { cause: "filtered" } : {}
     }), !1;
   }
-  const C = m ? ut(t, m, r) : {}, _ = t.getOutgoingAttributes(r, n), k = m ? Ao(m, _) : void 0;
-  if (k)
-    return O(t, "skipped", `skip_value:${k}`, g), !1;
-  const w = li(e, i, m, r), y = pt(t, e, n, r), E = y.digest;
-  if (c && mi(e, n, y, c !== "intent_cart"))
-    return O(t, "skipped", "active_preselection", g), !0;
-  if (a && ve(w)?.byEvent)
+  const E = A ? At(t, A, r) : {}, k = t.getOutgoingAttributes(r, n), D = A ? sa(A, k) : void 0;
+  if (D)
+    return O(t, "skipped", `skip_value:${D}`, y), !1;
+  const m = Si(e, i, A, r), b = Lt(t, e, n, r), C = b.digest;
+  if (c && Oi(e, n, b, c !== "intent_cart"))
+    return O(t, "skipped", "active_preselection", y), !0;
+  if (a && we(m)?.byEvent)
     return O(t, "skipped", "active_preselection"), !1;
-  const D = E !== void 0 ? ve(w) : null;
-  if (E !== void 0) {
-    if (pi(D?.attributesDigest, y))
-      return O(t, "skipped", "active_preselection", g), !0;
-    es(
-      w,
-      E,
-      l || !!c && ve(w)?.byEvent === !0
+  const F = C !== void 0 ? we(m) : null;
+  if (C !== void 0) {
+    if (Ri(F?.attributesDigest, b))
+      return O(t, "skipped", "active_preselection", y), !0;
+    Ss(
+      m,
+      C,
+      l || !!c && we(m)?.byEvent === !0
     );
   }
-  const A = Object.keys(C).filter((x) => L(_, x) === C[x]);
-  O(t, "fired", v ? "intent_refire" : s, {
-    identity_types: Qe(Re(t.filteredUser)),
+  const ie = Object.keys(E).filter((B) => L(k, B) === E[B]);
+  O(t, "fired", _ ? "intent_refire" : s, {
+    identity_types: ot(Me(t.filteredUser)),
     ...u ? { email_source: "input" } : {},
     ...u?.replaced ? { email_replaced: !0 } : {},
     ...c ? {
-      ...g,
-      intent_route: h ? h.route : "entry",
+      ...y,
+      intent_route: f ? f.route : "entry",
       ...d ? { intent_source: d } : {},
-      ...h ? { logged_in: h.loggedIn } : {}
+      ...f ? { logged_in: f.loggedIn } : {}
     } : {},
-    ...oi(t),
-    ...A.length > 0 ? { defaulted_keys: A.join(",") } : {}
+    ...bi(t),
+    ...ie.length > 0 ? { defaulted_keys: ie.join(",") } : {}
   });
-  const H = `${e}:${n}`, Z = Wi(
-    $i,
-    H,
-    Ls(
+  const w = `${e}:${n}`, $ = ln(
+    an,
+    w,
+    io(
       e,
       n,
-      E,
+      C,
       c === "intent_cart",
-      m ? si(m) ?? null : void 0
+      A ? Pi(A) ?? null : void 0
     )
-  ), z = E !== void 0 ? Wi(Hi, w, D) : void 0;
-  let Q = !1;
-  const U = () => {
-    Q || (Q = !0, z && Gi(
-      Hi,
+  ), ee = C !== void 0 ? ln(cn, m, F) : void 0;
+  let q = !1;
+  const ge = () => {
+    q || (q = !0, ee && un(
+      cn,
+      m,
+      ee,
+      (B) => Ts(m, B, C)
+    ), un(
+      an,
       w,
-      z,
-      (x) => ts(w, x, E)
-    ), Gi(
-      $i,
-      H,
-      Z,
-      (x) => ks(e, n, x, E)
+      $,
+      (B) => no(e, n, B, C)
     ));
-  };
-  return pa(t, {
-    attributes: { ...r, [Ir]: o },
+  }, M = A ? rc(t, A, r) : void 0, ne = {
+    attributes: { ...r, [Yr]: o },
     preselect: !0,
-    identifier: b,
+    identifier: P,
     // The entry that fired travels with the call, so its defaults and cache keys never come from another entry whose
     // target value the call's identifier also matches.
-    ...b !== n ? { [jt]: n } : {},
+    ...P !== n ? { [ii]: n } : {},
     omitUrl: !0,
     ...u ? {
-      [it]: {
+      [ut]: {
         key: u.key,
         mpid: N(t.filteredUser),
         ...u.replaced ? { replaced: !0 } : {}
       }
     } : {},
-    ...h ? { [Vt]: { mpid: N(t.filteredUser), requireLogin: h.requireLogin } } : {}
-  }, U), !0;
+    ...f ? { [ti]: { mpid: N(t.filteredUser), requireLogin: f.requireLogin } } : {},
+    ...M ? { [ei]: M } : {}
+  };
+  return M && h && ts.set(ne, h), ac(t, ne, ge), !0;
 }
-function mt(t, e, i, n, r, s, o, a, c) {
-  return Tr(
+function kt(t, e, i, n, r, s, o, a, c) {
+  return is(
     t,
     e,
     i,
@@ -2011,102 +2199,102 @@ function mt(t, e, i, n, r, s, o, a, c) {
     c
   );
 }
-function ma(t, e) {
+function cc(t, e) {
   if (!e.accountId || !e.isKitReady())
     return;
-  const i = Jt(e.accountId);
+  const i = hi(e.accountId);
   if (!i)
     return;
   if (t.pending.some((o) => o.pathname === i.pathname)) {
-    le(e.accountId);
+    he(e.accountId);
     return;
   }
   if (!e.isPreselectionEnabled()) {
-    le(e.accountId);
+    he(e.accountId);
     return;
   }
-  if (!V(e.filteredUser) || (le(e.accountId), N(e.filteredUser) !== i.mpid))
+  if (!H(e.filteredUser) || (he(e.accountId), N(e.filteredUser) !== i.mpid))
     return;
-  const n = M(e.accountId, i.pathname);
+  const n = K(e.accountId, i.pathname);
   if (!n || n.targetPageIdentifier !== i.identifier)
     return;
-  if (!i.byEvent && ct(e)) {
+  if (!i.byEvent && yt(e)) {
     O(e, "missed", "recovery_awaits_intent");
     return;
   }
-  const r = mn(i.attributes), s = hi(e, n, r);
+  const r = Nn(i.attributes), s = Zr(e, n, r);
   if (s.length > 0) {
     for (const o of s)
-      O(e, "missed", `missing_persisted_attribute:${o}`, oi(e));
+      O(e, "missed", `missing_persisted_attribute:${o}`, bi(e));
     return;
   }
-  mt(
+  kt(
     e,
     e.accountId,
     i.identifier,
     r,
     "recovered",
-    Ke("recovered", n, i.pathname)
+    Ye("recovered", n, i.pathname)
   );
 }
-function Sr(t, e, i) {
+function ns(t, e, i) {
   if (e.waitingFor !== "intent" || e.intentSeen)
     return !1;
-  const n = M(t.accountId, e.pathname);
-  return !!n && n === M(t.accountId, i);
+  const n = K(t.accountId, e.pathname);
+  return !!n && n === K(t.accountId, i);
 }
-function $t(t, e) {
-  ti(t) && O(t, "missed", "left_trigger_path", {
+function si(t, e) {
+  vi(t) && O(t, "missed", "left_trigger_path", {
     waiting_for: e.waitingFor,
-    has_identity: V(t.filteredUser),
-    ...at(e.triggeredAt)
+    has_identity: H(t.filteredUser),
+    ...ht(e.triggeredAt)
   });
 }
-function Ae(t, e, i, n = window.location.pathname, r, s = Date.now(), o) {
+function Te(t, e, i, n = window.location.pathname, r, s = Date.now(), o) {
   const a = t.pending.filter((u) => u.pathname !== n);
   if (a.length > 0) {
-    const u = e.accountId ? Jt(e.accountId) : null;
-    e.accountId && u && a.some((d) => d.pathname === u.pathname) && le(e.accountId), a.forEach((d) => {
-      Sr(e, d, n) ? t.intentWaitMovedWithin = M(e.accountId, n) : $t(e, d);
+    const u = e.accountId ? hi(e.accountId) : null;
+    e.accountId && u && a.some((d) => d.pathname === u.pathname) && he(e.accountId), a.forEach((d) => {
+      ns(e, d, n) ? t.intentWaitMovedWithin = K(e.accountId, n) : si(e, d);
     }), t.pending = t.pending.filter((d) => d.pathname === n);
   }
-  const c = ui(t), l = c !== void 0 && c.pathname === n && Pe(c.event);
+  const c = Ti(t), l = c !== void 0 && c.pathname === n && Se(c.event);
   if (c && !l) {
-    const u = M(e.accountId, c.pathname);
-    S(c.pathname) !== S(n) && u?.releaseHoldOnRouteChange ? (Lr(t, e, c, "hold_released_on_route_change"), t.pending = t.pending.filter((d) => d.pathname === c.pathname ? ($t(e, d), !1) : !0)) : Yi(e, c, n);
+    const u = K(e.accountId, c.pathname);
+    R(c.pathname) !== R(n) && u?.releaseHoldOnRouteChange ? (Ni(t, e, c, "hold_released_on_route_change"), t.pending = t.pending.filter((d) => d.pathname === c.pathname ? (si(e, d), !1) : !0)) : dn(e, c, n);
   }
-  ya(t, e, i, n, r, s, l, o), l && t.scheduledDispatch === void 0 && Yi(e, c, n);
+  lc(t, e, i, n, r, s, l, o), l && t.scheduledDispatch === void 0 && dn(e, c, n);
 }
-function Yi(t, e, i) {
+function dn(t, e, i) {
   O(t, "missed", "hold_cancelled", {
     held_ms: Date.now() - e.heldAt,
     same_path: e.pathname === i
   });
 }
-function ya(t, e, i, n, r, s, o, a) {
-  const c = t.pending.find((d) => S(d.pathname) === S(n));
-  a ?? (a = Ee(i) ?? c?.intentSeen ?? Ee(c?.event));
+function lc(t, e, i, n, r, s, o, a) {
+  const c = t.pending.find((d) => R(d.pathname) === R(n));
+  a ?? (a = ce(i) ?? c?.intentSeen ?? ce(c?.event));
   const l = { event: i, pathname: n, triggeringUserId: r, triggeredAt: s, intentSeen: a };
   if (e.isTargetingDisabled() || !e.isPreselectionPrivacyAllowed())
     return;
-  const u = M(e.accountId, n);
+  const u = K(e.accountId, n);
   if (!u) {
-    Ia(e, n);
+    gc(e, n);
     return;
   }
-  if (u.alternateTargetPageIdentifiers && !Ee(i) && !ue(u, i) && vo(u, s), !(r !== void 0 && N(e.filteredUser) !== r)) {
-    if (!a && !ue(u, i) && ct(e))
-      return _a(t, e, l, u, c);
+  if (u.alternateTargetPageIdentifiers && !ce(i) && !pe(u, i) && ta(u, s), !(r !== void 0 && N(e.filteredUser) !== r)) {
+    if (!a && !pe(u, i) && yt(e))
+      return uc(t, e, l, u, c);
     if (!e.isKitReady())
-      return va(t, e, l, u);
+      return dc(t, e, l, u);
     if (e.isPreselectionEnabled()) {
-      if (yi(e, u, i), !gi(e, u)) {
-        O(e, "missed", "no_valid_identity", wr(e, u)), se(t, e, { ...l, waitingFor: "identity" });
+      if (Di(e, u, i), !ki(e, u)) {
+        O(e, "missed", "no_valid_identity", Qr(e, u)), oe(t, e, { ...l, waitingFor: "identity" });
         return;
       }
-      if (u.dispatchDelayMs !== void 0 && !ue(u, i) && !Ue(i) && !a)
-        return Ea(t, e, l, u.dispatchDelayMs, o);
-      Rr(
+      if (u.dispatchDelayMs !== void 0 && !pe(u, i) && !Ge(i) && !a)
+        return fc(t, e, l, u.dispatchDelayMs, o);
+      rs(
         t,
         e,
         i,
@@ -2121,63 +2309,63 @@ function ya(t, e, i, n, r, s, o, a) {
     }
   }
 }
-function _a(t, e, i, n, r) {
+function uc(t, e, i, n, r) {
   const s = t.intentWaitMovedWithin === n;
   t.intentWaitMovedWithin = void 0;
   const o = s || r?.waitingFor === "intent" && r.awaitingIntentLogged === !0, a = e.isKitReady() && e.isPreselectionEnabled();
-  se(t, e, {
+  oe(t, e, {
     ...i,
     // Bound to an identified shopper, as a timer hold is, so another user's click never sends
     // this page view's attributes. A guest stays unbound so signing in at checkout still fires.
-    triggeringUserId: i.triggeringUserId ?? (V(e.filteredUser) ? N(e.filteredUser) : void 0),
+    triggeringUserId: i.triggeringUserId ?? (H(e.filteredUser) ? N(e.filteredUser) : void 0),
     waitingFor: "intent",
     awaitingIntentLogged: o || a
-  }), !o && a && O(e, "held", "awaiting_intent"), a && yi(e, n, i.event);
+  }), !o && a && O(e, "held", "awaiting_intent"), a && Di(e, n, i.event);
 }
-function va(t, e, i, n) {
+function dc(t, e, i, n) {
   const { event: r, pathname: s, intentSeen: o } = i;
-  if (Pr(t, e, r, s))
+  if (Xr(t, e, r, s))
     return;
   const a = [], c = N(e.filteredUser);
-  if (e.accountId && c && V(e.filteredUser)) {
-    const { collected: l, missingKeys: u, formEmail: d } = fe(e, r, n);
+  if (e.accountId && c && H(e.filteredUser)) {
+    const { collected: l, missingKeys: u, formEmail: d } = _e(e, r, n);
     if (u.length === 0 && !d) {
-      const h = mn(l);
-      (ue(n, r) || !!o ? Ni(
+      const f = Nn(l);
+      (pe(n, r) || !!o ? Qi(
         e.accountId,
         s,
         n.targetPageIdentifier,
-        h,
+        f,
         c,
         !0
-      ) : Ni(e.accountId, s, n.targetPageIdentifier, h, c)) || a.push(Qt("queued", "persist_failed"));
+      ) : Qi(e.accountId, s, n.targetPageIdentifier, f, c)) || a.push(pi("queued", "persist_failed"));
     }
   }
-  se(t, e, { ...i, storedDiagnostics: a, waitingFor: "launcher" });
+  oe(t, e, { ...i, storedDiagnostics: a, waitingFor: "launcher" });
 }
-function Ea(t, e, i, n, r) {
-  const { event: s, pathname: o, triggeredAt: a } = i, c = N(e.filteredUser), l = Math.min(n, Math.max(0, a + n - Date.now()));
-  t.scheduledDispatch = { event: s, pathname: o, heldAt: Date.now(), heldForUserId: c, triggeredAt: a }, r || O(e, "held", "dispatch_delay", { delay_ms: l }), t.dispatchTimer = setTimeout(() => {
-    t.dispatchTimer = void 0, t.scheduledDispatch = void 0, kr(t, e.getCurrentHost(), s, o, c, a);
+function fc(t, e, i, n, r) {
+  const { event: s, pathname: o, triggeredAt: a } = i, c = N(e.filteredUser), l = Math.min(n, Math.max(0, a + n - Date.now())), u = { event: s, pathname: o, heldAt: Date.now(), heldForUserId: c, triggeredAt: a };
+  t.scheduledDispatch = u, r || O(e, "held", "dispatch_delay", { delay_ms: l }), t.dispatchTimer = setTimeout(() => {
+    t.dispatchTimer = void 0, t.scheduledDispatch = void 0, Ni(t, e, u);
   }, l);
 }
-function yi(t, e, i) {
+function Di(t, e, i) {
   if (!t.accountId) return;
-  const n = Me(e), r = e.readEmailInput === !0 && !!n && (di(t, n, i.EventAttributes ?? {}) || br(t, e, {}, i) !== void 0);
-  As(
+  const n = fe(e), r = e.readEmailInput === !0 && !!n && (Li(t, n, i.EventAttributes ?? {}) || Jr(t, e, {}, i) !== void 0);
+  qs(
     t.accountId,
     e.targetPageIdentifier,
-    V(t.filteredUser) || r
+    H(t.filteredUser) || r
   );
 }
-function Ia(t, e) {
+function gc(t, e) {
   const i = t.accountId;
-  !i || t.isKitReady() && !t.isPreselectionEnabled() || j(i).forEach((n) => {
-    Vn(n).some((r) => fo(r, e)) && Ss(i, n.targetPageIdentifier);
+  !i || t.isKitReady() && !t.isPreselectionEnabled() || V(i).forEach((n) => {
+    fr(n).some((r) => zo(r, e)) && to(i, n.targetPageIdentifier);
   });
 }
-function Lr(t, e, i, n, r) {
-  kr(
+function Ni(t, e, i, n, r) {
+  hc(
     t,
     e.getCurrentHost(),
     i.event,
@@ -2185,92 +2373,93 @@ function Lr(t, e, i, n, r) {
     i.heldForUserId,
     i.triggeredAt,
     n,
-    r
+    r ?? i.intentSeen
   );
 }
-function kr(t, e, i, n, r, s, o, a) {
-  const c = M(e.accountId, n);
+function hc(t, e, i, n, r, s, o, a) {
+  const c = K(e.accountId, n);
   if (!c || e.isTargetingDisabled() || !e.isPreselectionPrivacyAllowed())
     return;
   const l = { event: i, pathname: n, triggeringUserId: r, triggeredAt: s, intentSeen: a };
-  if (!a && !ue(c, i) && !Ue(i) && ct(e)) {
+  if (!a && !pe(c, i) && !Ge(i) && yt(e)) {
     const u = e.isKitReady() && e.isPreselectionEnabled();
-    se(t, e, { ...l, waitingFor: "intent", awaitingIntentLogged: u }), u && O(e, "held", "awaiting_intent");
+    oe(t, e, { ...l, waitingFor: "intent", awaitingIntentLogged: u }), u && O(e, "held", "awaiting_intent");
     return;
   }
   if (!e.isKitReady()) {
-    se(t, e, { ...l, waitingFor: "launcher" });
+    oe(t, e, { ...l, waitingFor: "launcher" });
     return;
   }
   if (e.isPreselectionEnabled()) {
-    if (!gi(e, c)) {
-      O(e, "missed", "no_valid_identity", wr(e, c)), se(t, e, { ...l, waitingFor: "identity" });
+    if (!ki(e, c)) {
+      O(e, "missed", "no_valid_identity", Qr(e, c)), oe(t, e, { ...l, waitingFor: "identity" });
       return;
     }
-    N(e.filteredUser) === r && Rr(t, e, i, n, c, r, s, o, a);
+    N(e.filteredUser) === r && rs(t, e, i, n, c, r, s, o, a);
   }
 }
-function Rr(t, e, i, n, r, s, o, a, c, l) {
+function rs(t, e, i, n, r, s, o, a, c, l) {
   if (!e.isPreselectionPrivacyAllowed()) return;
-  const { collected: u, missingKeys: d, formEmail: h } = fe(e, i, r), v = { event: i, pathname: n, triggeringUserId: s, triggeredAt: o, intentSeen: c }, g = t.lastResolvedPageView, m = $[$.length - 1], T = S(n);
-  if (Ue(i) && g && g.accountId === e.accountId && g.pathname === T && g.route === m && g.userId === N(e.filteredUser) && g.identifier === r.targetPageIdentifier && g.attributeKeys.some(
-    (w) => r.attributeKeys.includes(w) && R(L(u, w))
+  const { collected: u, missingKeys: d, formEmail: f } = _e(e, i, r), _ = { event: i, pathname: n, triggeringUserId: s, triggeredAt: o, intentSeen: c }, h = t.lastResolvedPageView, y = W[W.length - 1], A = R(n);
+  if (Ge(i) && h && h.accountId === e.accountId && h.pathname === A && h.route === y && h.userId === N(e.filteredUser) && h.identifier === r.targetPageIdentifier && h.attributeKeys.some(
+    (m) => r.attributeKeys.includes(m) && T(L(u, m))
   ))
     return;
   if (d.length > 0) {
-    const w = Re(e.filteredUser), y = Me(r);
-    for (const E of d)
-      O(e, "missed", `missing_attribute:${E}`, {
-        identity_types: Qe(w),
-        key_is_identity: w.some((D) => D.toLowerCase() === E.toLowerCase()),
-        ...E === y ? { email_reason: fa(e, r, E, i) } : {},
-        ...oi(e)
+    const m = Me(e.filteredUser), b = fe(r);
+    for (const C of d)
+      O(e, "missed", `missing_attribute:${C}`, {
+        identity_types: ot(m),
+        key_is_identity: m.some((F) => F.toLowerCase() === C.toLowerCase()),
+        ...C === b ? { email_reason: Za(e, r, C, i) } : {},
+        ...bi(e)
       });
-    se(t, e, { ...v, waitingFor: "attribute" });
+    oe(t, e, { ..._, waitingFor: "attribute" });
     return;
   }
-  const b = c ?? Ee(i);
-  if (b && !xe(e, u, r.targetPageIdentifier)) {
-    t.noEmailLoggedPathname !== T && (t.noEmailLoggedPathname = T, O(e, "missed", "no_strict_email", {
-      intent_kind: b.replace("intent_", ""),
-      has_identity: V(e.filteredUser)
-    })), se(t, e, { ...v, intentSeen: b, waitingFor: "attribute" });
+  const S = c ?? ce(i);
+  if (S && !Be(e, u, r.targetPageIdentifier)) {
+    t.noEmailLoggedPathname !== A && (t.noEmailLoggedPathname = A, O(e, "missed", "no_strict_email", {
+      intent_kind: S.replace("intent_", ""),
+      has_identity: H(e.filteredUser)
+    })), oe(t, e, { ..._, intentSeen: S, waitingFor: "attribute" });
     return;
   }
-  t.noEmailLoggedPathname = void 0, l && (t.pending = t.pending.filter((w) => w !== l));
-  const C = ue(r, i), _ = b ?? (C ? "event" : Pe(i) ? "pathname" : "pageview");
-  Tr(
+  t.noEmailLoggedPathname = void 0, l && (t.pending = t.pending.filter((m) => m !== l));
+  const P = pe(r, i), E = S ?? (P ? "event" : Se(i) ? "pathname" : "pageview"), k = s !== void 0 ? s : H(e.filteredUser) ? N(e.filteredUser) : void 0;
+  is(
     e,
     e.accountId || "",
-    S(n),
+    R(n),
     r.targetPageIdentifier,
     u,
-    a ?? (b ? "intent" : C ? "event_trigger" : "fired"),
-    Ke(_, r, n),
-    C && !b,
-    b,
-    C,
-    h,
-    b ? t.intentSource : void 0,
+    a ?? (S ? "intent" : P ? "event_trigger" : "fired"),
+    Ye(E, r, n),
+    P && !S,
+    S,
+    P,
+    f,
+    S ? t.intentSource : void 0,
     void 0,
-    t.lateRefire === !0
-  ) && (nt(i) || C) && (t.lastResolvedPageView = {
+    t.lateRefire === !0,
+    () => Ja(t, e, { ..._, triggeringUserId: k, waitingFor: "attribute" })
+  ) && (xe(i) || P) && (t.lastResolvedPageView = {
     accountId: e.accountId,
-    pathname: T,
-    route: m,
+    pathname: A,
+    route: y,
     userId: N(e.filteredUser),
     identifier: r.targetPageIdentifier,
     attributeKeys: Object.keys(u)
   });
 }
-function Bi(t, e, i = window.location.pathname) {
-  t.cartPageViewPathname = S(i), Or(t, e, i);
+function fn(t, e, i = window.location.pathname) {
+  t.cartPageViewPathname = R(i), ss(t, e, i);
 }
-function Or(t, e, i) {
-  const n = we(e.accountId);
-  if (!n || t.cartPageViewPathname !== S(i) || // The cart entry's own route waits for its add-to-cart click, and another entry's route is a checkout step the
+function ss(t, e, i) {
+  const n = ke(e.accountId);
+  if (!n || t.cartPageViewPathname !== R(i) || // The cart entry's own route waits for its add-to-cart click, and another entry's route is a checkout step the
   // shopper reaches after the cart, where a call made for the cart page is rarely used.
-  M(e.accountId, i) !== void 0 || !ei(e)) {
+  K(e.accountId, i) !== void 0 || !yi(e)) {
     t.cartPageViewPathname = void 0;
     return;
   }
@@ -2280,85 +2469,85 @@ function Or(t, e, i) {
     return;
   }
   const r = e.accountId;
-  if (xs(r, n.targetPageIdentifier, re(sr(i)))) {
+  if (go(r, n.targetPageIdentifier, te(kr(i)))) {
     t.cartPageViewPathname = void 0;
     return;
   }
-  const s = rr(e, n.cartUserAttribute);
-  if (!(nr(s) || Cs(r, N(e.filteredUser))) || !V(e.filteredUser)) return;
-  const a = or(s);
-  if (a !== void 0 && Ks(r, n.targetPageIdentifier, a, N(e.filteredUser)))
+  const s = Lr(e, n.cartUserAttribute);
+  if (!(Tr(s) || Zs(r, N(e.filteredUser))) || !H(e.filteredUser)) return;
+  const a = Rr(s);
+  if (a !== void 0 && uo(r, n.targetPageIdentifier, a, N(e.filteredUser)))
     return;
-  const { collected: c, missingKeys: l } = fe(e, Ko, n, !1);
-  if (l.length > 0 || !xe(e, c, n.targetPageIdentifier)) return;
+  const { collected: c, missingKeys: l } = _e(e, ba, n, !1);
+  if (l.length > 0 || !Be(e, c, n.targetPageIdentifier)) return;
   t.cartPageViewPathname = void 0;
-  const u = pt(e, r, n.targetPageIdentifier, c), d = ve(li(r, n.targetPageIdentifier, n, c));
-  mi(r, n.targetPageIdentifier, u) || pi(d?.attributesDigest, u) || mt(
+  const u = Lt(e, r, n.targetPageIdentifier, c), d = we(Si(r, n.targetPageIdentifier, n, c));
+  Oi(r, n.targetPageIdentifier, u) || Ri(d?.attributesDigest, u) || kt(
     e,
     r,
     n.targetPageIdentifier,
     c,
     "fired",
-    Ke("pageview_cart", n),
+    Ye("pageview_cart", n),
     void 0,
     void 0,
     { requireLogin: !1 }
   );
 }
-function Pa(t, e, i = window.location.pathname) {
-  if (ma(t, e), Bo(t, e), t.cartPageViewPathname !== void 0 && Or(t, e, i), t.pending.length === 0)
+function pc(t, e, i = window.location.pathname) {
+  if (cc(t, e), Na(t, e), t.cartPageViewPathname !== void 0 && ss(t, e, i), t.pending.length === 0)
     return;
   const n = t.pending;
   t.pending = [], n.forEach((r) => {
-    const { event: s, pathname: o, storedDiagnostics: a, triggeringUserId: c, triggeredAt: l, waitingFor: u, intentSeen: d } = r, h = ti(e), v = V(e.filteredUser), g = at(l);
-    if (h && u === "identity" && v && O(e, "identity_arrived", "pending_identity", {
-      ...g,
+    const { event: s, pathname: o, storedDiagnostics: a, triggeringUserId: c, triggeredAt: l, waitingFor: u, intentSeen: d } = r, f = vi(e), _ = H(e.filteredUser), h = ht(l);
+    if (f && u === "identity" && _ && O(e, "identity_arrived", "pending_identity", {
+      ...h,
       on_trigger_path: o === i
     }), o !== i) {
-      Sr(e, r, i) ? t.intentWaitMovedWithin = M(e.accountId, i) : $t(e, { waitingFor: u, triggeredAt: l });
+      ns(e, r, i) ? t.intentWaitMovedWithin = K(e.accountId, i) : si(e, { waitingFor: u, triggeredAt: l });
       return;
     }
     if (u === "intent" && !d) {
-      const m = M(e.accountId, o);
-      if (m && ct(e)) {
-        !r.awaitingIntentLogged && e.isKitReady() && e.isPreselectionEnabled() && (O(e, "held", "awaiting_intent"), yi(e, m, s), r.awaitingIntentLogged = !0), t.pending.push(r);
+      const y = K(e.accountId, o);
+      if (y && yt(e)) {
+        !r.awaitingIntentLogged && e.isKitReady() && e.isPreselectionEnabled() && (O(e, "held", "awaiting_intent"), Di(e, y, s), r.awaitingIntentLogged = !0), t.pending.push(r);
         return;
       }
     }
-    h && a?.forEach((m) => e.logPlacementDiagnostic(m)), t.scheduledDispatch?.pathname !== o && Er(
+    f && a?.forEach((y) => e.logPlacementDiagnostic(y)), t.scheduledDispatch?.pathname !== o && Gr(
       t,
       r.lateRefire === !0,
-      () => Ae(t, e, s, o, c, l, d)
+      () => Te(t, e, s, o, c, l, d)
     );
   });
 }
-function Aa() {
+function mc() {
   return {
     context: null,
     lifecycle: "idle",
     recreateInFlight: null
   };
 }
-function ba(t, e) {
+function _c(t, e) {
   t.context = {
     accountId: e.accountId,
     launcherOptions: { ...e.launcherOptions },
     legacyRoktExtensions: [...e.legacyRoktExtensions]
   };
 }
-function wa(t) {
+function yc(t) {
   t.lifecycle = "attached";
 }
-function Ca(t) {
+function vc(t) {
   t.lifecycle !== "idle" && (t.lifecycle = "terminated");
 }
-function Ta(t) {
+function Ec(t) {
   t.lifecycle = "terminated";
 }
-function Sa(t) {
+function Ac(t) {
   t.context = null, t.lifecycle = "idle", t.recreateInFlight = null;
 }
-function La(t, e, i) {
+function Ic(t, e, i) {
   if (t.recreateInFlight)
     return t.recreateInFlight;
   if (t.lifecycle !== "terminated" || !t.context || !e)
@@ -2369,8 +2558,8 @@ function La(t, e, i) {
     t.recreateInFlight = null;
   }), t.recreateInFlight;
 }
-const zi = "rokt:intent", Xi = "LEAD_CAPTURE_SUBMITTED";
-class ka {
+const gn = "rokt:intent", hn = "LEAD_CAPTURE_SUBMITTED";
+class Pc {
   constructor(e) {
     this.handlers = e, this.config = null, this.dispatchedForPageView = !1;
   }
@@ -2378,7 +2567,7 @@ class ka {
     this.config = e, this.dispatchedForPageView = !1, this.detachListeners(), this.isIdentityCaptureBridgeEnabled(this.config) && (this.leadCaptureSubmittedListener = (i) => {
       const n = this.parseLeadCaptureSubmittedPayload(i);
       n && this.handlers.onLeadCaptureSubmitted(n);
-    }, window.addEventListener(Xi, this.leadCaptureSubmittedListener)), this.isExitIntentBridgeEnabled(this.config) && (this.exitIntentListener = (i) => this.handleExitIntentEvent(i), window.addEventListener(zi, this.exitIntentListener));
+    }, window.addEventListener(hn, this.leadCaptureSubmittedListener)), this.isExitIntentBridgeEnabled(this.config) && (this.exitIntentListener = (i) => this.handleExitIntentEvent(i), window.addEventListener(gn, this.exitIntentListener));
   }
   resetPageViewState() {
     this.dispatchedForPageView = !1;
@@ -2387,7 +2576,7 @@ class ka {
     this.detachListeners(), this.config = null, this.dispatchedForPageView = !1;
   }
   detachListeners() {
-    this.exitIntentListener && (window.removeEventListener(zi, this.exitIntentListener), this.exitIntentListener = void 0), this.leadCaptureSubmittedListener && (window.removeEventListener(Xi, this.leadCaptureSubmittedListener), this.leadCaptureSubmittedListener = void 0);
+    this.exitIntentListener && (window.removeEventListener(gn, this.exitIntentListener), this.exitIntentListener = void 0), this.leadCaptureSubmittedListener && (window.removeEventListener(hn, this.leadCaptureSubmittedListener), this.leadCaptureSubmittedListener = void 0);
   }
   isExitIntentBridgeEnabled(e) {
     return !!(e && e.enabled !== !1);
@@ -2396,63 +2585,63 @@ class ka {
     if (!this.isExitIntentBridgeEnabled(e))
       return !1;
     const i = e ? e.identityCapture : void 0;
-    return I(i) ? i.enabled === !0 : !1;
+    return v(i) ? i.enabled === !0 : !1;
   }
   allowCustomUserAttributes(e) {
     const i = e ? e.identityCapture : void 0;
-    return I(i) ? i.allowCustomUserAttributes === !0 : !1;
+    return v(i) ? i.allowCustomUserAttributes === !0 : !1;
   }
   getAllowedUserAttributeKeys(e) {
     const i = e ? e.identityCapture : void 0;
-    if (!I(i))
+    if (!v(i))
       return /* @__PURE__ */ new Set();
     const n = i.allowedUserAttributeKeys;
     if (!Array.isArray(n))
       return /* @__PURE__ */ new Set();
-    const r = n.filter((s) => f(s)).map((s) => s.trim()).filter((s) => s.length > 0);
+    const r = n.filter((s) => g(s)).map((s) => s.trim()).filter((s) => s.length > 0);
     return new Set(r);
   }
   extractExitIntentReason(e) {
-    return e instanceof CustomEvent && e.detail && f(e.detail.reason) ? e.detail.reason : "unknown";
+    return e instanceof CustomEvent && e.detail && g(e.detail.reason) ? e.detail.reason : "unknown";
   }
   handleExitIntentEvent(e) {
     const i = this.extractExitIntentReason(e);
     if (this.dispatchedForPageView || !this.handlers.isKitReady() || !(i === "mouse-exit-top" || i === "scroll-up-fast" || i === "idle" || i === "leave-link"))
       return;
     this.dispatchedForPageView = !0;
-    const r = this.config && I(this.config.attributes) ? this.config.attributes : {};
+    const r = this.config && v(this.config.attributes) ? this.config.attributes : {};
     this.handlers.onExitIntent(
       i,
       r
     ) || (this.dispatchedForPageView = !1);
   }
   parseLeadCaptureSubmittedPayload(e) {
-    if (!(e instanceof CustomEvent) || !I(e.detail))
+    if (!(e instanceof CustomEvent) || !v(e.detail))
       return null;
     const i = e.detail;
-    if (!I(i.body))
+    if (!v(i.body))
       return null;
-    const n = i.body, r = f(n.email) ? n.email : void 0, s = f(n.mobile_number) ? n.mobile_number : void 0, o = {};
-    f(r) && r.length > 0 && (o.email = r), f(s) && s.length > 0 && (o.mobile_number = s);
+    const n = i.body, r = g(n.email) ? n.email : void 0, s = g(n.mobile_number) ? n.mobile_number : void 0, o = {};
+    g(r) && r.length > 0 && (o.email = r), g(s) && s.length > 0 && (o.mobile_number = s);
     const a = {}, c = this.allowCustomUserAttributes(this.config), l = this.getAllowedUserAttributeKeys(this.config);
     this.mergeLeadCaptureUserAttributes(
       a,
-      I(n.userAttributes) ? n.userAttributes : null,
+      v(n.userAttributes) ? n.userAttributes : null,
       c,
       l
     );
-    const u = f(n.rclid) ? n.rclid : void 0;
+    const u = g(n.rclid) ? n.rclid : void 0;
     u && u.length > 0 && (a.rokt_rclid = u);
-    const d = f(n.accountID) ? n.accountID : void 0;
+    const d = g(n.accountID) ? n.accountID : void 0;
     d && d.length > 0 && (a.rokt_account_id = d);
-    const h = f(n.referralCreativeID) ? n.referralCreativeID : void 0;
-    return h && h.length > 0 && (a.rokt_referral_creative_id = h), { identities: o, userAttributes: a };
+    const f = g(n.referralCreativeID) ? n.referralCreativeID : void 0;
+    return f && f.length > 0 && (a.rokt_referral_creative_id = f), { identities: o, userAttributes: a };
   }
   isSafeLeadCaptureUserAttributeKey(e) {
     return e === "__proto__" || e === "constructor" || e === "prototype" ? !1 : /^[a-zA-Z0-9_.-]+$/.test(e);
   }
   isSupportedLeadCaptureUserAttributeValue(e) {
-    return f(e) || typeof e == "number" || typeof e == "boolean" ? !0 : Array.isArray(e) ? e.every((i) => f(i)) : !1;
+    return g(e) || typeof e == "number" || typeof e == "boolean" ? !0 : Array.isArray(e) ? e.every((i) => g(i)) : !1;
   }
   mergeLeadCaptureUserAttributes(e, i, n, r) {
     if (i)
@@ -2460,73 +2649,73 @@ class ka {
         !n || !r.has(s) || this.isSafeLeadCaptureUserAttributeKey(s) && this.isSupportedLeadCaptureUserAttributeValue(o) && (e[s] = o);
   }
 }
-const He = ["noTargeting", "noFunctional", "doNotShareOrSell"], Ra = { noTargeting: !1, noFunctional: !1, doNotShareOrSell: !1 }, G = "Rokt", Oa = 7, Ye = 181, Da = "selectPlacements", Na = ["paypalpayerid"], Fa = "Auto Button Click", Ua = "Auto Link Click", qi = "rokt_placement", Ka = /^[a-z0-9-]+(\.[a-z0-9-]+)*$/, Ma = 500, xa = "apps.roktecommerce.com", Va = 0.1, ja = "ThankYouPageJourney", $a = "rokt-launcher", Ha = "rokt-thank-you-element", Ji = "data-rokt-kit", Wa = "userIdentifiedInWorkspace", Qi = 3, Ga = 2, Ya = "page_events", Ba = "page_view_attributes", za = "mparticle_session_id", Zi = "mparticle_device_id", bt = "exit-intent", Xa = [
+const Je = ["noTargeting", "noFunctional", "doNotShareOrSell"], bc = { noTargeting: !1, noFunctional: !1, doNotShareOrSell: !1 }, Y = "Rokt", wc = 7, et = 181, Cc = "selectPlacements", Sc = ["paypalpayerid"], Tc = "Auto Button Click", Lc = "Auto Link Click", pn = "rokt_placement", kc = /^[a-z0-9-]+(\.[a-z0-9-]+)*$/, Rc = 500, Oc = "apps.roktecommerce.com", Dc = 0.1, Nc = "ThankYouPageJourney", Fc = "rokt-launcher", Uc = "rokt-thank-you-element", mn = "data-rokt-kit", Kc = "userIdentifiedInWorkspace", _n = 3, Mc = 2, xc = "page_events", Hc = "page_view_attributes", Vc = "mparticle_session_id", yn = "mparticle_device_id", Kt = "exit-intent", $c = [
   "3479519924056514560",
   "3484183287406608384",
   "3198447216177237634",
   "3292347205549055462"
-], qa = "exit-intent-placement", wt = "exitIntentOrigin", en = 500, _i = {
+], jc = "exit-intent-placement", Mt = "exitIntentOrigin", vn = 500, Fi = {
   UNKNOWN_ERROR: "UNKNOWN_ERROR",
   UNHANDLED_EXCEPTION: "UNHANDLED_EXCEPTION",
   IDENTITY_REQUEST: "IDENTITY_REQUEST",
   LOG_DELIVERY_FAILURE: "LOG_DELIVERY_FAILURE"
-}, Le = {
+}, Ue = {
   ERROR: "ERROR",
   INFO: "INFO",
   WARNING: "WARNING"
-}, Ja = "apps.rokt-api.com", Qa = "/v1/log", Za = "/v1/errors", ec = 10, tc = 200;
+}, Wc = "apps.rokt-api.com", Gc = "/v1/log", Yc = "/v1/errors", Bc = 10, zc = 200, Xc = ["active_time_on_site_ms", "total_time_on_site_ms"];
 function p() {
   return window.mParticle;
 }
-function tn(t, e) {
-  const n = [yt(t), "/wsdk/integrations/launcher.js"].join("");
+function En(t, e) {
+  const n = [Rt(t), "/wsdk/integrations/launcher.js"].join("");
   return !e || e.length === 0 ? n : n + "?extensions=" + e.join(",");
 }
-function nn(t) {
-  return [yt(t), "/rokt-elements/rokt-element-thank-you.js"].join("");
+function An(t) {
+  return [Rt(t), "/rokt-elements/rokt-element-thank-you.js"].join("");
 }
-function yt(t) {
-  const e = t !== void 0 ? t : Ja;
+function Rt(t) {
+  const e = t !== void 0 ? t : Wc;
   return e.includes("://") ? e.replace(/\/+$/, "") : ["https://", e].join("");
 }
-function Dr(t, e, i) {
+function os(t, e, i) {
   if (t)
     return t.startsWith("http://") || t.startsWith("https://") ? t : "https://" + t;
   const r = e?.includes("://") && !/^https?:\/\//i.test(e) ? void 0 : e;
-  return yt(r) + i;
+  return Rt(r) + i;
 }
-function rn(t, e, i) {
+function In(t, e, i) {
   const n = document.getElementById(t);
   if (n)
-    return n.hasAttribute(Ji) ? null : (i?.onLoad && n.addEventListener("load", i.onLoad, { once: !0 }), i?.onError && n.addEventListener("error", i.onError, { once: !0 }), n);
+    return n.hasAttribute(mn) ? null : (i?.onLoad && n.addEventListener("load", i.onLoad, { once: !0 }), i?.onError && n.addEventListener("error", i.onError, { once: !0 }), n);
   const r = document.head || document.body, s = document.createElement("script");
-  return s.id = t, s.setAttribute(Ji, ""), s.type = "text/javascript", s.src = e, s.async = !0, s.crossOrigin = "anonymous", s.fetchPriority = "high", i?.onLoad && (s.onload = i.onLoad), i?.onError && (s.onerror = i.onError), r.appendChild(s), null;
+  return s.id = t, s.setAttribute(mn, ""), s.type = "text/javascript", s.src = e, s.async = !0, s.crossOrigin = "anonymous", s.fetchPriority = "high", i?.onLoad && (s.onload = i.onLoad), i?.onError && (s.onerror = i.onError), r.appendChild(s), null;
 }
-function sn(t) {
+function Pn(t) {
   try {
     return new URL(t, window.location.href);
   } catch {
     return null;
   }
 }
-function on(t) {
+function bn(t) {
   if (!t)
     return "origin=unparseable extensions=";
-  const e = (t.searchParams.get("extensions") ?? "").slice(0, tc);
+  const e = (t.searchParams.get("extensions") ?? "").slice(0, zc);
   return `origin=${t.origin} extensions=${e}`;
 }
-function pe(t) {
+function Ee(t) {
   if (!t)
     return [];
-  const e = yn(t);
+  const e = Fn(t);
   return e === void 0 ? (console.error("Settings string contains invalid JSON"), []) : e;
 }
-function an(t) {
-  const e = t ? pe(t) : [], i = [], n = [];
+function wn(t) {
+  const e = t ? Ee(t) : [], i = [], n = [];
   let r = !1;
   for (let s = 0; s < e.length; s++) {
     const o = e[s].value;
-    o === "thank-you-journey" ? (r = !0, n.push(ja)) : i.push(o);
+    o === "thank-you-journey" ? (r = !0, n.push(Nc)) : i.push(o);
   }
   return {
     roktExtensionsQueryParams: i,
@@ -2534,14 +2723,14 @@ function an(t) {
     loadThankYouElement: r
   };
 }
-async function ic(t, e) {
+async function qc(t, e) {
   const i = [];
   if (e)
     for (const n of t)
       i.push(e.use(n));
   return Promise.all(i);
 }
-function cn(t) {
+function Cn(t) {
   if (!t)
     return {};
   const e = {};
@@ -2551,13 +2740,13 @@ function cn(t) {
   }
   return e;
 }
-function ln(t) {
+function Sn(t) {
   const e = {};
   if (!Array.isArray(t))
     return e;
   for (let i = 0; i < t.length; i++) {
     const n = t[i];
-    if (!n || !f(n.value) || !f(n.map))
+    if (!n || !g(n.value) || !g(n.map))
       continue;
     const r = n.value, s = n.map;
     e[r] || (e[r] = []), e[r].push({
@@ -2567,17 +2756,17 @@ function ln(t) {
   }
   return e;
 }
-function un(t, e, i) {
+function Tn(t, e, i) {
   return p().generateHash([t, e, i].join(""));
 }
-function nc(t) {
-  let n = "mParticle_wsdkv_" + p().getVersion() + "_kitv_" + "3.43.2";
+function Jc(t) {
+  let n = "mParticle_wsdkv_" + p().getVersion() + "_kitv_" + "3.44.0";
   return t && (n += "_" + t), n;
 }
-function dn(t) {
-  return !!(t && Xa.includes(t));
+function Ln(t) {
+  return !!(t && $c.includes(t));
 }
-function Ht(t) {
+function oi(t) {
   const e = document.createElement("iframe");
   e.style.display = "none", e.setAttribute("sandbox", "allow-scripts allow-same-origin"), e.src = t, e.onload = function() {
     e.onload = null, e.parentNode && e.parentNode.removeChild(e);
@@ -2585,44 +2774,44 @@ function Ht(t) {
   const i = document.body || document.head;
   i && i.appendChild(e);
 }
-function fn(t, e) {
-  const i = re(window.location.origin);
-  if (be._allowedOriginHashes.indexOf(i) === -1 || Math.random() >= Va)
+function kn(t, e) {
+  const i = te(window.location.origin);
+  if (Le._allowedOriginHashes.indexOf(i) === -1 || Math.random() >= Dc)
     return;
   const r = window.__rokt_li_guid__;
   if (!r || t && t.includes("://") && !/^https:\/\//i.test(t))
     return;
-  const s = Bt(window.location.href), o = "version=" + encodeURIComponent(e ?? "") + "&launcherInstanceGuid=" + encodeURIComponent(r) + "&pageUrl=" + encodeURIComponent(s), a = t ? yt(t) : "https://apps.rokt.com";
-  Ht(a + "/v1/wsdk-init/index.html?" + o), Ht(
-    "https://" + xa + "/v1/wsdk-init/index.html?" + o + "&isControl=true"
+  const s = ui(window.location.href), o = "version=" + encodeURIComponent(e ?? "") + "&launcherInstanceGuid=" + encodeURIComponent(r) + "&pageUrl=" + encodeURIComponent(s), a = t ? Rt(t) : "https://apps.rokt.com";
+  oi(a + "/v1/wsdk-init/index.html?" + o), oi(
+    "https://" + Oc + "/v1/wsdk-init/index.html?" + o + "&isControl=true"
   );
 }
-function rc() {
+function Qc() {
   return typeof window < "u" && !!window.location?.search?.toLowerCase().includes("mp_enable_logging=true");
 }
-function sc() {
+function Zc() {
   if (typeof window > "u")
     return;
   const t = window.location?.href;
-  return t ? Bt(t) : void 0;
+  return t ? ui(t) : void 0;
 }
-function oc() {
+function el() {
   return typeof window < "u" ? window.navigator?.userAgent : void 0;
 }
-class Nr {
+class as {
   constructor() {
     this._logCount = {};
   }
   incrementAndCheck(e) {
     const n = (this._logCount[e] || 0) + 1;
-    return this._logCount[e] = n, n > ec;
+    return this._logCount[e] = n, n > Bc;
   }
 }
-class ke {
+class Ke {
   constructor(e, i, n, r, s) {
     this._reporter = "mp-wsdk";
     const o = e.isLoggingEnabled;
-    this._integrationName = i || "", this._launcherInstanceGuid = n, this._accountId = r || null, this._rateLimiter = s || new Nr(), this._isEnabled = rc() || o;
+    this._integrationName = i || "", this._launcherInstanceGuid = n, this._accountId = r || null, this._rateLimiter = s || new as(), this._isEnabled = Qc() || o;
   }
   send(e, i, n, r, s, o) {
     if (!(!this._isEnabled || this._rateLimiter.incrementAndCheck(i)))
@@ -2633,9 +2822,9 @@ class ke {
             version: this._integrationName
           },
           severity: i,
-          code: r || _i.UNKNOWN_ERROR,
-          url: sc(),
-          deviceInfo: oc(),
+          code: r || Fi.UNKNOWN_ERROR,
+          url: Zc(),
+          deviceInfo: el(),
           stackTrace: s,
           reporter: this._reporter,
           integration: this._integrationName
@@ -2662,24 +2851,24 @@ class ke {
       }
   }
 }
-class gn {
+class Rn {
   constructor(e, i, n, r, s) {
-    this._transport = new ke(e, i, n, r, s), this._errorUrl = Dr(e?.errorUrl, e?.integrationDomain, Za);
+    this._transport = new Ke(e, i, n, r, s), this._errorUrl = os(e?.errorUrl, e?.integrationDomain, Yc);
   }
   report(e) {
     if (!e) return;
-    const i = e.severity || Le.ERROR;
+    const i = e.severity || Ue.ERROR;
     this._transport.send(this._errorUrl, i, e.message, e.code, e.stackTrace);
   }
 }
-class hn {
+class On {
   constructor(e, i, n, r, s, o) {
-    this._intentObserveLines = 0, this._transport = new ke(e, n, r, s, o), this._placementDiagnosticTransport = new ke(
+    this._intentObserveLines = 0, this._transport = new Ke(e, n, r, s, o), this._placementDiagnosticTransport = new Ke(
       e,
       n,
       r,
       s
-    ), this._preselectOutcomeTransport = new ke(e, n, r, s), this._loggingUrl = Dr(e?.loggingUrl, e?.integrationDomain, Qa), this._errorReportingService = i;
+    ), this._preselectOutcomeTransport = new Ke(e, n, r, s), this._loggingUrl = os(e?.loggingUrl, e?.integrationDomain, Gc), this._errorReportingService = i;
   }
   log(e) {
     e && this._send(this._transport, e);
@@ -2696,7 +2885,7 @@ class hn {
   _send(e, i) {
     e.send(
       this._loggingUrl,
-      Le.INFO,
+      Ue.INFO,
       i.message,
       i.code,
       void 0,
@@ -2705,16 +2894,16 @@ class hn {
           const r = typeof n.statusCode == "number";
           this._errorReportingService.report({
             message: "LoggingService: Failed to send log: " + n.message,
-            code: _i.LOG_DELIVERY_FAILURE,
-            severity: r ? Le.ERROR : Le.WARNING
+            code: Fi.LOG_DELIVERY_FAILURE,
+            severity: r ? Ue.ERROR : Ue.WARNING
           });
         }
       }
     );
   }
 }
-function ac(t, e) {
-  const i = Be(window.location.href), n = t.EventAttributes?.title, r = f(n) ? n : void 0, s = An(t.EventAttributes, e) ? r : r || document.title, o = qr(), a = t.ActiveTimeOnSite;
+function tl(t, e) {
+  const i = tt(window.location.href), n = t.EventAttributes?.title, r = g(n) ? n : void 0, s = Vn(t.EventAttributes, e) ? r : r || document.title, o = Ps(), a = t.ActiveTimeOnSite;
   return {
     pageUrl: i,
     sourceMessageId: t.SourceMessageId,
@@ -2724,13 +2913,18 @@ function ac(t, e) {
     ...Number.isFinite(a) ? { activeTimeOnSite: a } : {}
   };
 }
-const ee = class ee {
+const re = class re {
   constructor() {
-    this.name = G, this.id = Ye, this.moduleId = Ye, this.isInitialized = !1, this.launcher = null, this.filters = {}, this.userAttributes = {}, this._perCallMappedNames = /* @__PURE__ */ new Set(), this.userIdentifiedInWorkspace = !1, this.testHelpers = null, this.placementEventMappingLookup = {}, this.placementEventAttributeMappingLookup = {}, this.integrationName = null, this.errorReportingService = null, this.loggingService = null, this._thankYouElementOnLoadCallback = null, this._isThankYouElementLoaded = !1, this._workspaceSearchInFlightPromise = null, this._launcherAttachState = Aa(), this._exitIntentConfig = null, this._exitIntentWatcher = new ka({
+    this.name = Y, this.id = et, this.moduleId = et, this.isInitialized = !1, this.launcher = null, this.filters = {}, this.userAttributes = {}, this._perCallMappedNames = /* @__PURE__ */ new Set(), this.userIdentifiedInWorkspace = !1, this.testHelpers = null, this.placementEventMappingLookup = {}, this.placementEventAttributeMappingLookup = {}, this.integrationName = null, this.errorReportingService = null, this.loggingService = null, this._thankYouElementOnLoadCallback = null, this._isThankYouElementLoaded = !1, this._workspaceSearchInFlightPromise = null, this._launcherAttachState = mc(), this._exitIntentConfig = null, this._exitIntentWatcher = new Pc({
       isKitReady: () => this.isKitReady(),
       onExitIntent: (e, i) => this.handleExitIntent(e, i),
       onLeadCaptureSubmitted: (e) => this.applyIdentityCapturePayload(e.identities, e.userAttributes)
-    }), this._exitIntentEnabledForAccount = !1, this._pendingInitWarnings = [], this._consentPrivacyWarnings = /* @__PURE__ */ new Set(), this._consentMappings = [], this._effectivePrivacyFlags = null, this._privacyControlLauncher = null, this._privacyControlUnsent = !1, this._isRefreshingConsentPrivacy = !1, this._hasDerivedPrivacyFlags = !1, this._isLauncherCreatedRestricted = !1, this._launcherBeforeCreation = null, this.accountId = null, this._preselectState = la(), this._identityCallCount = 0, this._lastNonModifyCallCount = 0, this._isModifyIdentityCallInProgress = !1;
+    }), this._exitIntentEnabledForAccount = !1, this._pendingInitWarnings = [], this._consentPrivacyWarnings = /* @__PURE__ */ new Set(), this._consentMappings = [], this._effectivePrivacyFlags = null, this._privacyControlLauncher = null, this._privacyControlUnsent = !1, this._isRefreshingConsentPrivacy = !1, this._hasDerivedPrivacyFlags = !1, this._isLauncherCreatedRestricted = !1, this._launcherBeforeCreation = null, this.accountId = null, this._preselectState = qa(), this._identityCallCount = 0, this._lastNonModifyCallCount = 0, this._isModifyIdentityCallInProgress = !1;
+  }
+  // Read by the core SDK on each click, before the click can move the route, so an entry's commit labels apply only on
+  // its own pathnames.
+  get checkoutIntentSelectors() {
+    return $a(this.accountId, window.location.pathname);
   }
   // ---- Private helpers ----
   getEventAttributeValue(e, i) {
@@ -2741,13 +2935,13 @@ const ee = class ee {
     return r === void 0 ? null : r;
   }
   doesEventAttributeConditionMatch(e, i) {
-    if (!e || !f(e.operator))
+    if (!e || !g(e.operator))
       return !1;
     const n = e.operator.toLowerCase(), r = e.attributeValue;
     return n === "exists" ? i !== null : i == null ? !1 : n === "equals" ? String(i) === String(r) : n === "contains" ? String(i).indexOf(String(r)) !== -1 : !1;
   }
   doesEventMatchRule(e, i) {
-    if (!i || !f(i.eventAttributeKey))
+    if (!i || !g(i.eventAttributeKey))
       return !1;
     const n = i.conditions;
     if (!Array.isArray(n))
@@ -2764,7 +2958,7 @@ const ee = class ee {
     const i = Object.keys(this.placementEventAttributeMappingLookup);
     for (let n = 0; n < i.length; n++) {
       const r = i[n], s = this.placementEventAttributeMappingLookup[r];
-      if (R(s))
+      if (T(s))
         continue;
       let o = !0;
       for (let a = 0; a < s.length; a++)
@@ -2778,12 +2972,12 @@ const ee = class ee {
   capturePageView(e, i) {
     let n;
     try {
-      n = Bt(window.location.href);
-      const r = Oi(), s = ac(e, i);
+      n = ui(window.location.href);
+      const r = qi(), s = tl(e, i);
       r.push(s);
-      const o = Math.min(r.length, In), a = Yr(r);
+      const o = Math.min(r.length, xn), a = vs(r);
       if (a === 0) {
-        const c = Ct() ? "quota" : "ls_unavailable";
+        const c = xt() ? "quota" : "ls_unavailable";
         this.loggingService?.log({
           message: `Rokt Kit: Failed to persist page view for ${n} [reason: ${c}]`,
           code: "PAGE_VIEW_CAPTURE_FAILED"
@@ -2793,7 +2987,7 @@ const ee = class ee {
         code: "PAGE_VIEW_QUOTA_EVICTION"
       });
     } catch (r) {
-      const s = Ct() ? "exception" : "ls_unavailable", o = r instanceof Error ? r.message : String(r);
+      const s = xt() ? "exception" : "ls_unavailable", o = r instanceof Error ? r.message : String(r);
       this.loggingService?.log({
         message: `Rokt Kit: Failed to capture page view for ${n}: ${o} [reason: ${s}]`,
         code: "PAGE_VIEW_CAPTURE_FAILED"
@@ -2806,12 +3000,12 @@ const ee = class ee {
   // The entry a target page's own call goes to, matched on the call's own attributes as well as its identifier.
   findCacheConfigEntry(e, i) {
     if (this.isPreselectionEnabled())
-      return ri(this.accountId, e, i);
+      return Ii(this.accountId, e, i);
   }
   // The entry a speculative call was fired for, by the targetPageIdentifier its fire keys its records under.
   findFiredEntry(e) {
     if (this.isPreselectionEnabled())
-      return Ze(this.accountId, e);
+      return at(this.accountId, e);
   }
   // What the speculative call for the entry keyed entryKey fills in over these attributes, the ones it was fired with.
   // An identity the call carries already holds its key, so a default never stands in for it.
@@ -2819,7 +3013,7 @@ const ee = class ee {
     const n = this.findFiredEntry(e);
     if (!n)
       return;
-    const r = ut(this.buildPreselectHost(), n, i), s = this.filters || {};
+    const r = At(this.buildPreselectHost(), n, i), s = this.filters || {};
     if (!s.filterUserAttributes)
       return r;
     const o = s.userAttributeFilters || [];
@@ -2830,6 +3024,7 @@ const ee = class ee {
       accountId: this.accountId,
       filteredUser: this.filters.filteredUser,
       userAttributes: this.userAttributes,
+      formEmailOwner: this,
       isKitReady: () => this.isKitReady(),
       isPreselectionEnabled: () => this.isPreselectionEnabled(),
       getPreselectVariant: () => this.launcher?.preselectVariant,
@@ -2843,6 +3038,7 @@ const ee = class ee {
       isTargetingDisabled: () => this.isTargetingDisabledNow(),
       getUserIdentities: () => this.returnUserIdentities(this.filters.filteredUser),
       getOutgoingAttributes: (e, i) => this.getOutgoingPreselectAttributes(e, i),
+      getLocalSessionAttributes: () => this.returnLocalSessionAttributes(),
       filterAttributes: (e) => this.filterPreselectAttributes(e),
       getPreselectFills: (e, i) => this.buildPreselectAttributeDefaults(i, e),
       mappedEmailSha256Key: this._mappedEmailSha256Key,
@@ -2850,14 +3046,19 @@ const ee = class ee {
       isForwardingAllowed: () => this.isForwardingAllowed(),
       isCheckoutIntentActive: () => this.isCheckoutIntentActive(),
       isLinkIntentWithheld: () => this.isLinkIntentWithheld(),
-      isEmailIdentityFiltered: () => this.isEmailIdentityFiltered()
+      isEmailIdentityFiltered: () => this.isEmailIdentityFiltered(),
+      hashSha256: this.coreHashSha256()
     };
   }
+  coreHashSha256() {
+    const e = p().Rokt;
+    return j(e?.hashSha256) ? (i) => e.hashSha256(i) : void 0;
+  }
   flushPendingPreselectDispatches() {
-    Pa(this._preselectState, this.buildPreselectHost());
+    pc(this._preselectState, this.buildPreselectHost());
   }
   isLauncherReadyToAttach() {
-    return !!window.Rokt && W(window.Rokt.createLauncher);
+    return !!window.Rokt && j(window.Rokt.createLauncher);
   }
   /**
    * Returns the user identities from the filtered user, if any.
@@ -2873,21 +3074,29 @@ const ee = class ee {
   }
   replaceOtherIdentityWithEmailsha256(e) {
     const i = { ...e || {} }, n = this._mappedEmailSha256Key;
-    return n && e[n] && (i[ee.EMAIL_SHA256_KEY] = e[n]), n && delete i[n], i;
+    return n && e[n] && (i[re.EMAIL_SHA256_KEY] = e[n]), n && delete i[n], i;
+  }
+  logEventWithPrivateRuleAttributes(e, i, n, r) {
+    const s = typeof p().getInstance == "function" ? p().getInstance() : void 0;
+    if (s && typeof s._logEventWithForwardingRuleAttributes == "function") {
+      s._logEventWithForwardingRuleAttributes(e, i, n, r);
+      return;
+    }
+    p().logEvent(e, i, r);
   }
   logSelectPlacementsEvent(e) {
-    if (!window.mParticle || typeof p().logEvent != "function" || !I(e))
+    if (!window.mParticle || typeof p().logEvent != "function" || !v(e))
       return;
     const i = p().EventType.Other, n = {}, r = Object.keys(e);
     for (let s = 0; s < r.length; s++)
-      Na.indexOf(r[s].toLowerCase()) === -1 && (n[r[s]] = e[r[s]]);
-    p().logEvent(Da, i, n);
+      Sc.indexOf(r[s].toLowerCase()) === -1 && (n[r[s]] = e[r[s]]);
+    p().logEvent(Cc, i, n);
   }
   setRoktSessionId(e) {
     if (!(!e || typeof e != "string"))
       try {
         const i = p().getInstance();
-        i && W(i.setIntegrationAttribute) && i.setIntegrationAttribute(Ye, {
+        i && j(i.setIntegrationAttribute) && i.setIntegrationAttribute(et, {
           roktSessionId: e
         });
       } catch {
@@ -2895,15 +3104,25 @@ const ee = class ee {
   }
   readMpSessionId() {
     const e = p()?.sessionManager, i = e?.getSessionId ?? e?.getSession;
-    if (W(i))
+    if (j(i))
       return i.call(e) || void 0;
   }
   readMpDeviceId() {
     if (!this.isDeviceIdDisabled())
       return p()?.getDeviceId?.() || void 0;
   }
+  // The default instance's store, as on a page's own call: every Rokt kit attaches to mParticle.Rokt, the default
+  // instance's manager, which adds core's timers from that store. Keep the keys and the empty check in step with
+  // src/roktManager.ts.
+  readTimeOnSite() {
+    const e = p().getInstance?.()?._Store, i = e?.getTimeOnSite?.(), n = e?.getTotalTimeOnSite?.();
+    return {
+      ...i ? { active_time_on_site_ms: i } : {},
+      ...n ? { total_time_on_site_ms: n } : {}
+    };
+  }
   attachLauncher(e, i, n = []) {
-    ba(this._launcherAttachState, {
+    _c(this._launcherAttachState, {
       accountId: e,
       launcherOptions: i || {},
       legacyRoktExtensions: n
@@ -2912,13 +3131,13 @@ const ee = class ee {
       accountId: e,
       ...i || {}
     };
-    this.applyPrivacyFlagsToOptions(r, this._effectivePrivacyFlags || Ra), this._isLauncherCreatedRestricted = this._effectivePrivacyFlags !== null, this._launcherBeforeCreation = this.launcher;
+    this.applyPrivacyFlagsToOptions(r, this._effectivePrivacyFlags || bc), this._isLauncherCreatedRestricted = this._effectivePrivacyFlags !== null, this._launcherBeforeCreation = this.launcher;
     let s;
     return this.isPartnerInLocalLauncherTestGroup() ? s = Promise.resolve(window.Rokt.createLocalLauncher(r)) : s = window.Rokt.createLauncher(r), s.then(async (o) => {
-      await ic([...n], o), this.initRoktLauncher(o);
+      await qc([...n], o), this.initRoktLauncher(o);
     }).catch((o) => {
       const a = this._launcherAttachState.lifecycle === "attached";
-      if (Ta(this._launcherAttachState), !a) {
+      if (Ec(this._launcherAttachState), !a) {
         const c = o instanceof Error ? o.message : String(o);
         this.loggingService?.log({
           message: `Rokt Kit: Failed to attach Rokt launcher: ${c}`,
@@ -2929,32 +3148,32 @@ const ee = class ee {
     });
   }
   recreateLauncherIfTerminated() {
-    return La(
+    return Ic(
       this._launcherAttachState,
       this.isLauncherReadyToAttach(),
       (e) => this.attachLauncher(e.accountId, e.launcherOptions, e.legacyRoktExtensions)
     );
   }
   initRoktLauncher(e) {
-    window.Rokt && (window.Rokt.currentLauncher = e), this.launcher = e, this.refreshConsentPrivacy(), wa(this._launcherAttachState);
+    window.Rokt && (window.Rokt.currentLauncher = e), this.launcher = e, this.refreshConsentPrivacy(), yc(this._launcherAttachState);
     const i = p().Rokt?.filters;
-    i ? (!this.isInitialized && this.filters.filteredUser && (i.filteredUser = this.filters.filteredUser), this.filters = i, i.filteredUser ? this._workspaceSearchInFlightPromise = this.search(i.filteredUser) : console.warn("Rokt Kit: No filtered user has been set.")) : console.warn("Rokt Kit: No filters have been set."), this.isInitialized = !0, fn(this.domain, this.integrationName), p().Rokt.attachKit(this), this.pushExitIntentExtensionConfig(), this.flushPendingPreselectDispatches();
+    i ? (!this.isInitialized && this.filters.filteredUser && (i.filteredUser = this.filters.filteredUser), this.filters = i, i.filteredUser ? this._workspaceSearchInFlightPromise = this.search(i.filteredUser) : console.warn("Rokt Kit: No filtered user has been set.")) : console.warn("Rokt Kit: No filters have been set."), this.isInitialized = !0, kn(this.domain, this.integrationName), p().Rokt.attachKit(this), this.pushExitIntentExtensionConfig(), this.flushPendingPreselectDispatches();
   }
   // Leaving the hook unset is what keeps History unpatched for workspaces that never
   // preselect. The core SDK reads onCheckoutIntent when it has a signal, so an account without
   // pre-selection entries never hears one.
   armPreselectPathnameTrigger() {
-    At(window.location.pathname), this.onRouteChange = Ge(this.accountId) ? () => {
+    Ut(window.location.pathname), this.onRouteChange = Ze(this.accountId) ? () => {
       this.refreshConsentPrivacy(), this.evaluatePreselectPathname();
-    } : void 0, this.armPreselectEmailInputListener(), this.onCheckoutIntent = Ge(this.accountId) ? (e) => {
+    } : void 0, this.armPreselectEmailInputListener(), this.onCheckoutIntent = Ze(this.accountId) ? (e) => {
       try {
-        this.refreshConsentPrivacy(), zo(this._preselectState, this.buildPreselectHost(), e);
+        this.refreshConsentPrivacy(), Fa(this._preselectState, this.buildPreselectHost(), e);
       } catch {
         return;
       }
-    } : void 0, this.checkoutIntentSelectors = ta(this.accountId), this.onPaymentPick = Ge(this.accountId) ? (e) => {
+    } : void 0, this.onPaymentPick = Ze(this.accountId) ? (e) => {
       try {
-        this.refreshConsentPrivacy(), Qo(this._preselectState, this.buildPreselectHost(), e);
+        this.refreshConsentPrivacy(), xa(this._preselectState, this.buildPreselectHost(), e);
       } catch {
         return;
       }
@@ -2963,15 +3182,18 @@ const ee = class ee {
   // A guest often types their email after the trigger page view has queued for want of one, so a
   // committed email input retries the queue. Only accounts with an entry that reads the form listen.
   armPreselectEmailInputListener() {
-    this._preselectEmailInputListener && (document.removeEventListener("input", this._preselectEmailInputListener, !0), document.removeEventListener("change", this._preselectEmailInputListener, !0), document.removeEventListener("blur", this._preselectEmailInputListener, !0), this._preselectEmailInputListener = void 0), ho(this.accountId) && (this._preselectEmailInputListener = (e) => {
-      this.refreshConsentPrivacy(), Ot(e), e.type === "change" && this._preselectState.pending.length > 0 && ga(this._preselectState, this.buildPreselectHost(), e) && this.flushPendingPreselectDispatches();
+    this._preselectEmailInputListener && (document.removeEventListener("input", this._preselectEmailInputListener, !0), document.removeEventListener("change", this._preselectEmailInputListener, !0), document.removeEventListener("blur", this._preselectEmailInputListener, !0), this._preselectEmailInputListener = void 0), qo(this.accountId) && (this._preselectEmailInputListener = (e) => {
+      if (this.refreshConsentPrivacy(), Yt(e), e.type !== "change") return;
+      !tc(this._preselectState, this.buildPreselectHost(), e, () => {
+        this.refreshConsentPrivacy(), this._preselectState.pending.length > 0 && this.flushPendingPreselectDispatches();
+      }) && this._preselectState.pending.length > 0 && ec(this._preselectState, this.buildPreselectHost(), e) && this.flushPendingPreselectDispatches();
     }, document.addEventListener("input", this._preselectEmailInputListener, !0), document.addEventListener("change", this._preselectEmailInputListener, !0), document.addEventListener("blur", this._preselectEmailInputListener, !0));
   }
   // A core released without the check reads false, so its page views are judged by their marker alone.
   isAutoLogPageViewOn() {
     const e = p().Rokt;
     try {
-      return W(e?.isAutoLogPageViewEnabled) && e.isAutoLogPageViewEnabled() === !0;
+      return j(e?.isAutoLogPageViewEnabled) && e.isAutoLogPageViewEnabled() === !0;
     } catch {
       return !1;
     }
@@ -2982,7 +3204,7 @@ const ee = class ee {
   isCheckoutIntentActive() {
     const e = p().Rokt;
     try {
-      return W(e?.isCheckoutIntentLive) && e.isCheckoutIntentLive() === !0;
+      return j(e?.isCheckoutIntentLive) && e.isCheckoutIntentLive() === !0;
     } catch {
       return !1;
     }
@@ -2992,7 +3214,7 @@ const ee = class ee {
   isLinkIntentWithheld() {
     const e = p().Rokt;
     try {
-      return W(e?.areAutoLinkClicksForwarded) && e.areAutoLinkClicksForwarded() === !1;
+      return j(e?.areAutoLinkClicksForwarded) && e.areAutoLinkClicksForwarded() === !1;
     } catch {
       return !1;
     }
@@ -3003,27 +3225,28 @@ const ee = class ee {
     return p().getInstance?.()?._Store?.isEnabled !== !1 && p()._getActiveForwarders().some((i) => i === this);
   }
   // A call carrying a form email can wait on identity search or launcher setup. A skipped one costs only
-  // the cached hit, so it goes out only if nothing changed: same user, still allowed, and no partner
-  // email has appeared, filtered or not; for a form email that replaced a malformed one, a malformed raw email or the
-  // same address doesn't count.
-  getFormEmailDropCause(e, i, n) {
+  // the cached hit, so it goes out only if nothing changed: same user, still allowed, no partner email has appeared,
+  // filtered or not, and a hashed form email still the form's; for a form email that replaced a malformed one, a
+  // malformed raw email or the same address doesn't count.
+  getFormEmailDropCause(e, i, n, r, s) {
     if (!this.isForwardingAllowed()) return "forwarding_disallowed";
     if (this.isTargetingDisabledNow() || !this.isPreselectionPrivacyAllowedNow()) return "privacy_signal";
     if (String(this.filters?.filteredUser?.getMPID?.() ?? "") !== String(i ?? "")) return "user_changed";
-    const r = n === void 0 ? void 0 : Ar(n);
-    if (di(this.buildPreselectHost(), e, {}, r)) return "partner_email";
+    const o = r === void 0 ? void 0 : qr(r), a = this.buildPreselectHost();
+    if (Li(a, e, {}, o, !1)) return "partner_email";
+    if (!ic(a, e, n, s)) return "form_changed";
   }
   // Whether this connection filters out the Email identity, or the identity mapped to the hashed email.
   isEmailIdentityFiltered() {
     const e = this.userIdentityFilters || [];
-    if (e.includes(Oa))
+    if (e.includes(wc))
       return !0;
     const i = this._mappedEmailSha256Key, n = p().IdentityType || {}, r = i ? Object.keys(n).find((o) => o.toLowerCase() === i) : void 0, s = r ? n[r] : void 0;
     return typeof s == "number" && e.includes(s);
   }
   evaluatePreselectPathname() {
     const e = window.location.pathname;
-    At(e), e !== this._lastPreselectPathname && (this.isTargetingDisabled() || (this._lastPreselectPathname = e, ia(this._preselectState, this.buildPreselectHost(), e), Bi(this._preselectState, this.buildPreselectHost(), e)));
+    Ut(e), e !== this._lastPreselectPathname && (this.isTargetingDisabled() || (this._lastPreselectPathname = e, ja(this._preselectState, this.buildPreselectHost(), e), fn(this._preselectState, this.buildPreselectHost(), e)));
   }
   fetchOptimizely() {
     const e = p()._getActiveForwarders().filter((i) => i.name === "Optimizely");
@@ -3052,7 +3275,7 @@ const ee = class ee {
   // Writes restricting flags into launcher options; an unrestricted flag goes back to its init value.
   applyPrivacyFlagsToOptions(e, i) {
     const n = p().Rokt?.launcherOptions || {};
-    for (const r of He)
+    for (const r of Je)
       i[r] ? e[r] = !0 : Object.prototype.hasOwnProperty.call(n, r) ? e[r] = n[r] : delete e[r];
   }
   // Values match the flag names in any letter case; an unknown value is reported rather than dropped silently.
@@ -3060,8 +3283,8 @@ const ee = class ee {
     if (!Array.isArray(e)) return [];
     const i = [];
     for (const n of e) {
-      if (!n || !f(n.map) || !f(n.value)) continue;
-      const r = n.value.trim().toLowerCase(), s = He.find((a) => a.toLowerCase() === r);
+      if (!n || !g(n.map) || !g(n.value)) continue;
+      const r = n.value.trim().toLowerCase(), s = Je.find((a) => a.toLowerCase() === r);
       if (!s) {
         this.warnConsentPrivacyOnce(
           `mapping_value:${r}`,
@@ -3091,39 +3314,39 @@ const ee = class ee {
   applyConsentPrivacy(e) {
     const i = p().getInstance?.()?._CookieConsentManager, n = p().Identity?.getCurrentUser?.() || null, r = { noTargeting: !1, noFunctional: !1, doNotShareOrSell: !1 };
     if (this._consentMappings.length || this._hasDerivedPrivacyFlags) {
-      const g = n?.getConsentState?.()?.getGDPRConsentState?.() || {};
-      for (const m of this._consentMappings)
-        Object.prototype.hasOwnProperty.call(g, m.map) && g[m.map]?.Consented === !1 && (r[m.value] = !0);
+      const h = n?.getConsentState?.()?.getGDPRConsentState?.() || {};
+      for (const y of this._consentMappings)
+        Object.prototype.hasOwnProperty.call(h, y.map) && h[y.map]?.Consented === !1 && (r[y.value] = !0);
       i?.replaceDerivedFlags?.(r), this._hasDerivedPrivacyFlags = this._consentMappings.length > 0;
     }
     const s = this.getInitPrivacyFlags(), o = {
       noTargeting: s.noTargeting || r.noTargeting || i?.getNoTargeting?.() === !0,
       noFunctional: s.noFunctional || r.noFunctional || i?.getNoFunctional?.() === !0,
       doNotShareOrSell: s.doNotShareOrSell || r.doNotShareOrSell || i?.getDoNotShareOrSell?.() === !0
-    }, a = He.some((g) => o[g] !== s[g]), c = this._effectivePrivacyFlags || s, l = !!this.launcher && this.launcher !== this._launcherBeforeCreation, u = this._isLauncherCreatedRestricted && l && this._privacyControlLauncher !== this.launcher;
+    }, a = Je.some((h) => o[h] !== s[h]), c = this._effectivePrivacyFlags || s, l = !!this.launcher && this.launcher !== this._launcherBeforeCreation, u = this._isLauncherCreatedRestricted && l && this._privacyControlLauncher !== this.launcher;
     if (!a && !this._effectivePrivacyFlags && !u && !this._privacyControlUnsent || (this._effectivePrivacyFlags = a ? o : null, e)) return;
-    c.noFunctional !== o.noFunctional && ki(o.noFunctional), (o.noFunctional || o.noTargeting) && !(c.noFunctional || c.noTargeting) && Ri(), this.isPageHistoryAllowed() || (je(), $e()), c.noTargeting !== o.noTargeting && this._exitIntentEnabledForAccount && (this.configureExitIntentBridge(this.getEffectiveExitIntentConfig(this.accountId)), this.launcher && this.pushExitIntentExtensionConfig());
+    c.noFunctional !== o.noFunctional && zi(o.noFunctional), (o.noFunctional || o.noTargeting) && !(c.noFunctional || c.noTargeting) && Xi(), this.isPageHistoryAllowed() || (Xe(), qe()), c.noTargeting !== o.noTargeting && this._exitIntentEnabledForAccount && (this.configureExitIntentBridge(this.getEffectiveExitIntentConfig(this.accountId)), this.launcher && this.pushExitIntentExtensionConfig());
     const d = n?.getMPID?.() ?? null;
     if (n && (c.noTargeting !== o.noTargeting || o.noTargeting !== s.noTargeting && this._noTargetingSyncedMpid !== d)) {
       this._noTargetingSyncedMpid = d;
       try {
         i?.syncNoTargetingAttribute?.(n);
-      } catch (g) {
+      } catch (h) {
         this.warnConsentPrivacyOnce(
           "no_targeting_sync",
-          `Rokt Kit: $NoTargeting sync failed: ${g instanceof Error ? g.message : String(g)}`
+          `Rokt Kit: $NoTargeting sync failed: ${h instanceof Error ? h.message : String(h)}`
         );
       }
     }
-    const h = this._launcherAttachState.context;
-    h && this.applyPrivacyFlagsToOptions(h.launcherOptions, o);
-    const v = He.some((g) => c[g] !== o[g]);
-    this.launcher && (v || this._privacyControlLauncher !== this.launcher) && this.sendPrivacyControl(this.launcher, o, l);
+    const f = this._launcherAttachState.context;
+    f && this.applyPrivacyFlagsToOptions(f.launcherOptions, o);
+    const _ = Je.some((h) => c[h] !== o[h]);
+    this.launcher && (_ || this._privacyControlLauncher !== this.launcher) && this.sendPrivacyControl(this.launcher, o, l);
   }
   // A launcher marked as sent is never sent the same flags again, so it is marked only once the call is made,
   // and unmarked if the call fails, so the next refresh retries it.
   sendPrivacyControl(e, i, n) {
-    if (n && (this._isLauncherCreatedRestricted = !1), !W(e.setPrivacyControl)) {
+    if (n && (this._isLauncherCreatedRestricted = !1), !j(e.setPrivacyControl)) {
       this._privacyControlLauncher = e, this._consentMappings.length && this.warnConsentPrivacyOnce(
         "launcher_setter",
         "Rokt Kit: consent mapping is configured but the launcher cannot apply privacy changes after it loads"
@@ -3175,8 +3398,8 @@ const ee = class ee {
     return Math.random() > 0.5;
   }
   getEffectiveExitIntentConfig(e) {
-    return dn(e) ? {
-      identifier: qa,
+    return Ln(e) ? {
+      identifier: jc,
       signals: {
         mouseExitTop: !0,
         scrollUpFast: !0,
@@ -3185,18 +3408,18 @@ const ee = class ee {
     } : null;
   }
   applyExitIntentExtensionOverride(e, i) {
-    return e ? i.includes(bt) ? i : [...i, bt] : i;
+    return e ? i.includes(Kt) ? i : [...i, Kt] : i;
   }
   extractExitIntentIdentifier(e) {
-    return e ? f(e.identifier) && e.identifier.length > 0 ? e.identifier : f(e.placementIdentifier) && e.placementIdentifier.length > 0 ? e.placementIdentifier : null : null;
+    return e ? g(e.identifier) && e.identifier.length > 0 ? e.identifier : g(e.placementIdentifier) && e.placementIdentifier.length > 0 ? e.placementIdentifier : null : null;
   }
   applyIdentityCapturePayload(e, i) {
     const n = {}, r = e.email;
-    f(r) && r.length > 0 && (n.email = r);
+    g(r) && r.length > 0 && (n.email = r);
     const s = e.mobile_number;
-    f(s) && s.length > 0 && (n.mobile_number = s);
+    g(s) && s.length > 0 && (n.mobile_number = s);
     const o = p().Identity?.modify;
-    if (W(o) && Object.keys(n).length > 0)
+    if (j(o) && Object.keys(n).length > 0)
       try {
         o({ userIdentities: n });
       } catch (c) {
@@ -3236,7 +3459,7 @@ const ee = class ee {
           exitIntentReason: e
         }
       };
-      r[wt] = !0;
+      r[Mt] = !0;
       const s = p().Rokt?.selectPlacements?.(r);
       return Promise.resolve(s).catch(() => {
       }), !0;
@@ -3256,12 +3479,12 @@ const ee = class ee {
     this._consentPrivacyWarnings.has(e) || (this._consentPrivacyWarnings.add(e), this._recordInitWarning(i, "CONSENT_PRIVACY_WARNING"));
   }
   logAdoptedLauncherScript(e, i) {
-    const n = sn(e.src), r = sn(i), s = on(n);
+    const n = Pn(e.src), r = Pn(i), s = bn(n);
     this.loggingService?.log({
       message: `Rokt Kit: attached to a launcher script already on the page [${s}]`,
       code: "LAUNCHER_SCRIPT_ADOPTED"
     }), n?.href !== r?.href && this.loggingService?.log({
-      message: `Rokt Kit: the launcher script on the page differs from the one the kit builds [expected ${on(r)}] [actual ${s}]`,
+      message: `Rokt Kit: the launcher script on the page differs from the one the kit builds [expected ${bn(r)}] [actual ${s}]`,
       code: "LAUNCHER_SCRIPT_SRC_MISMATCH"
     });
   }
@@ -3273,8 +3496,8 @@ const ee = class ee {
     }
   }
   pushExitIntentExtensionConfig() {
-    !this._exitIntentConfig || !W(window.Rokt?.setExtensionData) || window.Rokt.setExtensionData({
-      [bt]: this._exitIntentConfig
+    !this._exitIntentConfig || !j(window.Rokt?.setExtensionData) || window.Rokt.setExtensionData({
+      [Kt]: this._exitIntentConfig
     });
   }
   captureTiming(e) {
@@ -3285,120 +3508,120 @@ const ee = class ee {
    * Initializes the Rokt forwarder with settings from the mParticle server.
    */
   init(e, i, n, r, s) {
-    const o = pe(e.consentMappingSDK);
-    this._consentMappings = this.parseConsentMappings(o), this._consentMappings.length && !W(p().getInstance?.()?._CookieConsentManager?.replaceDerivedFlags) && this.warnConsentPrivacyOnce(
+    const o = Ee(e.consentMappingSDK);
+    this._consentMappings = this.parseConsentMappings(o), this._consentMappings.length && !j(p().getInstance?.()?._CookieConsentManager?.replaceDerivedFlags) && this.warnConsentPrivacyOnce(
       "core_derived_flags",
       "Rokt Kit: consent mapping is configured but this mParticle SDK version cannot apply it"
     ), this.refreshConsentPrivacy(!0);
     const a = this._effectivePrivacyFlags?.noFunctional === !0 || p().Rokt?.launcherOptions?.noFunctional === !0 || this.isDeviceIdDisabled();
-    ki(a), a || this.isTargetingDisabled() ? Ri() : (is(), ss()), this.isPageHistoryAllowed() || (je(), $e());
+    zi(a), a || this.isTargetingDisabled() ? Xi() : (Ls(), Os()), this.isPageHistoryAllowed() || (Xe(), qe());
     const c = e, l = c.accountId;
-    this._identityCallCount = 0, this._lastNonModifyCallCount = 0, this._isModifyIdentityCallInProgress = !1, this._exitIntentEnabledForAccount = dn(l);
+    this._identityCallCount = 0, this._lastNonModifyCallCount = 0, this._isModifyIdentityCallInProgress = !1, this._exitIntentEnabledForAccount = Ln(l);
     const u = this._exitIntentEnabledForAccount ? this.getEffectiveExitIntentConfig(l) : null;
     this._exitIntentEnabledForAccount ? this.configureExitIntentBridge(u) : this.configureExitIntentBridge(null), this.accountId = l || null;
-    const d = this.accountId ? uo(this.accountId, c.preselectionConfig) : void 0;
-    this._perCallMappedNames = jr(
-      pe(c.placementAttributesMapping)
+    const d = this.accountId ? Bo(this.accountId, c.preselectionConfig) : void 0;
+    this._perCallMappedNames = hs(
+      Ee(c.placementAttributesMapping)
     ), this.userAttributes = this.withoutCarryDeniedAttributes(s), this.armPreselectPathnameTrigger(), this._onboardingExpProvider = c.onboardingExpProvider;
-    const h = pe(c.placementEventMapping);
-    this.placementEventMappingLookup = cn(h);
-    const v = pe(
+    const f = Ee(c.placementEventMapping);
+    this.placementEventMappingLookup = Cn(f);
+    const _ = Ee(
       c.placementEventAttributeMapping
     );
-    this.placementEventAttributeMappingLookup = ln(v), c.hashedEmailUserIdentityType && (this._mappedEmailSha256Key = c.hashedEmailUserIdentityType.toLowerCase()), this._workspaceIdSyncApiKey = f(c.workspaceIdSyncApiKey) ? c.workspaceIdSyncApiKey : void 0;
-    const g = p().Rokt?.domain, { roktExtensionsQueryParams: m, legacyRoktExtensions: T, loadThankYouElement: b } = an(
+    this.placementEventAttributeMappingLookup = Sn(_), c.hashedEmailUserIdentityType && (this._mappedEmailSha256Key = c.hashedEmailUserIdentityType.toLowerCase()), this._workspaceIdSyncApiKey = g(c.workspaceIdSyncApiKey) ? c.workspaceIdSyncApiKey : void 0;
+    const h = p().Rokt?.domain, { roktExtensionsQueryParams: y, legacyRoktExtensions: A, loadThankYouElement: S } = wn(
       c.roktExtensions
-    ), C = this.applyExitIntentExtensionOverride(
+    ), P = this.applyExitIntentExtensionOverride(
       u,
-      m
-    ), _ = {
+      y
+    ), E = {
       ...p().Rokt?.launcherOptions || {}
     };
-    this._effectivePrivacyFlags && this.applyPrivacyFlagsToOptions(_, this._effectivePrivacyFlags), this.integrationName = nc(_.integrationName), _.integrationName = this.integrationName, this.domain = g;
+    this._effectivePrivacyFlags && this.applyPrivacyFlagsToOptions(E, this._effectivePrivacyFlags), this.integrationName = Jc(E.integrationName), E.integrationName = this.integrationName, this.domain = h;
     const k = {
       loggingUrl: c.loggingUrl,
       errorUrl: c.errorUrl,
-      integrationDomain: g,
+      integrationDomain: h,
       isLoggingEnabled: p().config?.isLoggingEnabled === !0
-    }, w = new gn(
+    }, D = new Rn(
       k,
       this.integrationName,
       window.__rokt_li_guid__,
       c.accountId
-    ), y = new hn(
+    ), m = new On(
       k,
-      w,
+      D,
       this.integrationName,
       window.__rokt_li_guid__,
       c.accountId
     );
-    if (this.errorReportingService = w, this.loggingService = y, this._flushInitWarnings(), d && y.log({
+    if (this.errorReportingService = D, this.loggingService = m, this._flushInitWarnings(), d && m.log({
       message: `Rokt Kit: preselectionConfig setting is invalid [reason=${d}], using the built-in preselection config`,
       code: "PRESELECT_CONFIG_INVALID"
-    }), p()._registerErrorReportingService && p()._registerErrorReportingService(w), p()._registerLoggingService && p()._registerLoggingService(y), n)
+    }), p()._registerErrorReportingService && p()._registerErrorReportingService(D), p()._registerLoggingService && p()._registerLoggingService(m), n)
       return this.testHelpers = {
-        generateLauncherScript: tn,
-        generateThankYouElementScript: nn,
-        extractRoktExtensionConfig: an,
-        hashEventMessage: un,
-        parseSettingsString: pe,
-        generateMappedEventLookup: cn,
-        generateMappedEventAttributeLookup: ln,
-        sendAdBlockMeasurementSignals: fn,
-        createAutoRemovedIframe: Ht,
-        djb2: re,
-        setAllowedOriginHashes: (E) => {
-          ee._allowedOriginHashes = E;
+        generateLauncherScript: En,
+        generateThankYouElementScript: An,
+        extractRoktExtensionConfig: wn,
+        hashEventMessage: Tn,
+        parseSettingsString: Ee,
+        generateMappedEventLookup: Cn,
+        generateMappedEventAttributeLookup: Sn,
+        sendAdBlockMeasurementSignals: kn,
+        createAutoRemovedIframe: oi,
+        djb2: te,
+        setAllowedOriginHashes: (b) => {
+          re._allowedOriginHashes = b;
         },
-        ReportingTransport: ke,
-        ErrorReportingService: gn,
-        LoggingService: hn,
-        RateLimiter: Nr,
-        ErrorCodes: _i,
-        WSDKErrorSeverity: Le,
-        resetLauncherAttachState: () => Sa(this._launcherAttachState)
-      }, this.attachLauncher(l, _), "Successfully initialized: " + G;
-    if (b && (p().Rokt.flushOnShoppableAdsReadyMessageQueue?.(this), rn(Ha, nn(g), {
+        ReportingTransport: Ke,
+        ErrorReportingService: Rn,
+        LoggingService: On,
+        RateLimiter: as,
+        ErrorCodes: Fi,
+        WSDKErrorSeverity: Ue,
+        resetLauncherAttachState: () => Ac(this._launcherAttachState)
+      }, this.attachLauncher(l, E), "Successfully initialized: " + Y;
+    if (S && (p().Rokt.flushOnShoppableAdsReadyMessageQueue?.(this), In(Uc, An(h), {
       onLoad: () => {
         this._isThankYouElementLoaded = !0, this._thankYouElementOnLoadCallback && this._thankYouElementOnLoadCallback();
       },
-      onError: (E) => {
-        console.error("Error loading Rokt Thank You Element script:", E);
+      onError: (b) => {
+        console.error("Error loading Rokt Thank You Element script:", b);
       }
     })), this.isLauncherReadyToAttach())
-      this.attachLauncher(l, _, T);
+      this.attachLauncher(l, E, A);
     else {
-      const E = tn(g, C), D = rn($a, E, {
+      const b = En(h, P), C = In(Fc, b, {
         onLoad: () => {
-          this.isLauncherReadyToAttach() ? (this.refreshConsentPrivacy(), this.attachLauncher(l, _, T)) : console.error("Rokt object is not available after script load.");
+          this.isLauncherReadyToAttach() ? (this.refreshConsentPrivacy(), this.attachLauncher(l, E, A)) : console.error("Rokt object is not available after script load.");
         },
-        onError: (A) => {
-          console.error("Error loading Rokt launcher script:", A);
+        onError: (F) => {
+          console.error("Error loading Rokt launcher script:", F);
         }
       });
-      D && this.logAdoptedLauncherScript(D, E), this.captureTiming(ee.PERFORMANCE_MARKS.RoktScriptAppended);
+      C && this.logAdoptedLauncherScript(C, b), this.captureTiming(re.PERFORMANCE_MARKS.RoktScriptAppended);
     }
-    return "Successfully initialized: " + G;
+    return "Successfully initialized: " + Y;
   }
   process(e) {
-    if (this.refreshConsentPrivacy(), e.EventDataType === Qi && At(window.location.pathname), !this.isTargetingDisabled()) {
-      if (e.EventDataType === Qi) {
+    if (this.refreshConsentPrivacy(), e.EventDataType === _n && Ut(window.location.pathname), !this.isTargetingDisabled()) {
+      if (e.EventDataType === _n) {
         if (this._exitIntentEnabledForAccount && this._exitIntentWatcher.resetPageViewState(), this.isPageHistoryAllowed()) {
           const i = this.isAutoLogPageViewOn();
-          zr(this.loggingService, e.EventAttributes, i), this.capturePageView(e, i);
+          As(this.loggingService, e.EventAttributes, i), this.capturePageView(e, i);
         } else
-          je(), $e();
-        Ae(this._preselectState, this.buildPreselectHost(), e), Bi(this._preselectState, this.buildPreselectHost());
+          Xe(), qe();
+        Te(this._preselectState, this.buildPreselectHost(), e), fn(this._preselectState, this.buildPreselectHost());
       }
-      tt(e) && Jo(this.buildPreselectHost(), e), na(this.accountId, e.EventName) && aa(this._preselectState, this.buildPreselectHost(), e);
+      lt(e) && Ma(this.buildPreselectHost(), e), Wa(this.accountId, e.EventName) && za(this._preselectState, this.buildPreselectHost(), e);
     }
-    if (e.EventDataType === Ga && (je(), $e(), ui(this._preselectState), this.accountId && (le(this.accountId), Di(this.accountId), Ui(this.accountId))), !this.isKitReady())
-      return "Kit not ready for forwarder: " + G;
-    if (W(p().Rokt?.setLocalSessionAttribute) && !tt(e) && (R(this.placementEventAttributeMappingLookup) || this.applyPlacementEventAttributeMapping(e), !R(this.placementEventMappingLookup))) {
-      const i = un(e.EventDataType, e.EventCategory, e.EventName ?? "");
+    if (e.EventDataType === Mc && (Xe(), qe(), Ti(this._preselectState), this.accountId && (he(this.accountId), Ji(this.accountId), en(this.accountId))), !this.isKitReady())
+      return "Kit not ready for forwarder: " + Y;
+    if (j(p().Rokt?.setLocalSessionAttribute) && !lt(e) && (T(this.placementEventAttributeMappingLookup) || this.applyPlacementEventAttributeMapping(e), !T(this.placementEventMappingLookup))) {
+      const i = Tn(e.EventDataType, e.EventCategory, e.EventName ?? "");
       this.placementEventMappingLookup[String(i)] && p().Rokt.setLocalSessionAttribute?.(this.placementEventMappingLookup[String(i)], !0);
     }
-    return "Successfully sent to forwarder: " + G;
+    return "Successfully sent to forwarder: " + Y;
   }
   setExtensionData(e) {
     if (!this.isKitReady()) {
@@ -3408,36 +3631,36 @@ const ee = class ee {
     window.Rokt.setExtensionData(e);
   }
   isCarryDenied(e) {
-    return pn(e) || this._perCallMappedNames.has(Oe(e));
+    return Dn(e) || this._perCallMappedNames.has(Ve(e));
   }
   withoutCarryDeniedAttributes(e) {
-    return $r(e, this._perCallMappedNames);
+    return ps(e, this._perCallMappedNames);
   }
   // Core saves no order or payment key to the profile, except one the kit reads back from there itself: the account's
   // pre-selection cart attribute, a gate only, which no call ever sends on.
   isProfileKeptAttribute(e) {
-    return f(e) && Pt(this.accountId, e);
+    return g(e) && Ft(this.accountId, e);
   }
   setUserAttribute(e, i) {
     this.isCarryDenied(e) || (this.userAttributes[e] = i);
-    const n = Pt(this.accountId, e);
-    return n && this.forgetCartAdd(), (ca(this.accountId, e) || Fe(e, this._mappedEmailSha256Key) || n) && this.flushPendingPreselectDispatches(), "Successfully set user attribute for forwarder: " + G;
+    const n = Ft(this.accountId, e);
+    return n && this.forgetCartAdd(), (Xa(this.accountId, e) || We(e, this._mappedEmailSha256Key) || n) && this.flushPendingPreselectDispatches(), "Successfully set user attribute for forwarder: " + Y;
   }
   // The page's cart attribute or a logout replaces a remembered add-to-cart click. Under noTargeting, or for an account
   // that never remembers one, nothing is written to the device.
   forgetCartAdd() {
-    this.refreshConsentPrivacy(), this.accountId && Ts(this.accountId, !this.isTargetingDisabled() && Lo(this.accountId));
+    this.refreshConsentPrivacy(), this.accountId && eo(this.accountId, !this.isTargetingDisabled() && ma(this.accountId));
   }
   removeUserAttribute(e) {
-    return delete this.userAttributes[e], Pt(this.accountId, e) && this.forgetCartAdd(), "Successfully removed user attribute for forwarder: " + G;
+    return delete this.userAttributes[e], Ft(this.accountId, e) && this.forgetCartAdd(), "Successfully removed user attribute for forwarder: " + Y;
   }
   handleIdentityComplete(e, i) {
-    return this.userAttributes = this.withoutCarryDeniedAttributes(e.getAllUserAttributes()), "Successfully called " + i + " for forwarder: " + G;
+    return this.userAttributes = this.withoutCarryDeniedAttributes(e.getAllUserAttributes()), "Successfully called " + i + " for forwarder: " + Y;
   }
   onUserIdentified(e) {
     this._isModifyIdentityCallInProgress ? this._isModifyIdentityCallInProgress = !1 : (this._identityCallCount += 1, this._lastNonModifyCallCount = this._identityCallCount), this.refreshConsentPrivacy();
     const i = e;
-    this.filters.filteredUser = i, this._workspaceSearchInFlightPromise = this.search(i);
+    this.filters.filteredUser = i, Qa(this.buildPreselectHost()), this._workspaceSearchInFlightPromise = this.search(i);
     const n = this.handleIdentityComplete(e, "onUserIdentified");
     return this.flushPendingPreselectDispatches(), n;
   }
@@ -3452,7 +3675,7 @@ const ee = class ee {
     if (r)
       for (const c of Object.keys(r)) {
         const l = r[c];
-        f(l) && l.length > 0 && (s[c] = l);
+        g(l) && l.length > 0 && (s[c] = l);
       }
     const o = Object.keys(s);
     if (o.length === 0)
@@ -3472,7 +3695,7 @@ const ee = class ee {
     return this._isModifyIdentityCallInProgress = !1, this._identityCallCount += 1, this._lastNonModifyCallCount = this._identityCallCount, this.handleIdentityComplete(e, "onLoginComplete");
   }
   onLogoutComplete(e, i) {
-    return this._isModifyIdentityCallInProgress = !1, this._identityCallCount += 1, this._lastNonModifyCallCount = this._identityCallCount, this.userIdentifiedInWorkspace = !1, this._workspaceSearchInFlightPromise = null, this._workspaceLastSearchedIdentitiesKey = void 0, this.accountId && (le(this.accountId), Di(this.accountId), Ui(this.accountId), this.forgetCartAdd()), this.handleIdentityComplete(e, "onLogoutComplete");
+    return this._isModifyIdentityCallInProgress = !1, this._identityCallCount += 1, this._lastNonModifyCallCount = this._identityCallCount, this.userIdentifiedInWorkspace = !1, this._workspaceSearchInFlightPromise = null, this._workspaceLastSearchedIdentitiesKey = void 0, this.accountId && (he(this.accountId), Ji(this.accountId), en(this.accountId), this.forgetCartAdd()), this.handleIdentityComplete(e, "onLogoutComplete");
   }
   onModifyComplete(e, i) {
     return this._identityCallCount += 1, this._isModifyIdentityCallInProgress = !0, p()?.Identity?.getCurrentUser?.()?.isLoggedIn?.() === !0 && (this._lastNonModifyCallCount = this._identityCallCount), this.handleIdentityComplete(e, "onModifyComplete");
@@ -3507,7 +3730,7 @@ const ee = class ee {
     if (n) {
       const r = this._workspaceSearchInFlightPromise, s = r ? Promise.race([
         r,
-        new Promise((o) => setTimeout(o, en))
+        new Promise((o) => setTimeout(o, vn))
       ]) : Promise.resolve();
       return Promise.all([n, s]).then(
         () => this._dispatchPlacements(e, i)
@@ -3517,7 +3740,7 @@ const ee = class ee {
       const r = this._workspaceSearchInFlightPromise;
       return Promise.race([
         r,
-        new Promise((s) => setTimeout(s, en))
+        new Promise((s) => setTimeout(s, vn))
       ]).then(() => this._dispatchPlacements(e, i));
     }
     return this._dispatchPlacements(e);
@@ -3526,11 +3749,11 @@ const ee = class ee {
   // attributes the workspace's attribute filter lets the call send. A call for an entry with a fixed
   // targetPageIdentifier always is. The entry is the one the fire named, else the one its identifier keys.
   isPreselectTargetAllowed(e, i) {
-    const n = i.identifier, r = f(e) ? e : f(n) ? n : void 0, s = Ze(this.accountId, r);
+    const n = i.identifier, r = g(e) ? e : g(n) ? n : void 0, s = at(this.accountId, r);
     if (s?.targetPageIdentifierAttribute === void 0)
       return !0;
-    const o = I(i.attributes) ? i.attributes : {};
-    return Ie(s, this.filterPreselectAttributes(o)) === n;
+    const o = v(i.attributes) ? i.attributes : {};
+    return Ce(s, this.filterPreselectAttributes(o)) === n;
   }
   // These attributes less those the workspace's attribute filter keeps off this kit's calls.
   filterPreselectAttributes(e) {
@@ -3541,9 +3764,9 @@ const ee = class ee {
   // then the cached user attributes merged in, filtered and overridden for the target page, then the
   // session attributes, so a later source wins as it does on the wire.
   getOutgoingPreselectAttributes(e, i) {
-    const n = { ...this.withoutCarryDeniedAttributes(this.userAttributes), ...e }, r = this.filterPreselectAttributes(n), s = this.returnUserIdentities(this.filters?.filteredUser || null), o = Vi(
+    const n = { ...this.withoutCarryDeniedAttributes(this.userAttributes), ...e }, r = this.filterPreselectAttributes(n), s = this.returnUserIdentities(this.filters?.filteredUser || null), o = on(
       this.accountId,
-      i ? Ut(r, this.buildPreselectAttributeDefaults(i, e)) : r,
+      i ? qt(r, this.buildPreselectAttributeDefaults(i, e)) : r,
       this.findFiredEntry(i)
     );
     return {
@@ -3551,6 +3774,13 @@ const ee = class ee {
       ...o,
       ...this.returnLocalSessionAttributes()
     };
+  }
+  withPreselectSessionEmail(e, i) {
+    const n = this.returnLocalSessionAttributes(), r = {
+      ...v(e.attributes) ? e.attributes : {},
+      ...i?.readEmailInput === !0 ? n : {}
+    };
+    return ri(i, r, n, !0), r;
   }
   isStillCurrentUser(e, i) {
     const n = p().Identity?.getCurrentUser?.();
@@ -3562,7 +3792,7 @@ const ee = class ee {
       mpid: String(e?.getMPID?.() ?? ""),
       loggedIn: e?.isLoggedIn?.() === !0,
       hasIdentities: Object.values(e?.getUserIdentities?.()?.userIdentities || {}).some(
-        (i) => f(i) && i !== ""
+        (i) => g(i) && i !== ""
       ),
       identityCallCount: this._identityCallCount
     };
@@ -3582,33 +3812,34 @@ const ee = class ee {
     const n = p().Identity?.getCurrentUser?.();
     if (e.loggedIn && n?.isLoggedIn?.() !== !0)
       return !1;
-    const r = n?.getUserIdentities?.()?.userIdentities || {}, s = this._mappedEmailSha256Key, o = i[ee.EMAIL_SHA256_KEY] || (s ? i[s] : void 0), a = [];
-    return i.email && a.push([i.email, r.email]), o && a.push([o, s ? r[s] : void 0]), a.length === 0 ? !e.hasIdentities : a.every(([c, l]) => f(c) && c === l);
+    const r = n?.getUserIdentities?.()?.userIdentities || {}, s = this._mappedEmailSha256Key, o = i[re.EMAIL_SHA256_KEY] || (s ? i[s] : void 0), a = [];
+    return i.email && a.push([i.email, r.email]), o && a.push([o, s ? r[s] : void 0]), a.length === 0 ? !e.hasIdentities : a.every(([c, l]) => g(c) && c === l);
   }
   // Reports why a pre-selection call was dropped and undoes the records its fire wrote: a dropped call is not the
   // checkout's pre-selection, so it must not hold off the next fire.
   dropPreselect(e, i, n) {
-    this.loggingService?.logPlacementDiagnostic(Qt("missed", i, n)), e?.();
+    this.loggingService?.logPlacementDiagnostic(pi("missed", i, n)), e?.();
   }
   _dispatchPlacements(e, i) {
     this.refreshConsentPrivacy();
-    const n = e ? ha(e) : void 0;
-    if (e?.preselect === !0 && !ei(this.buildPreselectHost())) {
-      n?.();
+    const n = e ? sc(e) : void 0, r = e ? oc(e) : void 0;
+    if (e?.preselect === !0 && !yi(this.buildPreselectHost())) {
+      nr(this), n?.();
       return;
     }
-    if (e?.[wt] === !0 && this.isTargetingDisabled())
+    if (e?.[Mt] === !0 && this.isTargetingDisabled())
       return;
-    const r = e?.[it], s = e?.[Vt], o = e?.[jt], a = { ...e };
-    if (delete a[it], delete a[Vt], delete a[jt], delete a[wt], e = a, e.preselect === !0 && !this.isPreselectTargetAllowed(o, e))
+    const s = e?.[ut], o = e?.[ti], a = e?.[ii], c = g(a) ? a : g(e?.identifier) ? e.identifier : void 0, l = e?.preselect === !0 ? this.findFiredEntry(c) : void 0, u = e?.preselect === !0 ? e[ei] : void 0, d = { ...e };
+    if (delete d[ei], delete d[ut], delete d[ti], delete d[ii], delete d[Mt], e = d, e.preselect === !0 && !this.isPreselectTargetAllowed(a, e))
       return this.dropPreselect(n, "no_target_page_identifier", { cause: "filtered" });
-    if (s !== void 0) {
-      const ie = I(s) ? s : {}, he = ie.requireLogin !== !1;
-      if (!this.isStillCurrentUser(String(ie.mpid ?? ""), he))
-        return this.dropPreselect(n, he ? "logged_in_dropped" : "user_changed_dropped");
+    if (o !== void 0) {
+      const J = v(o) ? o : {}, ve = J.requireLogin !== !1;
+      if (!this.isStillCurrentUser(String(J.mpid ?? ""), ve))
+        return this.dropPreselect(n, ve ? "logged_in_dropped" : "user_changed_dropped");
     }
-    const c = i !== void 0 && this.hasUserChangedSince(i), l = c && i?.hasIdentities === !0;
-    if (i && c && !this.mayGoOutForNewUser(i, I(e.attributes) ? e.attributes : {})) {
+    const f = i !== void 0 && this.hasUserChangedSince(i), _ = f && i?.hasIdentities === !0;
+    if (i && f && // A session email only ever adds a check: it is the page's, not proof the queued attributes are the new user's.
+    (!this.mayGoOutForNewUser(i, v(e.attributes) ? e.attributes : {}) || !this.mayGoOutForNewUser(i, this.withPreselectSessionEmail(e, l)))) {
       if (e.preselect === !0)
         return this.dropPreselect(n, i.loggedIn ? "logged_in_dropped" : "user_changed_dropped");
       this.loggingService?.log({
@@ -3617,79 +3848,96 @@ const ee = class ee {
       }), n?.();
       return;
     }
-    const u = I(r) ? r : void 0, d = u && f(u.key) ? u.key : void 0;
-    if (d) {
-      const ie = L(e.attributes || {}, d), he = u.replaced === !0 && f(ie) ? ie : void 0, Ci = this.getFormEmailDropCause(d, u.mpid, he);
-      if (Ci)
-        return this.dropPreselect(n, "form_email_dropped", { cause: Ci });
+    const h = v(s) ? s : void 0, y = h && g(h.key) ? h.key : void 0;
+    if (y) {
+      const J = L(e.attributes || {}, y), ve = h.replaced === !0 && g(J) ? J : void 0, Wi = this.getFormEmailDropCause(
+        y,
+        h.mpid,
+        J,
+        ve,
+        l
+      );
+      if (Wi)
+        return this.dropPreselect(n, "form_email_dropped", { cause: Wi });
     }
-    const h = e.attributes || {}, v = this.withoutCarryDeniedAttributes(this.userAttributes), g = { ...v, ...h }, m = this.filters || {}, T = m.userAttributeFilters || [], b = m.filteredUser || null, C = b ? b.getMPID() : null;
-    let _;
-    m ? m.filterUserAttributes ? _ = m.filterUserAttributes(g, T) : _ = g : (console.warn("Rokt Kit: No filters available, using user attributes"), _ = g);
-    const k = this.withoutCarryDeniedAttributes(_);
-    d && (Object.prototype.hasOwnProperty.call(v, d) ? k[d] = v[d] : delete k[d]), this.userAttributes = k;
-    const w = this._onboardingExpProvider === "Optimizely" ? this.fetchOptimizely() : {}, y = this.returnUserIdentities(b), E = this.returnLocalSessionAttributes(), D = this.isPageHistoryAllowed(), A = D ? Br(Oi()) : [], H = D ? Xr() : null, Z = this.readMpSessionId(), z = this.readMpDeviceId(), Q = typeof e.identifier == "string" ? e.identifier : void 0, U = f(o) ? o : Q, x = e.preselect !== !0 && this.isPreselectionEnabled() && Hn(this.accountId) ? this.filterPreselectAttributes(go(v, h)) : {}, ge = e.preselect === !0 ? this.findFiredEntry(U) : this.findCacheConfigEntry(Q, x), Ve = e.preselect === !0 ? this.buildPreselectAttributeDefaults(U, h) : void 0, vi = e.preselect === !0 ? Vi(
+    const A = e.attributes || {}, S = this.withoutCarryDeniedAttributes(this.userAttributes), P = { ...S, ...A }, E = e.preselect === !0 ? this.readTimeOnSite() : void 0;
+    E && (Xc.forEach((J) => delete P[J]), Object.assign(P, E));
+    const k = this.filters || {}, D = k.userAttributeFilters || [], m = k.filteredUser || null, b = m ? m.getMPID() : null;
+    let C;
+    k ? k.filterUserAttributes ? C = k.filterUserAttributes(P, D) : C = P : (console.warn("Rokt Kit: No filters available, using user attributes"), C = P);
+    const F = this.withoutCarryDeniedAttributes(C);
+    y && (Object.prototype.hasOwnProperty.call(S, y) ? F[y] = S[y] : delete F[y]), this.userAttributes = F;
+    const ie = this._onboardingExpProvider === "Optimizely" ? this.fetchOptimizely() : {}, w = this.returnUserIdentities(m), $ = this.returnLocalSessionAttributes(), ee = this.isPageHistoryAllowed(), q = ee ? Es(qi()) : [], ge = ee ? Is() : null, M = this.readMpSessionId(), ne = this.readMpDeviceId(), B = typeof e.identifier == "string" ? e.identifier : void 0, Ui = e.preselect !== !0 && this.isPreselectionEnabled() && pr(this.accountId) ? this.filterPreselectAttributes(Xo(S, A)) : {}, ye = e.preselect === !0 ? this.findFiredEntry(c) : this.findCacheConfigEntry(B, Ui), Re = e.preselect === !0 ? this.buildPreselectAttributeDefaults(c, A) : void 0, Ki = e.preselect === !0 ? on(
       this.accountId,
-      Ut(_, Ve),
-      ge
-    ) : _, X = {
-      ...y,
-      ...vi,
+      qt(C, Re),
+      ye
+    ) : C, G = {
       ...w,
-      ...E,
-      ...A.length ? { [Ya]: JSON.stringify(A) } : {},
-      ...H ? { [Ba]: H } : {},
-      ...!l && this.userIdentifiedInWorkspace ? { [Wa]: !0 } : {},
-      ...Z ? { [za]: Z } : {},
-      ...z ? { [Zi]: z } : {},
-      mpid: C
+      ...Ki,
+      ...ie,
+      ...$,
+      ...q.length ? { [xc]: JSON.stringify(q) } : {},
+      ...ge ? { [Hc]: ge } : {},
+      ...!_ && this.userIdentifiedInWorkspace ? { [Kc]: !0 } : {},
+      ...M ? { [Vc]: M } : {},
+      ...ne ? { [yn]: ne } : {},
+      mpid: b
     };
-    this.isDeviceIdDisabled() && delete X[Zi], e.preselect !== !0 && Oo(this.buildPreselectHost(), Q, X, x);
-    const _t = vi[Ir];
-    if (e.preselect === !0 && f(_t) && (_t.indexOf("intent_") === 0 || _t.indexOf("pageview_cart|") === 0) && !Gn(X, this._mappedEmailSha256Key))
+    e.preselect === !0 && ri(l, G, $), this.isDeviceIdDisabled() && delete G[yn], e.preselect !== !0 && va(this.buildPreselectHost(), B, G, Ui);
+    const Oe = Ki[Yr];
+    if (e.preselect === !0 && g(Oe) && (Oe.indexOf("intent_") === 0 || Oe.indexOf("pageview_cart|") === 0) && !_r(G, this._mappedEmailSha256Key))
       return this.dropPreselect(n, "no_strict_email", { cause: "lost_before_dispatch" });
-    const Ei = bo(
-      ge,
-      Ve,
-      X,
-      Q
-    ), Ii = wo(ge, Ve, X), Pi = To(
-      ge,
-      X,
-      e.preselect !== !0
+    if (g(u) && nc(this.buildPreselectHost(), l, G, u)) {
+      this.dropPreselect(
+        n,
+        g(Oe) && Oe.indexOf("recovered|") === 0 ? `missing_persisted_attribute:${u}` : `missing_attribute:${u}`,
+        { cause: "lost_before_dispatch" }
+      ), r?.();
+      return;
+    }
+    const Mi = oa(
+      ye,
+      Re,
+      G,
+      B
+    ), xi = aa(ye, Re, G), Hi = ga(
+      ye,
+      G,
+      e.preselect !== !0,
+      Re
     );
-    delete X[xi];
-    const Ai = tr(Ve, X);
-    Ai && (X[xi] = Ai);
-    const Fr = {
+    delete G[sn];
+    const Vi = Cr(Re, G);
+    Vi && (G[sn] = Vi);
+    const cs = {
       ...e,
-      attributes: X,
-      ...ge ? { cacheMatchKeys: ir(ge) } : {},
-      ...Ei ? { cacheIdentityKeys: Ei } : {},
-      ...Ii ? { cacheMatchValues: Ii } : {},
-      ...Pi ? { cacheMatchTokens: Pi } : {}
-    }, vt = this.currentUserSnapshot(), Et = i?.loggedIn && !c && !vt.loggedIn ? { ...vt, loggedIn: !0, identityCallCount: i.identityCallCount } : vt, bi = this.launcher.selectPlacements(Fr), wi = e.preselect === !0, Ur = () => {
-      if (!wi) {
-        if (this.hasUserChangedSince(Et) && (Et.loggedIn || Et.hasIdentities)) {
+      attributes: G,
+      ...ye ? { cacheMatchKeys: Sr(ye) } : {},
+      ...Mi ? { cacheIdentityKeys: Mi } : {},
+      ...xi ? { cacheMatchValues: xi } : {},
+      ...Hi ? { cacheMatchTokens: Hi } : {}
+    }, Ot = this.currentUserSnapshot(), Dt = i?.loggedIn && !f && !Ot.loggedIn ? { ...Ot, loggedIn: !0, identityCallCount: i.identityCallCount } : Ot, $i = this.launcher.selectPlacements(cs), ji = e.preselect === !0, ls = () => {
+      if (!ji) {
+        if (this.hasUserChangedSince(Dt) && (Dt.loggedIn || Dt.hasIdentities)) {
           this.loggingService?.log({
             message: "Rokt Kit: Skipped the selectPlacements event because its user changed before the selection resolved",
             code: "SELECT_PLACEMENTS_EVENT_USER_CHANGED"
           });
           return;
         }
-        this.logSelectPlacementsEvent(X);
+        this.logSelectPlacementsEvent(G);
       }
     };
-    return Promise.resolve(bi).then((ie) => {
-      if (!wi)
-        return this.trackPlacementEngagement(ie), ie?.context?.sessionId?.then((he) => this.setRoktSessionId(he));
+    return Promise.resolve($i).then((J) => {
+      if (!ji)
+        return this.trackPlacementEngagement(J), J?.context?.sessionId?.then((ve) => this.setRoktSessionId(ve));
     }).catch(() => {
-    }).finally(Ur), bi;
+    }).finally(ls), $i;
   }
   // Logs each press of a placement's response buttons, and each close, as an auto button click. The
   // placement's frame keeps its buttons and text from the page, so only the response kind goes out.
   trackPlacementEngagement(e) {
-    if (!e || !W(e.on))
+    if (!e || !j(e.on))
       return;
     const i = {}, n = (s, o, a) => {
       const c = i[s] || [];
@@ -3705,7 +3953,7 @@ const ee = class ee {
         return;
       const o = setTimeout(
         () => n(s, o, "negative"),
-        Ma
+        Rc
       );
       (i[s] = i[s] || []).push(o);
     }), r("POSITIVE_ENGAGEMENT", (s) => {
@@ -3717,23 +3965,28 @@ const ee = class ee {
       const a = o?.body?.domain;
       this.logPlacementLink(
         s,
-        typeof a == "string" && a.length <= 253 && Ka.test(a.toLowerCase()) ? a.toLowerCase() : void 0
+        typeof a == "string" && a.length <= 253 && kc.test(a.toLowerCase()) ? a.toLowerCase() : void 0
       );
     });
   }
   // Checked when each click is logged, since the launcher calls back outside core's own gates.
   canLogPlacementClick() {
-    return this.isCheckoutIntentActive() && this.isForwardingAllowed() && W(p().logEvent);
+    return this.isCheckoutIntentActive() && this.isForwardingAllowed() && j(p().logEvent);
   }
   logPlacementEngagement(e, i) {
-    this.canLogPlacementClick() && p().logEvent(Fa, p().EventType.Other, {
+    if (!this.canLogPlacementClick())
+      return;
+    const n = {
       is_auto_button_click: !0,
       is_rokt_placement_click: !0,
       element: "button",
       type: "button",
-      label_source: qi,
+      label_source: pn,
       hostname: window.location.hostname,
-      rokt_response: i,
+      rokt_response: i
+    };
+    this.logEventWithPrivateRuleAttributes(Tc, p().EventType.Other, n, {
+      ...n,
       rokt_placement_id: e
     });
   }
@@ -3746,12 +3999,14 @@ const ee = class ee {
       is_rokt_placement_click: !0,
       element: "link",
       type: "link",
-      label_source: qi,
+      label_source: pn,
       hostname: window.location.hostname,
-      link_type: "external",
-      rokt_placement_id: e
+      link_type: "external"
     };
-    i && (n.link_domain = i), p().logEvent(Ua, p().EventType.Other, n);
+    i && (n.link_domain = i), this.logEventWithPrivateRuleAttributes(Lc, p().EventType.Other, n, {
+      ...n,
+      rokt_placement_id: e
+    });
   }
   /**
    * Passes attributes to the Rokt Web SDK for client-side hashing.
@@ -3765,7 +4020,7 @@ const ee = class ee {
    * @deprecated This functionality has been internalized and will be removed in a future release.
    */
   use(e) {
-    return this.isKitReady() ? !e || !f(e) ? Promise.reject(new Error("Rokt Kit: Invalid extension name")) : this.launcher.use(e) : (console.error("Rokt Kit: Not initialized"), Promise.reject(new Error("Rokt Kit: Not initialized")));
+    return this.isKitReady() ? !e || !g(e) ? Promise.reject(new Error("Rokt Kit: Invalid extension name")) : this.launcher.use(e) : (console.error("Rokt Kit: Not initialized"), Promise.reject(new Error("Rokt Kit: Not initialized")));
   }
   /**
    * Tears down the Rokt launcher and the placements it rendered.
@@ -3777,7 +4032,7 @@ const ee = class ee {
    * here would flip the kit to not-ready with no drain path for queued calls.
    */
   terminate() {
-    return this.isKitReady() ? (Ca(this._launcherAttachState), this.launcher.terminate()) : (console.error("Rokt Kit: Not initialized"), Promise.resolve());
+    return this.isKitReady() ? (vc(this._launcherAttachState), this.launcher.terminate()) : (console.error("Rokt Kit: Not initialized"), Promise.resolve());
   }
   /**
    * Registers a callback to be invoked once rokt-thank-you-element.js becomes available.
@@ -3786,34 +4041,34 @@ const ee = class ee {
     this._isThankYouElementLoaded ? e() : this._thankYouElementOnLoadCallback = e;
   }
 };
-ee._allowedOriginHashes = [-553112570, 549508659], ee.PERFORMANCE_MARKS = {
+re._allowedOriginHashes = [-553112570, 549508659], re.PERFORMANCE_MARKS = {
   RoktScriptAppended: "mp:RoktScriptAppended"
-}, ee.EMAIL_SHA256_KEY = "emailsha256";
-let be = ee;
-function cc() {
-  return Ye;
+}, re.EMAIL_SHA256_KEY = "emailsha256";
+let Le = re;
+function il() {
+  return et;
 }
-function lc(t) {
+function nl(t) {
   if (!t) {
-    window.console.log("You must pass a config object to register the kit " + G);
+    window.console.log("You must pass a config object to register the kit " + Y);
     return;
   }
-  if (!I(t)) {
+  if (!v(t)) {
     window.console.log("'config' must be an object. You passed in a " + typeof t);
     return;
   }
-  I(t.kits) ? t.kits[G] = {
-    constructor: be
-  } : (t.kits = {}, t.kits[G] = {
-    constructor: be
-  }), window.console.log("Successfully registered " + G + " to your mParticle configuration");
+  v(t.kits) ? t.kits[Y] = {
+    constructor: Le
+  } : (t.kits = {}, t.kits[Y] = {
+    constructor: Le
+  }), window.console.log("Successfully registered " + Y + " to your mParticle configuration");
 }
 typeof window < "u" && window.mParticle && p().addForwarder && p().addForwarder({
-  name: G,
-  constructor: be,
-  getId: cc
+  name: Y,
+  constructor: Le,
+  getId: il
 });
 export {
-  lc as register
+  nl as register
 };
 //# sourceMappingURL=Rokt-Kit.esm.js.map

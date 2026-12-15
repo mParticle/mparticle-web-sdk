@@ -9,11 +9,16 @@ export declare class RoktPayPlusKit implements KitInterface {
     name: string;
     id: number;
     isInitialized: boolean;
+    logger?: {
+        warning?: (message: string) => void;
+    };
     private config;
+    private warnedOrigin;
     init(settings: Record<string, unknown>): string;
     process(event: SDKEvent): string;
     private handlePageView;
     private handleCustomEvent;
+    private emit;
 }
 
 export declare interface RoktPayPlusKitSettings {
@@ -30,6 +35,7 @@ export declare interface RoktPayPlusKitSettings {
     removeLoadingOverlayEventName?: string;
     conversionEventName?: string;
     gwpApprovedEventName?: string;
+    allowedParentOrigins?: string;
 }
 
 export { }
