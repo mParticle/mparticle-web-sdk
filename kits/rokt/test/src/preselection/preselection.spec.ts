@@ -396,26 +396,51 @@ describe('preselection', () => {
       );
       expect(state.scheduledDispatch).toBeUndefined();
     });
-    it("hands the core SDK no step selector on a listed confirm's route when another entry names one", () => {
+    describe('intent selectors handed to the core SDK', () => {
+      // The core classifier's source cannot compile in the kit's CI job, so these check the kit's side of the
+      // contract: without step_beats_commit_labels a listed label beats a step selector there, and with it the step
+      // selector wins.
       const other = {
         ...CONFIG_ENTRY,
         pathname: '/other-entry',
         targetPageIdentifier: 'other-target',
         intentSelectors: { checkoutStep: ['.next-step'] },
       };
-      // Stands in for the core classifier, whose source a kit spec cannot compile in CI: a step selector beats a
-      // listed label there, so only a route handed none keeps its listed confirm.
-      mockConfig.current = [{ ...CONFIG_ENTRY, intentLabels: { commit: ['continue'] } }, other];
-      expect(getPreselectIntentSelectors(ACCOUNT_ID, PATHNAME)).toEqual({ commit_labels: ['continue'] });
-      expect(getPreselectIntentSelectors(ACCOUNT_ID, '/other-entry')).toEqual({ checkout_step: ['.next-step'] });
 
-      mockConfig.current = [
-        { ...CONFIG_ENTRY, checkoutStepIntent: true, intentLabels: { commit: ['continue'] } },
-        other,
-      ];
-      expect(getPreselectIntentSelectors(ACCOUNT_ID, PATHNAME)).toEqual({
-        checkout_step: ['.next-step'],
-        commit_labels: ['continue'],
+      it("keeps another entry's step selectors on a listed confirm's route, and lets the listed label win there", () => {
+        mockConfig.current = [{ ...CONFIG_ENTRY, intentLabels: { commit: ['continue'] } }, other];
+        expect(getPreselectIntentSelectors(ACCOUNT_ID, PATHNAME)).toEqual({
+          checkout_step: ['.next-step'],
+          commit_labels: ['continue'],
+        });
+        expect(getPreselectIntentSelectors(ACCOUNT_ID, '/other-entry')).toEqual({ checkout_step: ['.next-step'] });
+      });
+
+      it('asks for the step to win only on the route of a checkoutStepIntent entry that lists confirm labels', () => {
+        mockConfig.current = [
+          { ...CONFIG_ENTRY, checkoutStepIntent: true, intentLabels: { commit: ['continue'] } },
+          other,
+        ];
+        expect(getPreselectIntentSelectors(ACCOUNT_ID, PATHNAME)).toEqual({
+          checkout_step: ['.next-step'],
+          commit_labels: ['continue'],
+          step_beats_commit_labels: true,
+        });
+        expect(getPreselectIntentSelectors(ACCOUNT_ID, '/other-entry')).toEqual({ checkout_step: ['.next-step'] });
+
+        mockConfig.current = [{ ...CONFIG_ENTRY, checkoutStepIntent: true }, other];
+        expect(getPreselectIntentSelectors(ACCOUNT_ID, PATHNAME)).toEqual({ checkout_step: ['.next-step'] });
+      });
+
+      it("never asks for the step on a listed confirm's route because another entry sets checkoutStepIntent", () => {
+        mockConfig.current = [
+          { ...CONFIG_ENTRY, intentLabels: { commit: ['continue'] } },
+          { ...other, checkoutStepIntent: true },
+        ];
+        expect(getPreselectIntentSelectors(ACCOUNT_ID, PATHNAME)).toEqual({
+          checkout_step: ['.next-step'],
+          commit_labels: ['continue'],
+        });
       });
     });
     it('never reads an order or payment key from the user profile, while other keys still resolve there', () => {

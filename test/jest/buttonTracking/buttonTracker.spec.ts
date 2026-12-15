@@ -751,14 +751,18 @@ describe('ButtonTracker', () => {
         ]);
     });
 
-    it('hands the kit a step for a listed label on a step-selector button whose router moves the page on click', () => {
+    it('hands the kit a step for a listed label on a step-selector button it asks to keep a step, whose router moves the page on click', () => {
         roktManager.attachKit(({
             filters: {},
             launcher: {},
             onCheckoutIntent: notify,
             get checkoutIntentSelectors() {
                 return window.location.pathname === '/checkout'
-                    ? { checkout_step: ['.next-step'], commit_labels: ['continue'] }
+                    ? {
+                          checkout_step: ['.next-step'],
+                          commit_labels: ['continue'],
+                          step_beats_commit_labels: true,
+                      }
                     : { checkout_step: ['.next-step'] };
             },
         } as unknown) as IRoktKit);

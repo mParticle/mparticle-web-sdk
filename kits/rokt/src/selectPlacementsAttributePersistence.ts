@@ -37,7 +37,7 @@ const PER_CALL_ATTRIBUTE_KEY_SET = new Set(PER_CALL_ATTRIBUTE_KEYS);
 // The deny list also includes the two timer keys below. Before order and payment keys were matched after normalizing,
 // it was compared in lower case only. The kit's cache adds the normalized order and payment keys to it. Pre-selection
 // config checks and the pending-dispatch snapshot use it alone: a setting or a snapshot that worked before keeps
-// reads an earlier order's value.
+// working, and neither ever reads an earlier order's value.
 const LEGACY_PERSISTENCE_DENY_SET = new Set([
   'active_time_on_site_ms',
   'billingaddress1',

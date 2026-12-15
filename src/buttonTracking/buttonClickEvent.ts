@@ -83,12 +83,11 @@ export const buildLinkClickEvent = (
 ): BaseEvent => {
     const data = clickAttributes(
         click.linkType === 'internal' && click.element === 'link'
-            ? {
-                  ...click,
+            ? Object.assign({}, click, {
                   label: undefined,
                   labelSource: 'none',
                   ariaLabel: undefined,
-              }
+              })
             : click,
         pathname
     );

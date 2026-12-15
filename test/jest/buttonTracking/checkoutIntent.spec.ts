@@ -294,14 +294,40 @@ describe('checkoutIntent', () => {
             expect(classifyIntent(control('<button>$5</button>'), '/play', blank)).toBeUndefined();
         });
 
-        it('leaves a control a checkout-step selector matches a checkout step', () => {
+        it('counts a listed label on a control a checkout-step selector matches as a commit', () => {
             const both = { checkout_step: ['.btn-primary'], commit_labels: ['continue'] };
+            const stepBySelector = { kind: 'checkout_step', source: 'selector' };
             expect(classifyIntent(control('<button class="btn-primary">Continue</button>'), '/checkout', both)).toEqual(
+                commitBySelector
+            );
+            expect(classifyIntent(control('<button class="btn-primary">Next</button>'), '/checkout', both)).toEqual(
+                stepBySelector
+            );
+            // A cart opener the step selector matches stays a step, its label listed or not.
+            const opener = control('<button class="btn-primary" aria-haspopup="dialog">Bag</button>');
+            expect(classifyIntent(opener, '/product/123', both)).toEqual(stepBySelector);
+            expect(classifyIntent(opener, '/product/123', { ...both, commit_labels: ['bag'] })).toEqual(stepBySelector);
+        });
+
+        it('keeps a control a checkout-step selector matches a checkout step when the kit asks for the step', () => {
+            const stepWins = {
+                checkout_step: ['.btn-primary'],
+                commit_labels: ['continue'],
+                step_beats_commit_labels: true,
+            };
+            expect(classifyIntent(control('<button class="btn-primary">Continue</button>'), '/checkout', stepWins)).toEqual(
                 { kind: 'checkout_step', source: 'selector' }
             );
-            expect(classifyIntent(control('<button class="btn-primary">Place order</button>'), '/checkout', both)).toEqual(
+            expect(classifyIntent(control('<button class="btn-primary">Place order</button>'), '/checkout', stepWins)).toEqual(
                 { kind: 'commit', source: 'label' }
             );
+            expect(classifyIntent(control('<button>Continue</button>'), '/checkout', stepWins)).toEqual(commitBySelector);
+            const opener = control('<button class="btn-primary" aria-haspopup="dialog">Bag</button>');
+            expect(classifyIntent(opener, '/product/123', stepWins)).toEqual({ kind: 'checkout_step', source: 'selector' });
+            expect(classifyIntent(opener, '/product/123', { ...stepWins, commit_labels: ['bag'] })).toEqual({
+                kind: 'checkout_step',
+                source: 'selector',
+            });
         });
 
         it('never counts a picker whose label is listed', () => {

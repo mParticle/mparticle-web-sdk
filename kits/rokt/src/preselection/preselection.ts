@@ -615,13 +615,17 @@ function describeTrigger(
 
 // Every entry's intent selectors for the account, in the core SDK's kind names, with the commit labels of the entry on
 // this pathname, or undefined when there are none. A selector matches on any route, and what it fires is still decided
-// by the route it happened on; a label counts only on its own entry's route, so it can never fire off-entry. The core
-// SDK lets a step selector beat a listed label, which only a checkoutStepIntent entry wants: any other entry only
-// observes a step, so its route gets no step selectors and a listed confirm still fires there.
+// by the route it happened on; a label counts only on its own entry's route, so it can never fire off-entry. Every
+// route gets every step selector, so a button one matches stays a step there even when its label alone would read as a
+// cart click. A button a step selector matches whose label is listed counts as the listed confirm, except on the route
+// of a checkoutStepIntent entry: that entry fires the step even after a client-side router has moved the page, so its
+// route asks the core SDK to keep the step.
 export function getPreselectIntentSelectors(
   accountId: string | null | undefined,
   pathname: string,
-): { commit?: string[]; checkout_step?: string[]; commit_labels?: string[] } | undefined {
+):
+  | { commit?: string[]; checkout_step?: string[]; commit_labels?: string[]; step_beats_commit_labels?: true }
+  | undefined {
   if (!accountId) {
     return undefined;
   }
@@ -629,10 +633,7 @@ export function getPreselectIntentSelectors(
   const routeEntry = findPreselectionConfig(accountId, pathname);
   const commitLabels = routeEntry?.intentLabels?.commit;
   const commit = [...new Set(entries.flatMap((entry) => entry.intentSelectors?.commit ?? []))];
-  const checkoutStep =
-    commitLabels && routeEntry?.checkoutStepIntent !== true
-      ? []
-      : [...new Set(entries.flatMap((entry) => entry.intentSelectors?.checkoutStep ?? []))];
+  const checkoutStep = [...new Set(entries.flatMap((entry) => entry.intentSelectors?.checkoutStep ?? []))];
   if (commit.length === 0 && checkoutStep.length === 0 && !commitLabels) {
     return undefined;
   }
@@ -640,6 +641,7 @@ export function getPreselectIntentSelectors(
     ...(commit.length > 0 ? { commit } : {}),
     ...(checkoutStep.length > 0 ? { checkout_step: checkoutStep } : {}),
     ...(commitLabels ? { commit_labels: commitLabels } : {}),
+    ...(commitLabels && routeEntry?.checkoutStepIntent === true ? { step_beats_commit_labels: true as const } : {}),
   };
 }
 
