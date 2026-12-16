@@ -55,12 +55,11 @@ const runBash = (script: string, cwd: string, env: Record<string, string>) => {
     };
 };
 
-// Steps 2 and 3 of each version, and that version's tag major and trunk.
+// The V2 Steps 2 and 3, and their tag major. V3 has no Step 2 or 3: the
+// delivery pipeline moves its channels.
 const RELEASE_STEP_FILES: Array<[string, 2 | 3]> = [
     ['staging-step-2.yml', 2],
     ['staging-step-3.yml', 2],
-    ['v3-release-step-2.yml', 3],
-    ['v3-release-step-3.yml', 3],
 ];
 
 const dispatchCases = (major: 2 | 3) => {
@@ -188,6 +187,22 @@ describe('release Steps 2 and 3 per-version dispatch rule', () => {
             }
         });
     }
+});
+
+describe('V2 Step 3 (staging-step-3.yml) push', () => {
+    const PUSH_STEP = 'Atomically synchronize all destinations';
+    const REAL_RUN_ONLY = "${{ github.event.inputs.dryRun == 'false' }}";
+    const parsed = yaml.load(readWorkflow('staging-step-3.yml'));
+
+    it('pushes the branches in one atomic step that runs only on a real run', () => {
+        expect(Object.keys(parsed.jobs)).toEqual(['synchronize-branches']);
+        const pushes = parsed.jobs['synchronize-branches'].steps.filter(
+            (step: any) => step.name === PUSH_STEP
+        );
+        expect(pushes).toHaveLength(1);
+        expect(pushes[0].if).toBe(REAL_RUN_ONLY);
+        expect(pushes[0].run).toContain('git push --atomic origin');
+    });
 });
 
 const STEP_TWO = '.github/workflows/staging-step-2.yml';
@@ -448,194 +463,6 @@ describe('V2 Step 1 (staging-step-1.yml) workflow source validation', () => {
         );
         expect(report).toContain(
             'printf \'gh workflow run staging-step-3.yml --ref %s -f releaseTag=%s\\n\' "$PROMOTION_REF" "$RELEASE_TAG"'
-        );
-    });
-});
-
-describe('V3 Step 1 (v3-release-step-1.yml) workflow source validation', () => {
-    const workflow = readWorkflow('v3-release-step-1.yml');
-    const parsed = yaml.load(workflow);
-    const validate = stepScript(workflow, 'Validate workflow source');
-    const stepOne = '.github/workflows/v3-release-step-1.yml';
-    const run = (
-        checkout: string,
-        summary: string,
-        env: Record<string, string>
-    ) =>
-        runBash(validate, checkout, {
-            TRACK: 'v3',
-            RESUME_KIT_RELEASE_TAG: '',
-            GITHUB_STEP_SUMMARY: summary,
-            ...env,
-        });
-
-    it('takes no track input and fixes the track to v3', () => {
-        expect(Object.keys(parsed.on.workflow_dispatch.inputs)).toEqual([
-            'dryRun',
-            'resumeKitReleaseTag',
-        ]);
-        expect(workflow).not.toContain('inputs.track');
-        const validateStep = parsed.jobs['confirm-staging-branch'].steps.find(
-            (step: { name?: string }) => step.name === 'Validate workflow source'
-        );
-        expect(validateStep.env.TRACK).toBe('v3');
-    });
-
-    it('keeps every job of the shared Step 1, the V3 kit jobs included', () => {
-        expect(Object.keys(parsed.jobs)).toEqual([
-            'confirm-staging-branch',
-            'build-bundle',
-            'test-jest',
-            'test-core',
-            'test-stub',
-            'test-integrations-require-js',
-            'test-integrations-common-js-browserfy',
-            'test-integrations-common-js-webpack',
-            'test-integrations-common-js-rollup',
-            'test-integrations-module-js-webpack',
-            'test-integrations-module-js-rollup',
-            'load-kit-matrix',
-            'run-kit-tests',
-            'create-release-branch',
-            'build-release-tag',
-            'release',
-            'publish-kits',
-            'advance-staging',
-            'package-v3-candidate',
-            'upload-v3-candidate',
-        ]);
-    });
-
-    it('shares the publish concurrency group with V2 Step 1', () => {
-        expect(parsed.concurrency).toEqual(
-            yaml.load(readWorkflow('staging-step-1.yml')).concurrency
-        );
-    });
-
-    it('compares only its own copy with main', () => {
-        expect(validate).not.toContain('refs/remotes/origin/master:');
-        expect(validate).not.toContain(STEP_TWO);
-        expect(validate).toContain('"v3|refs/heads/v3-staging") ;;');
-        expect(validate).toContain('v3) APPROVED_BRANCH="main" ;;');
-        expect(validate).not.toContain('APPROVED_BRANCH="master"');
-        expect(validate).toContain(`STEP_ONE_WORKFLOW="${stepOne}"`);
-        expect(validate).toContain('"HEAD:${STEP_ONE_WORKFLOW}"');
-    });
-
-    it('passes the main check when v3-staging matches main, whatever master carries, then stops at the release secrets', () => {
-        withRepository(
-            stepOne,
-            { master: 'v2\n', main: 'v3\n', 'v3-staging': 'v3\n' },
-            'v3-staging',
-            (checkout, summary) => {
-                expect(
-                    run(checkout, summary, {
-                        SOURCE_REF: 'refs/heads/v3-staging',
-                        DRY_RUN: 'false',
-                    })
-                ).toEqual({
-                    status: 1,
-                    output:
-                        "A semantic-release run from v3-staging can't read the release machine user's secrets, which this repository holds only in the v3-release-machine-user Environment; release from a v3.X.Y tag with V3_RELEASE_PLEASE_ENABLED set to 'true'\n",
-                });
-            }
-        );
-    });
-
-    it('rejects a v3-staging copy that differs from main', () => {
-        withRepository(
-            stepOne,
-            { master: 'v3\n', main: 'v3-main\n', 'v3-staging': 'v3\n' },
-            'v3-staging',
-            (checkout, summary) => {
-                expect(
-                    run(checkout, summary, {
-                        SOURCE_REF: 'refs/heads/v3-staging',
-                        DRY_RUN: 'false',
-                    })
-                ).toEqual({
-                    status: 1,
-                    output: differsOutput(
-                        stepOne,
-                        'refs/heads/v3-staging',
-                        'main'
-                    ),
-                });
-            }
-        );
-    });
-
-    it('holds kit recovery to the same v3-staging-vs-main check', () => {
-        const recovery = {
-            SOURCE_REF: 'refs/heads/v3-staging',
-            DRY_RUN: 'false',
-            RESUME_KIT_RELEASE_TAG: 'v3.12.0',
-        };
-        withRepository(
-            stepOne,
-            { master: 'v2\n', main: 'old\n', 'v3-staging': 'new\n' },
-            'v3-staging',
-            (checkout, summary) => {
-                expect(run(checkout, summary, recovery)).toEqual({
-                    status: 1,
-                    output: differsOutput(
-                        stepOne,
-                        'refs/heads/v3-staging',
-                        'main'
-                    ),
-                });
-            }
-        );
-        withRepository(
-            stepOne,
-            { master: 'v2\n', main: 'new\n', 'v3-staging': 'new\n' },
-            'v3-staging',
-            (checkout, summary) => {
-                expect(run(checkout, summary, recovery).status).toBe(0);
-                expect(
-                    run(checkout, summary, { ...recovery, DRY_RUN: 'true' })
-                ).toEqual({
-                    status: 1,
-                    output: 'Kit recovery requires dryRun=false\n',
-                });
-            }
-        );
-    });
-
-    it('rejects a dispatch from the V2 staging branch', () => {
-        withRepository(
-            stepOne,
-            { master: 'same\n', main: 'same\n', staging: 'same\n' },
-            'staging',
-            (checkout, summary) => {
-                expect(
-                    run(checkout, summary, {
-                        SOURCE_REF: 'refs/heads/staging',
-                        DRY_RUN: 'true',
-                    })
-                ).toEqual({
-                    status: 1,
-                    output:
-                        'Track v3 must dispatch from its staging branch; received refs/heads/staging\n',
-                });
-            }
-        );
-    });
-
-    it('prints V3 Step 2 and 3 preview commands for main', () => {
-        const report = stepBlock(
-            workflow,
-            'Verify and report release candidate'
-        );
-        expect(report).toContain('PROMOTION_REF="main"');
-        expect(report).not.toContain('PROMOTION_REF="master"');
-        expect(report).toContain('Use only v3-release-step-2.yml on main for V3 Step 2.');
-        expect(report).not.toContain('gh workflow run staging-step-2.yml');
-        expect(report).toContain(
-            'printf \'gh workflow run v3-release-step-2.yml --ref %s -f releaseTag=%s -f releaseOrderBranch=release-order-a -f dryRun=true\\n\' "$PROMOTION_REF" "$RELEASE_TAG"'
-        );
-        expect(report).toContain(
-            'printf \'gh workflow run v3-release-step-3.yml --ref %s -f releaseTag=%s\\n\' "$PROMOTION_REF" "$RELEASE_TAG"'
         );
     });
 });

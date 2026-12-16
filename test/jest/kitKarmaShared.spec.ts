@@ -177,10 +177,7 @@ describe('kits/karma.local.shared', () => {
             ((1 + 2) * CI_LOCAL_KARMA_SETTINGS.captureTimeout) / 60000;
         expect(worstCaseCaptureMinutes).toBe(6);
 
-        const workflowPaths = [
-            '.github/workflows/pull-request.yml',
-            '.github/workflows/v3-release-step-1.yml',
-        ];
+        const workflowPaths = ['.github/workflows/pull-request.yml'];
 
         const v2Workflow = yaml.load(
             fs.readFileSync(

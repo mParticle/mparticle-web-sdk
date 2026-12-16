@@ -2,7 +2,9 @@ name: 'V3 Release Please - Bundle Change Guard'
 
 # dist/ and kits/**/dist change only in the Release Please release PR, which
 # the release app or the release machine user opened, in commits the release
-# machine user made and signed. A dist that is a file or a
+# machine user made and signed. The Release Please workflows that made those
+# pull requests are gone, so while this guard is on it refuses every other
+# bundle change to main. It reads no secret. A dist that is a file or a
 # symlink counts as a bundle change too. This check fails a pull
 # request to main that changes them any other way. It is inert until the
 # repository variable V3_DIST_GUARD_ENABLED is 'true': until then it passes

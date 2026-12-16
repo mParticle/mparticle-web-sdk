@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { createHash } from 'crypto';
 import { spawnSync } from 'child_process';
 
 const yaml = require('js-yaml');
@@ -10,22 +11,18 @@ const {
     verifyCurrentReleaseComplete,
 } = require('../../scripts/publish-kits');
 
-// V3 Step 1 dispatched from a stable v3.X.Y tag (Release Please mode): the
-// source checks, the tag mapping, a tag dispatch run through the whole source
-// job, the bundle comparison, the core publish, the v3-staging fast-forward
-// and a second dispatch after a partial kit publish. The semantic-release
-// path from v3-staging keeps its own tests in
-// staging-release-source-rules.spec.ts.
+// V3 Step 1 publishes the tarballs the delivery pipeline built and attached
+// to the GitHub Release, and nothing else. The first two groups read the
+// workflow's structure; the third runs its step scripts in bash against a
+// stand-in for gh, the npm registry and npm. The last two groups test the
+// publish-kits.js functions.
 
 const STEP1_PATH = path.join(
     __dirname,
     '../../.github/workflows/v3-release-step-1.yml'
 );
-const workflow = yaml.load(fs.readFileSync(STEP1_PATH, 'utf8'));
-const RELEASE_REPOSITORY = "github.repository == 'mParticle/mparticle-web-sdk'";
-const TAG_MODE = "needs.confirm-staging-branch.outputs.release_mode == 'tag'";
-const SEMANTIC_RELEASE_MODE =
-    "needs.confirm-staging-branch.outputs.release_mode == 'semantic-release'";
+const source = fs.readFileSync(STEP1_PATH, 'utf8');
+const workflow = yaml.load(source);
 
 const stepNamed = (jobName: string, stepName: string) => {
     const step = workflow.jobs[jobName].steps.find(
@@ -35,11 +32,495 @@ const stepNamed = (jobName: string, stepName: string) => {
     return step;
 };
 
-const runBash = (script: string, cwd: string, env: Record<string, string>) => {
+const allSteps = (): Array<{ job: string; step: any }> =>
+    Object.entries<any>(workflow.jobs).flatMap(([job, definition]) =>
+        (definition.steps || []).map((step: any) => ({ job, step }))
+    );
+
+const needsOf = (job: any): string[] => {
+    if (job.needs === undefined) {
+        return [];
+    }
+    return Array.isArray(job.needs) ? job.needs : [job.needs];
+};
+
+describe('V3 Step 1: npm publish from the GitHub Release', () => {
+    it('starts on a published Release or by hand, and on nothing else', () => {
+        expect(Object.keys(workflow.on).sort()).toEqual([
+            'release',
+            'workflow_dispatch',
+        ]);
+        expect(workflow.on.release).toEqual({ types: ['published'] });
+        const inputs = workflow.on.workflow_dispatch.inputs;
+        expect(Object.keys(inputs).sort()).toEqual(['dryRun', 'resume', 'tag']);
+        expect(inputs.dryRun.default).toBe(true);
+        expect(inputs.dryRun.type).toBe('boolean');
+        expect(inputs.resume.default).toBe(false);
+        expect(inputs.tag.required).toBe(false);
+    });
+
+    it('holds no permission at the top and runs verify and publish in that order', () => {
+        expect(workflow.permissions).toEqual({});
+        expect(Object.keys(workflow.jobs)).toEqual(['verify', 'publish']);
+        expect(needsOf(workflow.jobs.verify)).toEqual([]);
+        expect(needsOf(workflow.jobs.publish)).toEqual(['verify']);
+    });
+
+    it('binds the publish job directly to the npm-publish Environment, with no separate approval job', () => {
+        expect(workflow.jobs.approve).toBeUndefined();
+        expect(workflow.jobs.verify.environment).toBeUndefined();
+        expect(workflow.jobs.publish.environment).toBe('npm-publish');
+        // An unconditional publish job would queue even on a dry run or when
+        // every package is already on the registry.
+        expect(workflow.jobs.publish.if).toBe(
+            "${{ needs.verify.outputs.publish_needed == 'true' }}"
+        );
+        expect(JSON.stringify(workflow.jobs.publish)).not.toContain(
+            'always()'
+        );
+    });
+
+    it('checks in verify, before publish queues, that the Environment requires reviewers', () => {
+        const check = stepNamed('verify', 'Confirm the Environment requires a reviewer');
+        expect(check.env.ENVIRONMENT).toBe('npm-publish');
+        expect(check.run).toContain('required_reviewers');
+    });
+
+    it('stops a run while the existing V3 release switch is not true, before and after the approval', () => {
+        const resolve = stepNamed('verify', 'Resolve the tag to publish');
+        expect(resolve.env.RELEASE_SWITCH).toBe('${{ vars.V3_RELEASE_PLEASE_ENABLED }}');
+        expect(workflow.jobs.verify.steps[0]).toBe(resolve);
+        const gate = stepNamed('publish', 'Check the release switch');
+        expect(gate.env.RELEASE_SWITCH).toBe('${{ vars.V3_RELEASE_PLEASE_ENABLED }}');
+        expect(workflow.jobs.publish.steps[0]).toBe(gate);
+    });
+
+    it('gives the publish job contents: read and id-token: write and nothing else, and no other job an id-token', () => {
+        expect(workflow.jobs.publish.permissions).toEqual({
+            contents: 'read',
+            'id-token': 'write',
+        });
+        expect(workflow.jobs.verify.permissions).toEqual({
+            contents: 'read',
+            actions: 'read',
+        });
+        for (const [name, job] of Object.entries<any>(workflow.jobs)) {
+            if (name !== 'publish') {
+                expect(job.permissions['id-token']).toBeUndefined();
+            }
+        }
+    });
+
+    it('runs only in the release repository, and for a stable V3 tag when a Release starts it', () => {
+        expect(workflow.jobs.verify.if).toBe(
+            "${{ github.repository == 'mParticle/mparticle-web-sdk' && (github.event_name != 'release' || (startsWith(github.event.release.tag_name, 'v3.') && !contains(github.event.release.tag_name, '-'))) }}"
+        );
+    });
+
+    it('pins every action by commit SHA, uses only setup-node, and checks nothing out', () => {
+        const used = allSteps()
+            .map(({ step }) => step.uses)
+            .filter(Boolean);
+        expect(used).toHaveLength(1);
+        expect(used[0]).toMatch(/^actions\/setup-node@[0-9a-f]{40}$/);
+        expect(source).not.toMatch(/actions\/checkout/);
+        expect(source).not.toMatch(/^\s+uses:\s+\.\//m);
+        expect(
+            workflow.jobs.publish.steps.find((step: any) =>
+                step.uses?.startsWith('actions/setup-node@')
+            ).with['package-manager-cache']
+        ).toBe(false);
+    });
+
+    it('uses no npm token, no secret and no build or install in the publish path', () => {
+        expect(source).not.toMatch(/secrets\./);
+        expect(source).not.toMatch(/NODE_AUTH_TOKEN|NPM_TOKEN|_authToken/);
+        const scripts = allSteps()
+            .map(({ step }) => step.run || '')
+            .join('\n');
+        expect(scripts).not.toMatch(
+            /\bnpm (ci|install|i|run|pack|version|exec)\b|\bnpx\b|\bpnpm\b|\byarn\b|\bgit (clone|checkout|fetch)\b|\bnode\b.*\bscripts\//
+        );
+        const publishes = scripts.match(/npm publish[^\n]*/g) || [];
+        expect(publishes).toEqual([
+            'npm publish "$DL/$FILE" --provenance --access public --tag "$DIST_TAG" ||',
+        ]);
+        expect(workflow.jobs.publish.env.npm_config_ignore_scripts).toBe(
+            'true'
+        );
+        // No step turns package scripts back on in the job that holds the OIDC permission.
+        for (const step of workflow.jobs.publish.steps) {
+            expect(step.env?.npm_config_ignore_scripts).toBeUndefined();
+            expect(step.run || '').not.toMatch(/ignore-scripts|npm_config_ignore_scripts/);
+        }
+    });
+
+    it('publishes only inside the publish job', () => {
+        for (const [name, job] of Object.entries<any>(workflow.jobs)) {
+            expect({
+                job: name,
+                publishes: /npm publish/.test(JSON.stringify(job.steps)),
+            }).toEqual({ job: name, publishes: name === 'publish' });
+        }
+    });
+
+    it('keeps expressions out of every run script', () => {
+        for (const { job, step } of allSteps()) {
+            if (step.run) {
+                expect({ job, step: step.name, hasExpression: /\$\{\{/.test(step.run) }).toEqual({
+                    job,
+                    step: step.name,
+                    hasExpression: false,
+                });
+            }
+        }
+    });
+
+    it('reads the result or outputs only of a job each job needs', () => {
+        for (const [name, job] of Object.entries<any>(workflow.jobs)) {
+            const referenced = (
+                JSON.stringify(job).match(/needs\.[\w-]+\./g) || []
+            ).map((reference: string) => reference.slice('needs.'.length, -1));
+            const unlisted = Array.from(new Set(referenced)).filter(
+                need => needsOf(job).indexOf(need) === -1
+            );
+            expect({ job: name, unlisted }).toEqual({ job: name, unlisted: [] });
+        }
+    });
+
+    it('serializes every real run in the group the old Step 1 used, and never cancels a run in progress', () => {
+        expect(workflow.concurrency['cancel-in-progress']).toBe(false);
+        // A dry run has its own group, so it cannot replace a pending real run.
+        expect(workflow.concurrency.group).toBe(
+            "${{ (github.event_name == 'release' && (!startsWith(github.event.release.tag_name, 'v3.') || contains(github.event.release.tag_name, '-'))) && format('npm-publish-skipped-{0}', github.run_id) || (github.event_name == 'workflow_dispatch' && inputs.dryRun) && format('npm-publish-dry-{0}', github.ref_name) || 'mparticle-web-sdk-release-publish' }}"
+        );
+    });
+
+    it('lists the registry and checks the tag at the end only when the tarballs were verified', () => {
+        for (const name of [
+            'Check every package against the registry',
+            'Confirm the tag did not move while publishing',
+        ]) {
+            expect(stepNamed('publish', name).if).toBe(
+                "${{ !cancelled() && steps.assets.outcome == 'success' }}"
+            );
+        }
+        expect(stepNamed('publish', 'Confirm the tag did not move while publishing').run).toBe(
+            stepNamed('publish', 'Confirm the tag still names the approved commit').run
+        );
+    });
+
+    it('states the Node and npm versions trusted publishing needs, and checks them in the publish job', () => {
+        const check = stepNamed('publish', 'Check the Node.js and npm versions');
+        expect(check.run).toContain('11.5.1');
+        expect(check.run).toContain('22.14.0');
+        expect(
+            workflow.jobs.publish.steps.find((step: any) =>
+                step.uses?.startsWith('actions/setup-node@')
+            ).with['node-version']
+        ).toBe('24.19.0');
+    });
+
+    it('carries the same registry reader and the same tarball check in verify and publish', () => {
+        for (const name of [
+            'Write the registry reader',
+            'Download and verify the release tarballs',
+        ]) {
+            expect(stepNamed('publish', name).run).toBe(
+                stepNamed('verify', name).run
+            );
+        }
+        // The publish job requires the approved digest; verify has none yet.
+        const verifyStep = stepNamed('verify', 'Download and verify the release tarballs');
+        const publishStep = stepNamed('publish', 'Download and verify the release tarballs');
+        expect(verifyStep.env.EXPECTED_MANIFEST_SHA256).toBe('');
+        expect(verifyStep.env.DIGEST_REQUIRED).toBe('false');
+        expect(publishStep.env.EXPECTED_MANIFEST_SHA256).toBe('${{ needs.verify.outputs.manifest_sha256 }}');
+        expect(publishStep.env.DIGEST_REQUIRED).toBe('true');
+    });
+
+    it('lists every package against the registry after publishing, also when a publish step failed', () => {
+        const steps = workflow.jobs.publish.steps.map((step: any) => step.name);
+        expect(steps.indexOf('Check every package against the registry')).toBeGreaterThan(
+            steps.indexOf('Publish the tarballs the registry lacks')
+        );
+    });
+});
+
+const TOOLS_PRESENT =
+    process.platform === 'linux' &&
+    spawnSync(
+        'sh',
+        [
+            '-c',
+            'for tool in bash jq openssl tar sha256sum find; do command -v "$tool" > /dev/null || exit 1; done',
+        ],
+        { encoding: 'utf8' }
+    ).status === 0;
+const itBash = TOOLS_PRESENT ? it : it.skip;
+
+// In CI on Linux the step scripts must run, not skip: a missing tool fails here.
+describe('V3 Step 1 script tests in CI', () => {
+    const inCi = process.platform === 'linux' && !!(process.env.CI || process.env.BUILDKITE);
+    (inCi ? it : it.skip)('has every tool the step scripts need', () => {
+        expect(TOOLS_PRESENT).toBe(true);
+    });
+});
+
+const APP = 'release-app[bot]';
+const VERSION = '3.5.0';
+const TAG = `v${VERSION}`;
+const SOURCE_SHA = 'a'.repeat(40);
+
+// What the step scripts call: gh, curl for the npm registry, npm and sleep,
+// each reading its answers from files in the test's own folders.
+const STUBS = [
+    'gh() {',
+    '  if [ "$1" = release ] && [ "$2" = download ]; then',
+    '    local dir=""',
+    '    shift 3',
+    '    while [ $# -gt 0 ]; do',
+    '      case "$1" in --dir) dir="$2"; shift 2 ;; *) shift ;; esac',
+    '    done',
+    '    cp "$FIX"/*.tgz "$FIX"/npm-manifest.json "$dir"/',
+    '    return 0',
+    '  fi',
+    '  if [ "$1" = api ]; then',
+    '    shift',
+    '    local expression="" endpoint="" file=""',
+    '    while [ $# -gt 0 ]; do',
+    '      case "$1" in --jq) expression="$2"; shift 2 ;; -H) shift 2 ;; --paginate) shift ;; *) endpoint="$1"; shift ;; esac',
+    '    done',
+    '    echo "$endpoint" >> "$FIX/.requests"',
+    '    case "$endpoint" in',
+    '      repos/*/releases/tags/*) file=release.json ;;',
+    '      repos/*/releases/assets/*)',
+    '        local name',
+    '        name="$(jq -r --argjson id "${endpoint##*/}" ".[] | select(.id == \\$id) | .name" "$FIX/assets.json")"',
+    '        cat "$FIX/$name"',
+    '        return $?',
+    '        ;;',
+    '      repos/*/releases/*/assets*)',
+    '        file=assets.json',
+    '        echo x >> "$FIX/.listed"',
+    '        if [ -f "$FIX/assets-after.json" ] && [ "$(wc -l < "$FIX/.listed")" -ge 2 ]; then file=assets-after.json; fi',
+    '        ;;',
+    '      repos/*/git/ref/tags/*) file=ref.json ;;',
+    '      repos/*/git/tags/*) file="tag-${endpoint##*/}.json"; [ -f "$FIX/$file" ] || file=tag.json ;;',
+    '      repos/*/compare/*) file=compare.json ;;',
+    '      repos/*/contents/*) file=inventory.json ;;',
+    '      repos/*/environments/*) file=environment.json ;;',
+    '      repos/*/actions/runs/*) file=approvals.json ;;',
+    '      *) echo "gh stub: $endpoint" >&2; return 9 ;;',
+    '    esac',
+    '    if [ -n "$expression" ]; then jq -r "$expression" "$FIX/$file"; else cat "$FIX/$file"; fi',
+    '    return 0',
+    '  fi',
+    '  return 9',
+    '}',
+    'curl() {',
+    '  local out="" url=""',
+    '  while [ $# -gt 0 ]; do',
+    '    case "$1" in -o) out="$2"; shift 2 ;; -w|-H|--max-time) shift 2 ;; -sS) shift ;; *) url="$1"; shift ;; esac',
+    '  done',
+    '  echo "$url" >> "$CURLLOG"',
+    '  if [ -n "${REGISTRY_DOWN:-}" ]; then echo -n "{}" > "$out"; echo 503; return 0; fi',
+    '  if [ -n "${REGISTRY_CURL_FAILS:-}" ]; then echo -n "{}" > "$out"; echo 404; return 28; fi',
+    '  local name="${url#https://registry.npmjs.org/}"',
+    '  local file="$REG/${name//%2F/__}.json"',
+    '  if [ -f "$file" ]; then cp "$file" "$out"; echo 200; else echo -n "{}" > "$out"; echo 404; fi',
+    '}',
+    'npm() {',
+    '  echo "$*" >> "$NPMLOG"',
+    '  if [ "$1" = publish ]; then',
+    '    local archive="$2" name version',
+    '    if [ -n "${FAILPKG:-}" ] && [[ "$(basename "$archive")" == *"$FAILPKG"* ]]; then return 1; fi',
+    '    name="$(tar -xOzf "$archive" package/package.json | jq -r .name)"',
+    '    version="$(tar -xOzf "$archive" package/package.json | jq -r .version)"',
+    '    echo "{\\"dist-tags\\":{\\"next\\":\\"$version\\"},\\"versions\\":{\\"$version\\":{\\"dist\\":{\\"integrity\\":\\"sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)\\"}}}}" > "$REG/${name/\\//__}.json"',
+    '    if [ -n "${LOSTANSWER:-}" ] && [[ "$(basename "$archive")" == *"$LOSTANSWER"* ]]; then return 1; fi',
+    '    if [ -n "${MOVETAG_AFTER:-}" ] && [[ "$(basename "$archive")" == *"$MOVETAG_AFTER"* ]]; then echo "{\\"object\\":{\\"type\\":\\"commit\\",\\"sha\\":\\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\"}}" > "$FIX/ref.json"; fi',
+    '  fi',
+    '}',
+    'sleep() { SECONDS=$((SECONDS + $1)); }',
+].join('\n');
+
+interface Entry {
+    name: string;
+    version: string;
+    file: string;
+    size: number;
+    sha256: string;
+    integrity: string;
+}
+
+interface Fixture {
+    root: string;
+    fix: string;
+    reg: string;
+    runner: string;
+    outputs: string;
+    summary: string;
+    npmLog: string;
+    curlLog: string;
+    manifest: any;
+}
+
+const packageName = (name: string) => `${name.replace('@', '').replace('/', '-')}-${VERSION}.tgz`;
+
+const writeTarball = (fix: string, entry: { name: string; as?: string; repository?: string }) => {
+    const stage = fs.mkdtempSync(path.join(fix, 'stage-'));
+    fs.mkdirSync(path.join(stage, 'package'));
+    fs.writeFileSync(
+        path.join(stage, 'package', 'package.json'),
+        JSON.stringify({
+            name: entry.as || entry.name,
+            version: VERSION,
+            repository: {
+                type: 'git',
+                url: entry.repository || 'https://github.com/mParticle/mparticle-web-sdk',
+            },
+        })
+    );
+    const file = packageName(entry.name);
+    const result = spawnSync('tar', ['-czf', path.join(fix, file), '-C', stage, 'package']);
+    expect(result.status).toBe(0);
+    fs.rmSync(stage, { recursive: true, force: true });
+    const bytes = fs.readFileSync(path.join(fix, file));
+    return {
+        name: entry.name,
+        version: VERSION,
+        file,
+        size: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+        integrity: `sha512-${createHash('sha512').update(bytes).digest('base64')}`,
+    } as Entry;
+};
+
+const writeJson = (fix: string, name: string, value: unknown) =>
+    fs.writeFileSync(path.join(fix, name), JSON.stringify(value));
+
+const DEFAULT_KITS = ['@mparticle/web-kit-one-kit', '@mparticle/web-zeta-kit'];
+
+const withFixture = (test: (fixture: Fixture) => void, kits: string[] = DEFAULT_KITS) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mparticle-step1-'));
+    const fixture: Fixture = {
+        root,
+        fix: path.join(root, 'fix'),
+        reg: path.join(root, 'reg'),
+        runner: path.join(root, 'runner'),
+        outputs: path.join(root, 'outputs'),
+        summary: path.join(root, 'summary'),
+        npmLog: path.join(root, 'npm.log'),
+        curlLog: path.join(root, 'curl.log'),
+        manifest: undefined,
+    };
+    try {
+        for (const folder of [fixture.fix, fixture.reg, fixture.runner]) {
+            fs.mkdirSync(folder);
+        }
+        for (const file of [fixture.outputs, fixture.summary, fixture.npmLog, fixture.curlLog]) {
+            fs.writeFileSync(file, '');
+        }
+        fs.writeFileSync(path.join(root, 'stubs.sh'), STUBS);
+        const names = [...kits, '@mparticle/web-sdk'].sort();
+        const packages = names.map(name => writeTarball(fixture.fix, { name }));
+        writeJson(
+            fixture.fix,
+            'inventory.json',
+            kits.map(name => ({ name, local_path: `kits/${name.slice(name.indexOf('/') + 1)}` }))
+        );
+        writeJson(fixture.fix, 'environment.json', { protection_rules: [{ type: 'required_reviewers' }] });
+        writeJson(fixture.fix, 'approvals.json', [
+            { state: 'approved', user: { login: 'a-reviewer' }, environments: [{ name: 'npm-publish' }] },
+        ]);
+        fixture.manifest = {
+            schema: 1,
+            version: VERSION,
+            tag: TAG,
+            build_id: '123-1',
+            source_sha: SOURCE_SHA,
+            dist_tag: 'next',
+            added_later: { ignored: true },
+            packages,
+        };
+        writeManifest(fixture);
+        writeJson(fixture.fix, 'release.json', {
+            id: 77,
+            tag_name: TAG,
+            draft: false,
+            prerelease: false,
+            immutable: true,
+            author: { login: APP },
+        });
+        writeJson(
+            fixture.fix,
+            'assets.json',
+            [...packages.map(entry => entry.file), 'npm-manifest.json'].map((name, index) => ({
+                id: index + 1,
+                name,
+                state: 'uploaded',
+                uploader: { login: APP },
+            }))
+        );
+        writeJson(fixture.fix, 'ref.json', { object: { type: 'commit', sha: SOURCE_SHA } });
+        writeJson(fixture.fix, 'tag.json', { object: { type: 'commit', sha: SOURCE_SHA } });
+        writeJson(fixture.fix, 'compare.json', { status: 'behind' });
+        test(fixture);
+    } finally {
+        fs.rmSync(root, { force: true, recursive: true });
+    }
+};
+
+const writeManifest = (fixture: Fixture) =>
+    writeJson(fixture.fix, 'npm-manifest.json', fixture.manifest);
+
+// The Release's asset list as the files in the fixture folder make it.
+const listAssets = (fixture: Fixture) =>
+    writeJson(
+        fixture.fix,
+        'assets.json',
+        fs
+            .readdirSync(fixture.fix)
+            .filter(name => name.endsWith('.tgz') || name === 'npm-manifest.json')
+            .sort()
+            .map((name, index) => ({ id: index + 1, name, state: 'uploaded', uploader: { login: APP } }))
+    );
+
+const runStep = (
+    fixture: Fixture,
+    jobName: string,
+    stepName: string,
+    env: Record<string, string> = {}
+) => {
+    const script = path.join(fixture.root, `${jobName}-${stepName.replace(/\W+/g, '-')}.sh`);
+    fs.writeFileSync(script, stepNamed(jobName, stepName).run);
     const result = spawnSync(
         'bash',
-        ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script],
-        { cwd, encoding: 'utf8', env: { ...process.env, ...env } }
+        [
+            '--noprofile',
+            '--norc',
+            '-c',
+            `source "${fixture.root}/stubs.sh"; set -eo pipefail; source "${script}"`,
+        ],
+        {
+            encoding: 'utf8',
+            env: {
+                PATH: process.env.PATH || '',
+                TMPDIR: os.tmpdir(),
+                FIX: fixture.fix,
+                REG: fixture.reg,
+                RUNNER_TEMP: fixture.runner,
+                GITHUB_OUTPUT: fixture.outputs,
+                GITHUB_STEP_SUMMARY: fixture.summary,
+                GITHUB_REPOSITORY: 'mParticle/mparticle-web-sdk',
+                NPMLOG: fixture.npmLog,
+                CURLLOG: fixture.curlLog,
+                TAG,
+                DIST_TAG: 'next',
+                ...env,
+            },
+        }
     );
     return {
         status: result.status,
@@ -47,1486 +528,998 @@ const runBash = (script: string, cwd: string, env: Record<string, string>) => {
     };
 };
 
-const git = (cwd: string, ...args: string[]) => {
-    const result = spawnSync(
-        'git',
-        [
-            '-c',
-            'user.name=test',
-            '-c',
-            'user.email=test@example.com',
-            '-c',
-            'commit.gpgsign=false',
-            '-c',
-            'tag.gpgsign=false',
-            '-c',
-            'init.defaultBranch=main',
-            ...args,
-        ],
-        { cwd, encoding: 'utf8' }
-    );
-    expect(result.status).toBe(0);
-    return result.stdout.trim();
-};
-
-interface Origin {
-    root: string;
-    origin: string;
-    staging: string;
-    release: string;
-    later: string;
-    offMain: string;
-}
-
-// An origin whose main runs staging -> release (tag v3.29.1) -> later, with
-// v3-staging at the first commit, v3-development at the last, and a tag
-// v3.29.9 on a commit that is not on main.
-const withOrigin = (test: (origin: Origin) => void) => {
-    const root = fs.realpathSync(
-        fs.mkdtempSync(path.join(os.tmpdir(), 'mparticle-step1-tag-'))
-    );
-    const origin = path.join(root, 'origin.git');
-    const work = path.join(root, 'work');
-    const commit = (name: string) => {
-        fs.writeFileSync(path.join(work, 'file'), `${name}\n`);
-        git(work, 'add', 'file');
-        git(work, 'commit', '-q', '-m', name);
-        return git(work, 'rev-parse', 'HEAD');
-    };
-    try {
-        git(root, 'init', '-q', '--bare', origin);
-        git(root, 'init', '-q', work);
-        const staging = commit('staging');
-        const release = commit('release');
-        git(work, 'tag', 'v3.29.1');
-        const later = commit('later');
-        git(work, 'branch', 'v3-staging', staging);
-        git(work, 'branch', 'v3-development', 'main');
-        git(work, 'checkout', '-q', '-b', 'side', staging);
-        const offMain = commit('off main');
-        git(work, 'tag', 'v3.29.9');
-        git(
-            work,
-            'push',
-            '-q',
-            origin,
-            'main',
-            'v3-staging',
-            'v3-development',
-            'v3.29.1',
-            'v3.29.9'
-        );
-        test({ root, origin, staging, release, later, offMain });
-    } finally {
-        fs.rmSync(root, { force: true, recursive: true });
+const outputsOf = (fixture: Fixture) => {
+    const outputs: Record<string, string> = {};
+    for (const line of fs.readFileSync(fixture.outputs, 'utf8').split('\n')) {
+        if (line) {
+            outputs[line.slice(0, line.indexOf('='))] = line.slice(line.indexOf('=') + 1);
+        }
     }
+    return outputs;
 };
 
-// Each call clones into a new empty directory, so one test can clone twice.
-const clone = (origin: Origin, name: string, ref: string) => {
-    const checkout = fs.mkdtempSync(path.join(origin.root, `${name}-`));
-    git(origin.root, 'clone', '-q', origin.origin, checkout);
-    git(checkout, 'checkout', '-q', ref);
-    return checkout;
-};
+const writeReader = (fixture: Fixture, jobName = 'verify') =>
+    expect(runStep(fixture, jobName, 'Write the registry reader').status).toBe(0);
 
-const lsRemote = (origin: Origin, ref: string) =>
-    git(origin.root, 'ls-remote', origin.origin, ref).split('\t')[0];
+// The registry holding a package at its manifest version and integrity.
+const onRegistry = (fixture: Fixture, entry: Entry, integrity = entry.integrity) =>
+    fs.writeFileSync(
+        path.join(fixture.reg, `${entry.name.replace('/', '__')}.json`),
+        JSON.stringify({
+            'dist-tags': { next: entry.version },
+            versions: { [entry.version]: { dist: { integrity } } },
+        })
+    );
 
-describe('V3 Step 1 from a release tag: workflow source', () => {
-    const validate = stepNamed('confirm-staging-branch', 'Validate workflow source');
-    const run = (cwd: string, env: Record<string, string>) =>
-        runBash(validate.run, cwd, {
-            TRACK: 'v3',
-            DRY_RUN: 'false',
-            RESUME_KIT_RELEASE_TAG: '',
-            RELEASE_PLEASE_ENABLED: '',
-            GITHUB_STEP_SUMMARY: path.join(cwd, '..', 'summary.md'),
+const manifestDigest = (fixture: Fixture) =>
+    createHash('sha256')
+        .update(fs.readFileSync(path.join(fixture.fix, 'npm-manifest.json')))
+        .digest('hex');
+
+const download = (fixture: Fixture, jobName: string, env: Record<string, string> = {}) =>
+    runStep(fixture, jobName, 'Download and verify the release tarballs', {
+        TAG_SHA: SOURCE_SHA,
+        EVENT_NAME: 'release',
+        RELEASE_APP_LOGIN: APP,
+        EXPECTED_MANIFEST_SHA256: '',
+        DIGEST_REQUIRED: jobName === 'publish' ? 'true' : 'false',
+        ...env,
+    });
+
+describe('V3 Step 1: resolving the tag', () => {
+    const resolve = (fixture: Fixture, env: Record<string, string>) =>
+        runStep(fixture, 'verify', 'Resolve the tag to publish', {
+            EVENT_NAME: 'release',
+            RELEASE_EVENT_TAG: '',
+            INPUT_TAG: '',
+            INPUT_DRY_RUN: '',
+            REF: `refs/tags/${TAG}`,
+            REF_TYPE: 'tag',
+            REF_NAME: TAG,
+            RELEASE_SWITCH: 'true',
             ...env,
         });
 
-    it('reads the kill switch from the repository variable', () => {
-        expect(validate.env.RELEASE_PLEASE_ENABLED).toBe(
-            '${{ vars.V3_RELEASE_PLEASE_ENABLED }}'
-        );
-    });
-
-    it('accepts a stable tag on main, in a real run and a dry run', () => {
-        withOrigin(origin => {
-            const checkout = clone(origin, 'checkout', 'v3.29.1');
-            for (const dryRun of ['false', 'true']) {
-                expect(
-                    run(checkout, {
-                        SOURCE_REF: 'refs/tags/v3.29.1',
-                        DRY_RUN: dryRun,
-                        RELEASE_PLEASE_ENABLED: 'true',
-                    }).status
-                ).toBe(0);
-            }
+    itBash('publishes for real the tag of a published Release', () => {
+        withFixture(fixture => {
+            const result = resolve(fixture, { RELEASE_EVENT_TAG: TAG });
+            expect(result.status).toBe(0);
+            expect(outputsOf(fixture)).toEqual({ tag: TAG, dry_run: 'false' });
         });
     });
 
-    it('runs a tag release only while V3_RELEASE_PLEASE_ENABLED is true', () => {
-        withOrigin(origin => {
-            const checkout = clone(origin, 'checkout', 'v3.29.1');
-            for (const dryRun of ['false', 'true']) {
-                for (const enabled of ['', 'false', 'TRUE']) {
-                    expect(
-                        run(checkout, {
-                            SOURCE_REF: 'refs/tags/v3.29.1',
-                            DRY_RUN: dryRun,
-                            RELEASE_PLEASE_ENABLED: enabled,
-                        })
-                    ).toEqual({
-                        status: 1,
-                        output:
-                            "A Step 1 run from a release tag needs V3_RELEASE_PLEASE_ENABLED set to 'true'\n",
-                    });
-                }
-            }
+    itBash('takes the tag a dispatch is run on when no tag is given, and honours dryRun', () => {
+        withFixture(fixture => {
+            const result = resolve(fixture, {
+                EVENT_NAME: 'workflow_dispatch',
+                INPUT_DRY_RUN: 'true',
+            });
+            expect(result.status).toBe(0);
+            expect(outputsOf(fixture)).toEqual({ tag: TAG, dry_run: 'true' });
         });
     });
 
-    it('rejects a tag whose commit is not on main', () => {
-        withOrigin(origin => {
-            const checkout = clone(origin, 'checkout', 'v3.29.9');
-            for (const dryRun of ['false', 'true']) {
-                const result = run(checkout, {
-                    SOURCE_REF: 'refs/tags/v3.29.9',
-                    DRY_RUN: dryRun,
-                    RELEASE_PLEASE_ENABLED: 'true',
+    itBash.each([
+        ['a release switch that is off', { RELEASE_EVENT_TAG: TAG, RELEASE_SWITCH: 'false' }],
+        ['a release switch that is not set', { RELEASE_EVENT_TAG: TAG, RELEASE_SWITCH: '' }],
+        ['a prerelease tag', { RELEASE_EVENT_TAG: 'v3.5.0-beta.1', REF: 'refs/tags/v3.5.0-beta.1' }],
+        ['a dispatch from main', { EVENT_NAME: 'workflow_dispatch', INPUT_TAG: TAG, INPUT_DRY_RUN: 'true', REF: 'refs/heads/main' }],
+        ['a dispatch from another tag', { EVENT_NAME: 'workflow_dispatch', INPUT_TAG: TAG, INPUT_DRY_RUN: 'true', REF: 'refs/tags/v3.4.0' }],
+        ['a V2 tag', { RELEASE_EVENT_TAG: 'v2.1.0', REF: 'refs/tags/v2.1.0' }],
+        ['a tag with a second line', { RELEASE_EVENT_TAG: `${TAG}\nv3.6.0` }],
+        ['a Release run on a branch', { RELEASE_EVENT_TAG: TAG, REF: 'refs/heads/main' }],
+        [
+            'a dispatch on another branch',
+            { EVENT_NAME: 'workflow_dispatch', INPUT_TAG: TAG, INPUT_DRY_RUN: 'false', REF: 'refs/heads/feature' },
+        ],
+        [
+            'a dispatch with no boolean dryRun',
+            { EVENT_NAME: 'workflow_dispatch', INPUT_TAG: TAG, INPUT_DRY_RUN: '' },
+        ],
+        ['another event', { EVENT_NAME: 'push', RELEASE_EVENT_TAG: TAG }],
+    ])('refuses %s', (_label, env) => {
+        withFixture(fixture => {
+            expect(resolve(fixture, env as Record<string, string>).status).toBe(1);
+            expect(outputsOf(fixture)).toEqual({});
+        });
+    });
+
+    itBash('stops the publish job too when the switch is turned off after the approval', () => {
+        withFixture(fixture => {
+            expect(runStep(fixture, 'publish', 'Check the release switch', { RELEASE_SWITCH: 'true' }).status).toBe(0);
+            expect(runStep(fixture, 'publish', 'Check the release switch', { RELEASE_SWITCH: 'false' }).status).toBe(1);
+            expect(runStep(fixture, 'publish', 'Check the release switch', { RELEASE_SWITCH: '' }).status).toBe(1);
+        });
+    });
+});
+
+describe('V3 Step 1: the tag', () => {
+    const check = (fixture: Fixture, env: Record<string, string> = {}) => {
+        writeReader(fixture);
+        return runStep(fixture, 'verify', 'Check the tag', {
+            EVENT_SHA: SOURCE_SHA,
+            ...env,
+        });
+    };
+
+    itBash('accepts a tag on a commit that is on main', () => {
+        withFixture(fixture => {
+            expect(check(fixture).status).toBe(0);
+            expect(outputsOf(fixture)).toEqual({ tag_sha: SOURCE_SHA });
+        });
+    });
+
+    itBash('follows an annotated tag, and a tag of a tag, to its commit', () => {
+        withFixture(fixture => {
+            writeJson(fixture.fix, 'ref.json', { object: { type: 'tag', sha: 'c'.repeat(40) } });
+            expect(check(fixture).status).toBe(0);
+            expect(outputsOf(fixture)).toEqual({ tag_sha: SOURCE_SHA });
+
+            writeJson(fixture.fix, `tag-${'c'.repeat(40)}.json`, { object: { type: 'tag', sha: 'd'.repeat(40) } });
+            writeJson(fixture.fix, `tag-${'d'.repeat(40)}.json`, { object: { type: 'commit', sha: SOURCE_SHA } });
+            fs.writeFileSync(fixture.outputs, '');
+            expect(check(fixture).status).toBe(0);
+            expect(outputsOf(fixture)).toEqual({ tag_sha: SOURCE_SHA });
+        });
+    });
+
+    itBash('refuses a tag that names no commit', () => {
+        withFixture(fixture => {
+            writeJson(fixture.fix, 'ref.json', { object: { type: 'tree', sha: SOURCE_SHA } });
+            expect(check(fixture).status).toBe(1);
+        });
+    });
+
+    itBash('refuses a tag that is not on main', () => {
+        withFixture(fixture => {
+            writeJson(fixture.fix, 'compare.json', { status: 'diverged' });
+            expect(check(fixture).status).toBe(1);
+            writeJson(fixture.fix, 'compare.json', { status: 'ahead' });
+            expect(check(fixture).status).toBe(1);
+            writeJson(fixture.fix, 'compare.json', { status: 'identical' });
+            expect(check(fixture).status).toBe(0);
+        });
+    });
+
+    itBash('refuses a run whose commit is no longer the tag\'s', () => {
+        withFixture(fixture => {
+            const result = check(fixture, { EVENT_SHA: 'b'.repeat(40) });
+            expect(result.status).toBe(1);
+            expect(result.output).toContain('The run is on');
+        });
+    });
+});
+
+describe('V3 Step 1: the release tarballs', () => {
+    const asset = (name: string, state = 'uploaded', login = APP, id = 1) => ({
+        id,
+        name,
+        state,
+        uploader: { login },
+    });
+
+    itBash.each(['verify', 'publish'])('passes tarballs that match the manifest in the %s job', jobName => {
+        withFixture(fixture => {
+            const digest = createHash('sha256')
+                .update(fs.readFileSync(path.join(fixture.fix, 'npm-manifest.json')))
+                .digest('hex');
+            const result = download(fixture, jobName, jobName === 'publish' ? { EXPECTED_MANIFEST_SHA256: digest } : {});
+            expect(result.output).toBe('');
+            expect(result.status).toBe(0);
+            expect(outputsOf(fixture)).toEqual({
+                version: VERSION,
+                dist_tag: 'next',
+                manifest_sha256: digest,
+            });
+        });
+    });
+
+    itBash('refuses a Release marked as a prerelease even on a stable tag', () => {
+        withFixture(fixture => {
+            writeJson(fixture.fix, 'release.json', {
+                id: 77,
+                tag_name: TAG,
+                draft: false,
+                prerelease: true,
+                author: { login: APP },
+            });
+            const result = download(fixture, 'verify');
+            expect(result.status).toBe(1);
+            expect(result.output).toContain('not a published stable Release');
+        });
+    });
+
+    itBash.each(['verify', 'publish'])('refuses a Release that is not immutable in the %s job', jobName => {
+        withFixture(fixture => {
+            for (const immutable of [false, undefined]) {
+                writeJson(fixture.fix, 'release.json', {
+                    id: 77,
+                    tag_name: TAG,
+                    draft: false,
+                    prerelease: false,
+                    ...(immutable === undefined ? {} : { immutable }),
+                    author: { login: APP },
                 });
+                const digest = createHash('sha256')
+                    .update(fs.readFileSync(path.join(fixture.fix, 'npm-manifest.json')))
+                    .digest('hex');
+                const result = download(
+                    fixture,
+                    jobName,
+                    jobName === 'publish' ? { EXPECTED_MANIFEST_SHA256: digest } : {}
+                );
                 expect(result.status).toBe(1);
-                expect(result.output).toContain(
-                    'refs/tags/v3.29.9 is not on main\n'
-                );
+                expect(result.output).toContain('is not immutable');
             }
         });
     });
 
-    it('rejects a tag that is not a stable v3 release', () => {
-        withOrigin(origin => {
-            const checkout = clone(origin, 'checkout', 'v3.29.1');
-            for (const ref of [
-                'refs/tags/v3.29.1-beta.1',
-                'refs/tags/v3.029.1',
-                'refs/tags/v3.29',
-            ]) {
-                expect(run(checkout, { SOURCE_REF: ref })).toEqual({
-                    status: 1,
-                    output: `Track v3 releases only a stable v3 tag; received ${ref}\n`,
-                });
+    itBash('refuses a manifest that is not the one approved, and an approval with no digest', () => {
+        withFixture(fixture => {
+            const changed = download(fixture, 'publish', { EXPECTED_MANIFEST_SHA256: '0'.repeat(64) });
+            expect(changed.status).toBe(1);
+            expect(changed.output).toContain('changed since it was verified');
+            const missing = download(fixture, 'publish', { EXPECTED_MANIFEST_SHA256: '' });
+            expect(missing.status).toBe(1);
+            expect(missing.output).toContain('digest the approval was given for is missing');
+        });
+    });
+
+    itBash('fails closed when the app login is not configured', () => {
+        withFixture(fixture => {
+            expect(download(fixture, 'verify', { RELEASE_APP_LOGIN: '' }).status).toBe(1);
+        });
+    });
+
+    itBash('refuses a Release that another account made, or a draft', () => {
+        withFixture(fixture => {
+            writeJson(fixture.fix, 'release.json', { id: 77, tag_name: TAG, draft: false, author: { login: 'someone-else' } });
+            expect(download(fixture, 'verify').status).toBe(1);
+            writeJson(fixture.fix, 'release.json', { id: 77, tag_name: TAG, draft: true, author: { login: APP } });
+            expect(download(fixture, 'verify').status).toBe(1);
+        });
+    });
+
+    itBash('refuses an asset another account uploaded, or one that is not uploaded', () => {
+        withFixture(fixture => {
+            writeJson(fixture.fix, 'assets.json', [asset('npm-manifest.json'), asset('a.tgz', 'uploaded', 'someone-else', 2)]);
+            expect(download(fixture, 'verify').status).toBe(1);
+            writeJson(fixture.fix, 'assets.json', [asset('npm-manifest.json'), asset('a.tgz', 'starter', APP, 2)]);
+            expect(download(fixture, 'verify').status).toBe(1);
+        });
+    });
+
+    itBash('downloads each asset by the id that passed the uploader check, and never by name', () => {
+        withFixture(fixture => {
+            const result = download(fixture, 'verify');
+            expect(result.status).toBe(0);
+            const requests = fs.readFileSync(path.join(fixture.fix, '.requests'), 'utf8').split('\n');
+            const listed = JSON.parse(fs.readFileSync(path.join(fixture.fix, 'assets.json'), 'utf8'));
+            for (const asset of listed) {
+                expect(requests).toContain(`repos/mParticle/mparticle-web-sdk/releases/assets/${asset.id}`);
             }
-            expect(run(checkout, { SOURCE_REF: 'refs/tags/v4.0.0' })).toEqual({
-                status: 1,
-                output:
-                    'Track v3 must dispatch from its staging branch; received refs/tags/v4.0.0\n',
-            });
+            expect(source).not.toContain('gh release download');
         });
     });
 
-    it('sends kit recovery for a tag release back to the tag', () => {
-        withOrigin(origin => {
-            const checkout = clone(origin, 'checkout', 'v3.29.1');
-            expect(
-                run(checkout, {
-                    SOURCE_REF: 'refs/tags/v3.29.1',
-                    RESUME_KIT_RELEASE_TAG: 'v3.29.1',
-                })
-            ).toEqual({
-                status: 1,
-                output:
-                    'Kit recovery runs from v3-staging; to finish a tag release, dispatch Step 1 from the same tag again\n',
-            });
+    itBash('waits for the manifest in a Release run, and not in a dispatch', () => {
+        withFixture(fixture => {
+            writeJson(fixture.fix, 'assets.json', [asset('a.tgz')]);
+            const released = download(fixture, 'verify');
+            expect(released.status).toBe(1);
+            expect(released.output).toContain('has no uploaded npm-manifest.json');
+            expect(fs.readFileSync(path.join(fixture.fix, '.listed'), 'utf8').split('\n').length).toBeGreaterThan(10);
+            fs.rmSync(path.join(fixture.fix, '.listed'));
+            const dispatched = download(fixture, 'verify', { EVENT_NAME: 'workflow_dispatch' });
+            expect(dispatched.status).toBe(1);
+            expect(fs.readFileSync(path.join(fixture.fix, '.listed'), 'utf8').split('\n')).toHaveLength(2);
         });
     });
 
-    it('stops a semantic-release run from v3-staging once Release Please is on', () => {
-        withOrigin(origin => {
-            const checkout = clone(origin, 'checkout', 'v3-staging');
-            expect(
-                run(checkout, {
-                    SOURCE_REF: 'refs/heads/v3-staging',
-                    DRY_RUN: 'true',
-                    RELEASE_PLEASE_ENABLED: 'true',
-                })
-            ).toEqual({
-                status: 1,
-                output:
-                    'Release Please cuts V3 releases; dispatch Step 1 from the release tag\n',
-            });
+    itBash('refuses a manifest that leaves out a package the publish matrix names, or adds one', () => {
+        withFixture(fixture => {
+            fixture.manifest.packages.splice(0, 1);
+            writeManifest(fixture);
+            fs.rmSync(path.join(fixture.fix, packageName('@mparticle/web-kit-one-kit')));
+            listAssets(fixture);
+            const left = download(fixture, 'verify');
+            expect(left.status).toBe(1);
+            expect(left.output).toContain('does not list the packages kits/publish-matrix.json names');
+        });
+        withFixture(fixture => {
+            writeJson(fixture.fix, 'inventory.json', [{ name: '@mparticle/web-zeta-kit' }]);
+            expect(download(fixture, 'verify').status).toBe(1);
         });
     });
 
-    it('stops a semantic-release dry run from v3-staging, because it cannot read the release secrets', () => {
-        withOrigin(origin => {
-            const checkout = clone(origin, 'checkout', 'v3-staging');
-            expect(
-                run(checkout, {
-                    SOURCE_REF: 'refs/heads/v3-staging',
-                    DRY_RUN: 'true',
-                })
-            ).toEqual({
-                status: 1,
-                output:
-                    "A semantic-release run from v3-staging can't read the release machine user's secrets, which this repository holds only in the v3-release-machine-user Environment; release from a v3.X.Y tag with V3_RELEASE_PLEASE_ENABLED set to 'true'\n",
-            });
-        });
-    });
-});
-
-describe('V3 Step 1 from a release tag: branch mapping', () => {
-    const resolve = stepNamed(
-        'confirm-staging-branch',
-        'Resolve exact branch mapping'
-    );
-    const guard = stepNamed(
-        'confirm-staging-branch',
-        'Validate track mapping and checkout'
-    );
-    const outputs = (file: string) => {
-        const values: Record<string, string> = {};
-        for (const line of fs
-            .readFileSync(file, 'utf8')
-            .trim()
-            .split('\n')) {
-            values[line.slice(0, line.indexOf('='))] = line.slice(
-                line.indexOf('=') + 1
-            );
-        }
-        return values;
-    };
-
-    it('exports the mode and the tag to every job', () => {
-        const jobOutputs = workflow.jobs['confirm-staging-branch'].outputs;
-        expect(jobOutputs.release_mode).toBe(
-            '${{ steps.resolve.outputs.release_mode }}'
-        );
-        expect(jobOutputs.release_tag).toBe(
-            '${{ steps.resolve.outputs.release_tag }}'
-        );
-    });
-
-    it('freezes the tag commit, with main as the development branch and no release branch', () => {
-        withOrigin(origin => {
-            const checkout = clone(origin, 'checkout', 'v3.29.1');
-            const output = path.join(origin.root, 'output');
-            const result = runBash(resolve.run, checkout, {
-                TRACK: 'v3',
-                RESUME_KIT_RELEASE_TAG: '',
-                SOURCE_REF: 'refs/tags/v3.29.1',
-                SOURCE_SHA: origin.release,
-                GITHUB_RUN_ID: '123',
-                GITHUB_OUTPUT: output,
-            });
-            expect(result.status).toBe(0);
-            expect(outputs(output)).toEqual({
-                development_branch: 'main',
-                candidate_sha: origin.release,
-                staging_branch: 'v3-staging',
-                release_branch: '',
-                npm_dist_tag: 'next',
-                release_mode: 'tag',
-                release_tag: 'v3.29.1',
-            });
-        });
-    });
-
-    it('stops when the tag no longer holds the dispatched commit', () => {
-        withOrigin(origin => {
-            const checkout = clone(origin, 'checkout', 'v3.29.1');
-            const result = runBash(resolve.run, checkout, {
-                TRACK: 'v3',
-                RESUME_KIT_RELEASE_TAG: '',
-                SOURCE_REF: 'refs/tags/v3.29.1',
-                SOURCE_SHA: origin.staging,
-                GITHUB_RUN_ID: '123',
-                GITHUB_OUTPUT: path.join(origin.root, 'output'),
-            });
+    itBash('refuses a tarball whose bytes are not the manifest\'s', () => {
+        withFixture(fixture => {
+            fs.appendFileSync(path.join(fixture.fix, fixture.manifest.packages[1].file), 'x');
+            const result = download(fixture, 'verify');
             expect(result.status).toBe(1);
-            expect(result.output).toContain(
-                `v3.29.1 resolves to ${origin.release}, but the dispatch ran ${origin.staging}\n`
+            expect(result.output).toContain('does not match npm-manifest.json');
+        });
+    });
+
+    itBash('refuses a tarball the manifest does not list', () => {
+        withFixture(fixture => {
+            fs.copyFileSync(
+                path.join(fixture.fix, fixture.manifest.packages[0].file),
+                path.join(fixture.fix, 'extra-3.5.0.tgz')
             );
-        });
-    });
-
-    it('keeps the semantic-release mapping for a v3-staging dispatch', () => {
-        withOrigin(origin => {
-            const checkout = clone(origin, 'checkout', 'v3-staging');
-            const output = path.join(origin.root, 'output');
-            const result = runBash(resolve.run, checkout, {
-                TRACK: 'v3',
-                RESUME_KIT_RELEASE_TAG: '',
-                SOURCE_REF: 'refs/heads/v3-staging',
-                SOURCE_SHA: origin.staging,
-                GITHUB_RUN_ID: '123',
-                GITHUB_OUTPUT: output,
-            });
-            expect(result.status).toBe(0);
-            expect(outputs(output)).toMatchObject({
-                development_branch: 'v3-development',
-                candidate_sha: lsRemote(origin, 'refs/heads/v3-development'),
-                release_branch: 'v3-release/step1-123',
-                release_mode: 'semantic-release',
-                release_tag: '',
-            });
-        });
-    });
-
-    const runGuard = (
-        origin: Origin,
-        overrides: Record<string, string> = {}
-    ) => {
-        const checkout = clone(origin, 'guard', 'v3-staging');
-        fs.writeFileSync(
-            path.join(checkout, 'release.config.js'),
-            "module.exports = { branches: ['main'] };\n"
-        );
-        return runBash(guard.run, checkout, {
-            TRACK: 'v3',
-            DEVELOPMENT_BRANCH: 'main',
-            STAGING_BRANCH: 'v3-staging',
-            RELEASE_BRANCH: '',
-            NPM_DIST_TAG: 'next',
-            CANDIDATE_SHA: origin.release,
-            RESUME_KIT_RELEASE_TAG: '',
-            RELEASE_MODE: 'tag',
-            RELEASE_TAG: 'v3.29.1',
-            GITHUB_RUN_ID: '123',
-            GITHUB_STEP_SUMMARY: path.join(origin.root, 'summary.md'),
-            ...overrides,
-        });
-    };
-
-    it('accepts the tag mapping when v3-staging fast-forwards to the tag', () => {
-        withOrigin(origin => {
-            expect(runGuard(origin).status).toBe(0);
-        });
-    });
-
-    it('rejects a tag v3-staging cannot fast-forward to', () => {
-        withOrigin(origin => {
-            git(
-                origin.origin,
-                'update-ref',
-                'refs/heads/v3-staging',
-                origin.later
-            );
-            const result = runGuard(origin);
+            writeJson(fixture.fix, 'assets.json', [
+                asset('npm-manifest.json'),
+                ...fixture.manifest.packages.map((entry: Entry, index: number) => asset(entry.file, 'uploaded', APP, index + 2)),
+                asset('extra-3.5.0.tgz', 'uploaded', APP, 99),
+            ]);
+            const result = download(fixture, 'verify');
             expect(result.status).toBe(1);
-            expect(result.output).toContain(
-                'The release source must fast-forward from staging to the tested candidate'
-            );
+            expect(result.output).toContain('are not the ones npm-manifest.json lists');
         });
     });
 
-    it('rejects a tag run with the semantic-release mapping', () => {
-        withOrigin(origin => {
-            expect(
-                runGuard(origin, {
-                    DEVELOPMENT_BRANCH: 'v3-development',
-                    RELEASE_BRANCH: 'v3-release/step1-123',
-                }).status
-            ).toBe(1);
-            expect(runGuard(origin, { RELEASE_MODE: 'other' }).status).toBe(1);
+    itBash('refuses a listed tarball that is missing from the Release', () => {
+        withFixture(fixture => {
+            fs.rmSync(path.join(fixture.fix, fixture.manifest.packages[0].file));
+            const result = download(fixture, 'verify');
+            expect(result.status).toBe(1);
         });
     });
-});
 
-// The command V3 Release Please prints when it cuts a release, run through
-// every step of Step 1's first job in order, as GitHub runs them. Each step's
-// env and if come from the workflow's own expressions, each checkout checks
-// out the ref the workflow names, and one step's outputs feed the steps after
-// it. A step or an expression this runner cannot read fails the test, so a
-// change to the job is read here too.
-describe('V3 Step 1 from a release tag: a tag dispatch through the source job', () => {
-    const job = workflow.jobs['confirm-staging-branch'];
-    const stepNames: string[] = job.steps.map(
-        (step: { name: string }) => step.name
-    );
-    const RELEASE_PLEASE_COMMAND =
-        'gh workflow run v3-release-step-1.yml --ref v3.31.0 -f dryRun=false';
+    itBash('refuses a tarball whose package.json is another package, even with matching digests', () => {
+        withFixture(fixture => {
+            fixture.manifest.packages[0] = writeTarball(fixture.fix, {
+                name: '@mparticle/web-kit-one-kit',
+                as: '@mparticle/web-sdk-other',
+            });
+            writeManifest(fixture);
+            const result = download(fixture, 'verify');
+            expect(result.status).toBe(1);
+            expect(result.output).toContain('package.json name, version, private or repository');
+        });
+    });
 
-    interface ReleaseOrigin {
-        root: string;
-        origin: string;
-        previous: string;
-        release: string;
-    }
+    itBash.each([
+        'https://github.com/example/other',
+        'https://github.com/mParticle/mparticle-web-sdk-evil',
+        'https://example.com/mParticle/mparticle-web-sdk',
+    ])('refuses a tarball that names %s as its repository, which npm provenance would refuse', repository => {
+        withFixture(fixture => {
+            fixture.manifest.packages[0] = writeTarball(fixture.fix, {
+                name: '@mparticle/web-kit-one-kit',
+                repository,
+            });
+            writeManifest(fixture);
+            expect(download(fixture, 'verify').status).toBe(1);
+        });
+    });
 
-    // main runs v3.30.0 (the last semantic-release release, where v3-staging
-    // still is) -> a feature -> the release commit Release Please tagged
-    // v3.31.0. Every commit holds a release.config.js, as the repository does.
-    const withReleaseOrigin = (test: (origin: ReleaseOrigin) => void) => {
-        const root = fs.realpathSync(
-            fs.mkdtempSync(path.join(os.tmpdir(), 'mparticle-step1-dispatch-'))
-        );
-        const origin = path.join(root, 'origin.git');
-        const work = path.join(root, 'work');
-        const commit = (name: string) => {
-            fs.writeFileSync(path.join(work, 'file'), `${name}\n`);
-            git(work, 'add', 'file', 'release.config.js');
-            git(work, 'commit', '-q', '-m', name);
-            return git(work, 'rev-parse', 'HEAD');
-        };
-        try {
-            git(root, 'init', '-q', '--bare', origin);
-            git(root, 'init', '-q', work);
+    itBash.each([
+        'git+https://github.com/mParticle/mparticle-web-sdk.git',
+        'git@github.com:mParticle/mparticle-web-sdk.git',
+        'github:mParticle/mparticle-web-sdk',
+    ])('accepts a tarball that names its repository as %s', repository => {
+        withFixture(fixture => {
+            fixture.manifest.packages[0] = writeTarball(fixture.fix, {
+                name: '@mparticle/web-kit-one-kit',
+                repository,
+            });
+            writeManifest(fixture);
+            expect(download(fixture, 'verify').status).toBe(0);
+        });
+    });
+
+    itBash.each([
+        ['an unknown schema', (manifest: any) => (manifest.schema = 2)],
+        ['another tag', (manifest: any) => (manifest.tag = 'v3.5.1')],
+        ['a source commit that is not the tag\'s', (manifest: any) => (manifest.source_sha = 'b'.repeat(40))],
+        ['a dist-tag that is not next', (manifest: any) => (manifest.dist_tag = 'latest')],
+        ['a package of another version', (manifest: any) => (manifest.packages[0].version = '3.5.1')],
+        ['a package outside the @mparticle scope', (manifest: any) => (manifest.packages[0].name = 'other-kit')],
+        ['a tarball name with a path', (manifest: any) => (manifest.packages[0].file = '../kit.tgz')],
+        ['a malformed integrity', (manifest: any) => (manifest.packages[0].integrity = 'sha512-abc')],
+        ['a malformed sha256', (manifest: any) => (manifest.packages[0].sha256 = 'abc')],
+        ['a repeated package', (manifest: any) => manifest.packages.push({ ...manifest.packages[0] })],
+        ['no packages', (manifest: any) => (manifest.packages = [])],
+        ['no package list', (manifest: any) => delete manifest.packages],
+    ])('refuses a manifest with %s', (_label, change) => {
+        withFixture(fixture => {
+            (change as (manifest: any) => void)(fixture.manifest);
+            writeManifest(fixture);
+            const result = download(fixture, 'verify');
+            expect(result.status).toBe(1);
+        });
+    });
+
+    itBash('refuses a manifest file that holds a second JSON document', () => {
+        withFixture(fixture => {
+            const first = { ...fixture.manifest, schema: 2 };
             fs.writeFileSync(
-                path.join(work, 'release.config.js'),
-                "module.exports = { branches: ['main'] };\n"
+                path.join(fixture.fix, 'npm-manifest.json'),
+                `${JSON.stringify(first)}\n${JSON.stringify(fixture.manifest)}\n`
             );
-            const previous = commit('chore(release): 3.30.0');
-            git(work, 'tag', 'v3.30.0');
-            commit('feat: a change for the next release');
-            const release = commit('chore(main): release 3.31.0');
-            git(work, 'tag', 'v3.31.0');
-            git(work, 'branch', 'v3-staging', previous);
-            git(
-                work,
-                'push',
-                '-q',
-                origin,
-                'main',
-                'v3-staging',
-                'v3.30.0',
-                'v3.31.0'
-            );
-            test({ root, origin, previous, release });
-        } finally {
-            fs.rmSync(root, { force: true, recursive: true });
-        }
+            expect(download(fixture, 'verify').status).toBe(1);
+        });
+    });
+
+    itBash('refuses a Release with no manifest', () => {
+        withFixture(fixture => {
+            fs.rmSync(path.join(fixture.fix, 'npm-manifest.json'));
+            const result = download(fixture, 'verify');
+            expect(result.status).not.toBe(0);
+        });
+    });
+});
+
+describe('V3 Step 1: the Environment reviewer check', () => {
+    const confirm = (fixture: Fixture) =>
+        runStep(fixture, 'verify', 'Confirm the Environment requires a reviewer', {
+            GH_REPO: 'mParticle/mparticle-web-sdk',
+            ENVIRONMENT: 'npm-publish',
+        });
+
+    itBash('passes when the Environment has a required_reviewers protection rule', () => {
+        withFixture(fixture => {
+            expect(confirm(fixture).status).toBe(0);
+        });
+    });
+
+    itBash('fails when the Environment has no reviewer rule, so publish never queues unprotected', () => {
+        withFixture(fixture => {
+            writeJson(fixture.fix, 'environment.json', { protection_rules: [] });
+            const result = confirm(fixture);
+            expect(result.status).toBe(1);
+            expect(result.output).toContain('must require reviewers');
+            writeJson(fixture.fix, 'environment.json', { protection_rules: [{ type: 'wait_timer' }] });
+            expect(confirm(fixture).status).toBe(1);
+        });
+    });
+});
+
+describe('V3 Step 1: what the registry already holds', () => {
+    const registry = (fixture: Fixture, env: Record<string, string> = {}) => {
+        fs.writeFileSync(fixture.outputs, '');
+        return runStep(fixture, 'verify', 'Check which packages the registry already holds', {
+            DRY_RUN: 'false',
+            RESUME: 'false',
+            RUN_ATTEMPT: '1',
+            ...env,
+        });
+    };
+    const prepare = (fixture: Fixture) => {
+        writeReader(fixture);
+        expect(download(fixture, 'verify').status).toBe(0);
     };
 
-    // What GitHub gives a run of `gh workflow run FILE --ref NAME -f KEY=VALUE`:
-    // github.ref is the one branch or tag NAME names on origin, github.sha its
-    // commit, and an input the command does not set takes its default.
-    const dispatch = (
-        origin: ReleaseOrigin,
-        command: string,
-        variables: Record<string, string>
-    ) => {
-        const words = command.split(' ');
-        expect(words.slice(0, 4)).toEqual([
-            'gh',
-            'workflow',
-            'run',
-            'v3-release-step-1.yml',
-        ]);
-        const inputs: Record<string, string> = {};
-        for (const [key, input] of Object.entries(
-            workflow.on.workflow_dispatch.inputs
-        ) as [string, any][]) {
-            inputs[key] = String(input.default);
-        }
-        let name = '';
-        for (let index = 4; index < words.length; index += 2) {
-            const [option, value] = words.slice(index, index + 2);
-            const key = String(value).split('=')[0];
-            if (option === '--ref') {
-                name = value;
-            } else if (option === '-f' && key in inputs) {
-                inputs[key] = value.slice(value.indexOf('=') + 1);
-            } else {
-                throw new Error(`The dispatch reader takes no ${option} ${value}`);
-            }
-        }
-        const refs = [`refs/heads/${name}`, `refs/tags/${name}`].filter(
-            ref => git(origin.root, 'ls-remote', origin.origin, ref) !== ''
-        );
-        expect(refs).toHaveLength(1);
-        const context: Record<string, string> = {
-            'github.ref': refs[0],
-            'github.sha': git(origin.origin, 'rev-parse', `${refs[0]}^{commit}`),
-        };
-        for (const [key, value] of Object.entries(inputs)) {
-            context[`inputs.${key}`] = value;
-            context[`github.event.inputs.${key}`] = value;
-        }
-        for (const [key, value] of Object.entries(variables)) {
-            context[`vars.${key}`] = value;
-        }
-        return context;
-    };
+    itBash('asks for the approval when no package is on the registry', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            expect(registry(fixture).status).toBe(0);
+            expect(outputsOf(fixture)).toEqual({ publish_needed: 'true' });
+            expect(fs.readFileSync(fixture.summary, 'utf8')).toContain('| `@mparticle/web-sdk` | 3.5.0 | missing |');
+        });
+    });
 
-    // A repository variable that is not set reads as an empty string.
-    const evaluate = (value: unknown, context: Record<string, string>) => {
-        const text = String(value);
-        const match = /^\$\{\{\s*([\w.-]+)\s*\}\}$/.exec(text);
-        if (match === null && !text.includes('${{')) {
-            return text;
-        }
-        if (match !== null && /^vars\./.test(match[1])) {
-            return context[match[1]] || '';
-        }
-        if (match === null || !(match[1] in context)) {
-            throw new Error(`The job runner cannot read ${text}`);
-        }
-        return context[match[1]];
-    };
+    itBash('publishes nothing in a dry run, a half-published release included', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            expect(registry(fixture, { DRY_RUN: 'true' }).status).toBe(0);
+            expect(outputsOf(fixture)).toEqual({ publish_needed: 'false' });
+            onRegistry(fixture, fixture.manifest.packages[1]);
+            expect(registry(fixture, { DRY_RUN: 'true' }).status).toBe(0);
+            expect(outputsOf(fixture)).toEqual({ publish_needed: 'false' });
+        });
+    });
 
-    const runsStep = (step: any, context: Record<string, string>) => {
-        if (step.if === undefined) {
-            return true;
-        }
-        const match = /^\$\{\{\s*([\w.-]+)\s*==\s*'([^']*)'\s*\}\}$/.exec(
-            String(step.if)
-        );
-        if (match === null || !(match[1] in context)) {
-            throw new Error(`The job runner cannot read if: ${step.if}`);
-        }
-        return context[match[1]] === match[2];
-    };
+    itBash('needs no approval when every package is already on the registry with the manifest\'s integrity', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            fixture.manifest.packages.forEach((entry: Entry) => onRegistry(fixture, entry));
+            expect(registry(fixture).status).toBe(0);
+            expect(outputsOf(fixture)).toEqual({ publish_needed: 'false' });
+        });
+    });
 
-    const readOutputs = (file: string) => {
-        const values: Record<string, string> = {};
-        for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
-            if (line === '') {
-                continue;
-            }
-            const equals = line.indexOf('=');
-            if (equals < 1) {
-                throw new Error(`The job runner cannot read the output ${line}`);
-            }
-            values[line.slice(0, equals)] = line.slice(equals + 1);
-        }
-        return values;
-    };
+    itBash('continues a half-published release only on purpose', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            onRegistry(fixture, fixture.manifest.packages[1]);
+            const stopped = registry(fixture);
+            expect(stopped.status).toBe(1);
+            expect(stopped.output).toContain('resume=true');
+            expect(registry(fixture, { RESUME: 'true' }).status).toBe(0);
+            expect(outputsOf(fixture)).toEqual({ publish_needed: 'true' });
+            expect(registry(fixture, { RUN_ATTEMPT: '2' }).status).toBe(0);
+        });
+    });
 
-    interface JobRun {
-        ran: string[];
-        failed: string;
-        output: string;
-        outputs: Record<string, string>;
-        summary: string;
-    }
+    itBash('stops when the registry holds the version with other bytes', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            onRegistry(fixture, fixture.manifest.packages[1], 'sha512-other');
+            const result = registry(fixture, { RESUME: 'true' });
+            expect(result.status).toBe(1);
+            expect(fs.readFileSync(fixture.summary, 'utf8')).toContain('BLOCKED: the registry holds 3.5.0 with other bytes');
+        });
+    });
 
-    const runJob = (
-        origin: ReleaseOrigin,
-        context: Record<string, string>
-    ): JobRun => {
-        const runner = fs.mkdtempSync(path.join(origin.root, 'runner-'));
-        const workspace = path.join(runner, 'workspace');
-        const summary = path.join(runner, 'summary.md');
-        const run: JobRun = {
-            ran: [],
-            failed: '',
-            output: '',
-            outputs: {},
-            summary: '',
-        };
-        for (let index = 0; index < job.steps.length; index++) {
-            const step = job.steps[index];
-            if (!runsStep(step, context)) {
-                continue;
-            }
-            run.ran.push(step.name);
-            if (step.uses !== undefined) {
-                expect(step.uses).toMatch(/^actions\/checkout@[0-9a-f]{40}$/);
-                const ref =
-                    step.with && step.with.ref !== undefined
-                        ? evaluate(step.with.ref, context)
-                        : context['github.ref'];
-                if (fs.existsSync(workspace)) {
-                    git(workspace, 'fetch', '-q', '--force', '--tags', 'origin');
-                } else {
-                    git(runner, 'clone', '-q', origin.origin, workspace);
-                }
-                git(
-                    workspace,
-                    'checkout',
-                    '-q',
-                    ref.replace(/^refs\/(?:heads|tags)\//, '')
-                );
-                continue;
-            }
-            const output = path.join(runner, `output-${index}`);
-            fs.writeFileSync(output, '');
-            const env: Record<string, string> = {
-                GITHUB_RUN_ID: '4242',
-                GITHUB_OUTPUT: output,
-                GITHUB_STEP_SUMMARY: summary,
-            };
-            for (const [key, value] of Object.entries(step.env || {})) {
-                env[key] = evaluate(value, context);
-            }
-            const result = runBash(step.run, workspace, env);
-            if (result.status !== 0) {
-                run.failed = step.name;
-                run.output = result.output;
-                break;
-            }
-            if (step.id !== undefined) {
-                for (const [key, value] of Object.entries(readOutputs(output))) {
-                    context[`steps.${step.id}.outputs.${key}`] = value;
-                }
-            }
-        }
-        if (run.failed === '') {
-            for (const [key, value] of Object.entries(job.outputs)) {
-                run.outputs[key] = evaluate(value, context);
-            }
-        }
-        if (fs.existsSync(summary)) {
-            run.summary = fs.readFileSync(summary, 'utf8');
-        }
-        return run;
-    };
-
-    it('runs the command Release Please prints through every step of the job, in a real run and a dry run', () => {
-        withReleaseOrigin(origin => {
-            for (const dryRun of ['false', 'true']) {
-                const run = runJob(
-                    origin,
-                    dispatch(
-                        origin,
-                        RELEASE_PLEASE_COMMAND.replace(
-                            'dryRun=false',
-                            `dryRun=${dryRun}`
-                        ),
-                        { V3_RELEASE_PLEASE_ENABLED: 'true' }
+    itBash('stops when a publish would move the dist-tag backward, and not for a prerelease of the same version', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            // Every package on the same release, so only the dist-tag's order decides.
+            const setNext = (next: string) =>
+                fixture.manifest.packages.forEach((entry: Entry) =>
+                    fs.writeFileSync(
+                        path.join(fixture.reg, `${entry.name.replace('/', '__')}.json`),
+                        JSON.stringify({ 'dist-tags': { next }, versions: { [next]: { dist: { integrity: 'x' } } } })
                     )
                 );
-                expect({ failed: run.failed, output: run.output }).toEqual({
-                    failed: '',
-                    output: '',
-                });
-                expect(run.ran).toEqual(stepNames);
-                expect(run.outputs).toEqual({
-                    development_branch: 'main',
-                    candidate_sha: origin.release,
-                    staging_branch: 'v3-staging',
-                    release_branch: '',
-                    npm_dist_tag: 'next',
-                    release_mode: 'tag',
-                    release_tag: 'v3.31.0',
-                });
-                for (const line of [
-                    '- Source ref: `refs/tags/v3.31.0`',
-                    '- Release mode: `tag`',
-                    `- Dry run: \`${dryRun}\``,
-                    '- Release tag: `v3.31.0`',
-                    `- Candidate SHA: \`${origin.release}\``,
-                    '- Highest reachable stable tag: `v3.30.0`',
-                ]) {
-                    expect(run.summary).toContain(line);
-                }
-            }
+            setNext('3.6.0');
+            expect(registry(fixture).status).toBe(1);
+            expect(fs.readFileSync(fixture.summary, 'utf8')).toContain('next is 3.6.0, which is newer than 3.5.0');
+            setNext('3.5.0-rc.1');
+            expect(registry(fixture).status).toBe(0);
+            setNext('3.4.0');
+            expect(registry(fixture).status).toBe(0);
         });
     });
 
-    it('stops a dispatch from any branch but v3-staging at the source check', () => {
-        withReleaseOrigin(origin => {
-            const run = runJob(
-                origin,
-                dispatch(
-                    origin,
-                    'gh workflow run v3-release-step-1.yml --ref main -f dryRun=true',
-                    { V3_RELEASE_PLEASE_ENABLED: 'true' }
-                )
-            );
-            expect(run).toMatchObject({
-                ran: ['Checkout workflow source', 'Validate workflow source'],
-                failed: 'Validate workflow source',
-                output:
-                    'Track v3 must dispatch from its staging branch; received refs/heads/main\n',
-            });
+    itBash('stops when every package is on the registry but next names an older version or a prerelease of this one', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            for (const next of ['3.4.0', '3.5.0-rc.1', 'none']) {
+                fixture.manifest.packages.forEach((entry: Entry) => {
+                    fs.writeFileSync(
+                        path.join(fixture.reg, `${entry.name.replace('/', '__')}.json`),
+                        JSON.stringify({
+                            'dist-tags': next === 'none' ? {} : { next },
+                            versions: { [entry.version]: { dist: { integrity: entry.integrity } } },
+                        })
+                    );
+                });
+                const result = registry(fixture);
+                expect(result.status).toBe(1);
+                expect(fs.readFileSync(fixture.summary, 'utf8')).toContain(`published, but next is ${next}`);
+            }
+            fixture.manifest.packages.forEach((entry: Entry) => onRegistry(fixture, entry));
+            expect(registry(fixture).status).toBe(0);
         });
     });
 
-    it('stops the command Release Please prints at the source check while V3_RELEASE_PLEASE_ENABLED is off', () => {
-        withReleaseOrigin(origin => {
-            const switchedOff: Record<string, string>[] = [
-                {},
-                { V3_RELEASE_PLEASE_ENABLED: 'false' },
-            ];
-            for (const variables of switchedOff) {
-                const run = runJob(
-                    origin,
-                    dispatch(origin, RELEASE_PLEASE_COMMAND, variables)
-                );
-                expect(run).toMatchObject({
-                    ran: ['Checkout workflow source', 'Validate workflow source'],
-                    failed: 'Validate workflow source',
-                    output:
-                        "A Step 1 run from a release tag needs V3_RELEASE_PLEASE_ENABLED set to 'true'\n",
-                });
-            }
+    itBash('reads an answer without dist-tags as incomplete, never as proof that next is absent', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            fs.writeFileSync(path.join(fixture.reg, '@mparticle__web-sdk.json'), JSON.stringify({ versions: {} }));
+            const result = registry(fixture);
+            expect(result.status).toBe(1);
+            expect(result.output).toContain('The registry cannot be read');
+        });
+    });
+
+    itBash('never reads an unreadable registry as missing', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            const result = registry(fixture, { REGISTRY_DOWN: '1' });
+            expect(result.status).toBe(1);
+            expect(result.output).toContain('The registry cannot be read');
+            expect(outputsOf(fixture)).toEqual({});
+        });
+    });
+
+    itBash('never reads a 404 whose transfer did not finish as missing', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            const result = registry(fixture, { REGISTRY_CURL_FAILS: '1' });
+            expect(result.status).toBe(1);
+            expect(result.output).toContain('The registry cannot be read');
         });
     });
 });
 
-describe('V3 Step 1 from a release tag: release jobs', () => {
-    const releaseStep = (name: string) => stepNamed('release', name);
-
-    it('runs the semantic-release steps only for a v3-staging dispatch', () => {
-        for (const name of [
-            'Import GPG Key',
-            'Merge frozen candidate into staging preview',
-            'Merge release branch into staging branch',
-            'Release --dry-run',
-            'Preview V3 kit release',
-            'Snapshot existing stable release tags',
-            'Release',
-            'Push automated release commits to release branch',
-        ]) {
-            expect(releaseStep(name).if).toContain(SEMANTIC_RELEASE_MODE);
-        }
-        const createBranch = workflow.jobs['create-release-branch'].steps;
-        for (const step of createBranch) {
-            expect(step.if).toContain(SEMANTIC_RELEASE_MODE);
-        }
-    });
-
-    const inOrder = (jobName: string, expected: string[]) => {
-        const names = workflow.jobs[jobName].steps.map(
-            (step: { name?: string }) => step.name
-        );
-        const order = expected.map(name => names.indexOf(name));
-        expect(order.every(index => index >= 0)).toBe(true);
-        expect([...order].sort((a, b) => a - b)).toEqual(order);
+describe('V3 Step 1: publishing', () => {
+    const prepare = (fixture: Fixture) => {
+        writeReader(fixture, 'publish');
+        expect(download(fixture, 'publish', { EXPECTED_MANIFEST_SHA256: manifestDigest(fixture) }).status).toBe(0);
     };
-
-    it('builds and compares the tag commit in its own job, then publishes it in tag mode', () => {
-        const CANDIDATE =
-            '${{ needs.confirm-staging-branch.outputs.candidate_sha }}';
-        const checkout = releaseStep('Checkout the release tag');
-        expect(checkout.if).toContain(TAG_MODE);
-        expect(checkout.with.ref).toBe(CANDIDATE);
-        expect(
-            stepNamed('build-release-tag', 'Checkout the release tag').with.ref
-        ).toBe(CANDIDATE);
-        expect(
-            stepNamed('build-release-tag', 'Build core and kits at the release tag')
-                .run
-        ).toBe('sh ./scripts/build-v3-release.sh "$RELEASE_VERSION"');
-        inOrder('build-release-tag', [
-            'Check the release tag\'s version',
-            'Install dependencies',
-            'Build core and kits at the release tag',
-            'Compare the build with the tag\'s bundles',
-        ]);
-        inOrder('release', [
-            'Check the release tag\'s version',
-            'Check npm before publishing',
-            'Publish core from the release tag',
-            'Verify and report release candidate',
-        ]);
-        const names = workflow.jobs.release.steps.map(
-            (step: { name?: string }) => step.name
-        );
-        expect(names).not.toContain('Build core and kits at the release tag');
-        expect(names).not.toContain('Compare the build with the tag\'s bundles');
-    });
-
-    it('keeps the machine user token out of the release job in tag mode', () => {
-        expect(workflow.jobs.release.env.GITHUB_TOKEN).toBe(
-            '${{ ' +
-                TAG_MODE +
-                ' && github.token || secrets.MP_SEMANTIC_RELEASE_BOT }}'
-        );
-    });
-
-    it('publishes core for real only from mParticle/mparticle-web-sdk, never in a dry run', () => {
-        const publish = releaseStep('Publish core from the release tag');
-        expect(publish.run.trim().split('\n').pop()).toBe(
-            'node scripts/publish-kits.js --publish-core'
-        );
-        expect(publish.env).toEqual({
-            RELEASE_TAG: '${{ needs.confirm-staging-branch.outputs.release_tag }}',
-            CANDIDATE_SHA:
-                '${{ needs.confirm-staging-branch.outputs.candidate_sha }}',
+    const publish = (fixture: Fixture, env: Record<string, string> = {}) =>
+        runStep(fixture, 'publish', 'Publish the tarballs the registry lacks', {
+            PUBLISH_BUDGET_SECONDS: stepNamed('publish', 'Publish the tarballs the registry lacks').env
+                .PUBLISH_BUDGET_SECONDS,
+            APPROVED_TAG_SHA: SOURCE_SHA,
+            ...env,
         });
-        expect(publish.if).toContain(TAG_MODE);
-        expect(publish.if).toContain("github.event.inputs.dryRun == 'false'");
-        expect(publish.if).toContain(RELEASE_REPOSITORY);
-        const pack = releaseStep('Pack core without publishing');
-        expect(pack.run).toBe('npm pack --dry-run --json --ignore-scripts');
-        expect(pack.if).toContain("github.event.inputs.dryRun == 'true'");
-        expect(pack.if).toContain(
-            "github.repository != 'mParticle/mparticle-web-sdk'"
-        );
-        const kits = stepNamed('publish-kits', 'Publish kits concurrently');
-        expect(kits.if).toContain(RELEASE_REPOSITORY);
+    const published = (fixture: Fixture) =>
+        fs
+            .readFileSync(fixture.npmLog, 'utf8')
+            .split('\n')
+            .filter(Boolean)
+            .map(line => path.basename(line.split(' ')[1]));
+    const finalCheck = (fixture: Fixture) =>
+        runStep(fixture, 'publish', 'Check every package against the registry');
+
+    itBash('publishes the core package first, then the kits, each by its tarball with provenance and the dist-tag', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            const result = publish(fixture);
+            expect(result.status).toBe(0);
+            expect(published(fixture)).toEqual([
+                'mparticle-web-sdk-3.5.0.tgz',
+                'mparticle-web-kit-one-kit-3.5.0.tgz',
+                'mparticle-web-zeta-kit-3.5.0.tgz',
+            ]);
+            for (const line of fs.readFileSync(fixture.npmLog, 'utf8').split('\n').filter(Boolean)) {
+                expect(line).toMatch(/^publish \S+\.tgz --provenance --access public --tag next$/);
+            }
+            expect(finalCheck(fixture).status).toBe(0);
+            expect(fs.readFileSync(fixture.summary, 'utf8')).toContain('| `@mparticle/web-sdk` | 3.5.0 | published, same integrity | 3.5.0 |');
+        });
     });
 
-    it('keeps expressions out of the tag mode run scripts', () => {
-        for (const [job, name] of [
-            ['confirm-staging-branch', 'Validate workflow source'],
-            ['confirm-staging-branch', 'Resolve exact branch mapping'],
-            ['confirm-staging-branch', 'Validate track mapping and checkout'],
-            ['build-release-tag', 'Check the release tag\'s version'],
-            ['build-release-tag', 'Compare the build with the tag\'s bundles'],
-            ['release', 'Check the release tag\'s version'],
-            ['release', 'Check npm before publishing'],
-            ['release', 'Publish core from the release tag'],
-            ['release', 'Verify and report release candidate'],
-            ['advance-staging', 'Fast-forward v3-staging'],
-        ]) {
-            expect(stepNamed(job, name).run).not.toContain('${{');
-        }
+    itBash('skips what the registry holds, so a re-run publishes only what is missing', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            expect(publish(fixture, { FAILPKG: 'zeta' }).status).toBe(1);
+            expect(published(fixture)).toEqual([
+                'mparticle-web-sdk-3.5.0.tgz',
+                'mparticle-web-kit-one-kit-3.5.0.tgz',
+                'mparticle-web-zeta-kit-3.5.0.tgz',
+            ]);
+            const failed = finalCheck(fixture);
+            expect(failed.status).toBe(1);
+            expect(fs.readFileSync(fixture.summary, 'utf8')).toContain('NOT PUBLISHED (missing)');
+
+            fs.writeFileSync(fixture.npmLog, '');
+            expect(publish(fixture).status).toBe(0);
+            expect(published(fixture)).toEqual(['mparticle-web-zeta-kit-3.5.0.tgz']);
+            expect(finalCheck(fixture).status).toBe(0);
+
+            fs.writeFileSync(fixture.npmLog, '');
+            expect(publish(fixture).status).toBe(0);
+            expect(published(fixture)).toEqual([]);
+        });
     });
 
-    it('fast-forwards v3-staging once core and the kits are on npm and the candidate is packaged, before uploading and staging the candidate', () => {
-        const job = workflow.jobs['advance-staging'];
-        expect(job.environment).toBe('v3-release-machine-user');
-        expect(job.needs).toEqual([
-            'confirm-staging-branch',
-            'release',
-            'package-v3-candidate',
-            'publish-kits',
-        ]);
-        const condition = job.if.replace(/\s+/g, ' ');
-        for (const part of [
-            TAG_MODE,
-            "github.repository == 'mParticle/mparticle-web-sdk'",
-            "github.event.inputs.dryRun == 'false'",
-            "needs.confirm-staging-branch.result == 'success'",
-            "needs.release.result == 'success'",
-            "needs.package-v3-candidate.result == 'success'",
-            "needs.publish-kits.result == 'success'",
-        ]) {
-            expect(condition).toContain(part);
-        }
-        expect(condition).not.toContain('upload-v3-candidate');
-        expect(job.permissions).toEqual({ contents: 'read' });
-        const script = stepNamed('advance-staging', 'Fast-forward v3-staging')
-            .run;
-        expect(script).not.toMatch(/--force|\+\$\{?RELEASE_SHA|npm /);
-        expect(script).toContain(
-            'git push origin "${RELEASE_SHA}:refs/heads/${STAGING_BRANCH}"'
-        );
-        expect(script).toContain(
-            'Wait for Upload and stage V3 candidate to succeed before running Steps 2 and 3 for this tag.'
-        );
-        expect(script).not.toContain('Steps 2 and 3 can run for this tag.');
-
-        const evaluateAdvanceStagingIf = (overrides: {
-            repository?: string;
-            dryRun?: string;
-            releaseMode?: string;
-            confirmResult?: string;
-            releaseResult?: string;
-            packageResult?: string;
-            publishKitsResult?: string;
-        } = {}): boolean => {
-            const expression = job.if
-                .replace(/^\s*\$\{\{|\}\}\s*$/g, '')
-                .replace(/\bneeds\.([a-z0-9-]+)\b/g, "needs['$1']");
-            const evaluate = new Function(
-                'always',
-                'cancelled',
-                'needs',
-                'github',
-                `return Boolean(${expression});`
-            );
-            return evaluate(
-                () => true,
-                () => false,
-                {
-                    'confirm-staging-branch': {
-                        result: overrides.confirmResult ?? 'success',
-                        outputs: {
-                            release_mode: overrides.releaseMode ?? 'tag',
-                        },
-                    },
-                    release: {
-                        result: overrides.releaseResult ?? 'success',
-                    },
-                    'package-v3-candidate': {
-                        result: overrides.packageResult ?? 'success',
-                    },
-                    'publish-kits': {
-                        result: overrides.publishKitsResult ?? 'success',
-                    },
-                },
-                {
-                    repository:
-                        overrides.repository ?? 'mParticle/mparticle-web-sdk',
-                    event: {
-                        inputs: { dryRun: overrides.dryRun ?? 'false' },
-                    },
-                }
-            );
-        };
-        expect(evaluateAdvanceStagingIf()).toBe(true);
-        expect(
-            evaluateAdvanceStagingIf({
-                repository: 'mParticle/web-sdk-release-testing',
-            })
-        ).toBe(false);
-        expect(evaluateAdvanceStagingIf({ confirmResult: 'failure' })).toBe(
-            false
-        );
-        expect(evaluateAdvanceStagingIf({ confirmResult: 'skipped' })).toBe(
-            false
-        );
-        expect(evaluateAdvanceStagingIf({ releaseResult: 'failure' })).toBe(
-            false
-        );
-        expect(evaluateAdvanceStagingIf({ releaseResult: 'skipped' })).toBe(
-            false
-        );
-        expect(evaluateAdvanceStagingIf({ packageResult: 'failure' })).toBe(
-            false
-        );
-        expect(evaluateAdvanceStagingIf({ packageResult: 'skipped' })).toBe(
-            false
-        );
-        expect(evaluateAdvanceStagingIf({ publishKitsResult: 'failure' })).toBe(
-            false
-        );
-        expect(evaluateAdvanceStagingIf({ publishKitsResult: 'skipped' })).toBe(
-            false
-        );
-        expect(
-            evaluateAdvanceStagingIf({ releaseMode: 'semantic-release' })
-        ).toBe(false);
-        expect(evaluateAdvanceStagingIf({ dryRun: 'true' })).toBe(false);
-
-        const upload = workflow.jobs['upload-v3-candidate'];
-        expect(upload.needs).toEqual([
-            'confirm-staging-branch',
-            'release',
-            'package-v3-candidate',
-            'publish-kits',
-            'advance-staging',
-        ]);
-        expect(upload.if.replace(/\s+/g, ' ')).toContain(
-            "( needs.confirm-staging-branch.outputs.release_mode != 'tag' || needs.advance-staging.result == 'success' )"
-        );
-
-        const evaluateUploadIf = (
-            releaseMode: string,
-            advanceStagingResult: string,
-            repository = 'mParticle/mparticle-web-sdk'
-        ): boolean => {
-            const expression = upload.if
-                .replace(/^\s*\$\{\{|\}\}\s*$/g, '')
-                .replace(/\bneeds\.([a-z0-9-]+)\b/g, "needs['$1']");
-            const evaluate = new Function(
-                'always',
-                'cancelled',
-                'needs',
-                'github',
-                `return Boolean(${expression});`
-            );
-            return evaluate(
-                () => true,
-                () => false,
-                {
-                    'confirm-staging-branch': {
-                        result: 'success',
-                        outputs: { release_mode: releaseMode },
-                    },
-                    release: {
-                        result: 'success',
-                        outputs: { release_tag: 'v3.32.0' },
-                    },
-                    'package-v3-candidate': { result: 'success' },
-                    'publish-kits': { result: 'success' },
-                    'advance-staging': { result: advanceStagingResult },
-                },
-                {
-                    repository,
-                    event: { inputs: { dryRun: 'false' } },
-                }
-            );
-        };
-        expect(evaluateUploadIf('tag', 'success')).toBe(true);
-        expect(evaluateUploadIf('tag', 'failure')).toBe(false);
-        expect(evaluateUploadIf('tag', 'skipped')).toBe(false);
-        expect(evaluateUploadIf('semantic-release', 'skipped')).toBe(true);
-        expect(
-            evaluateUploadIf(
-                'tag',
-                'success',
-                'mParticle/web-sdk-release-testing'
-            )
-        ).toBe(false);
+    itBash('goes on with the kits after a kit fails, and fails the step', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            const result = publish(fixture, { FAILPKG: 'one-kit' });
+            expect(result.status).toBe(1);
+            expect(published(fixture)).toContain('mparticle-web-zeta-kit-3.5.0.tgz');
+            expect(result.output).toContain('Re-run the failed jobs');
+        });
     });
 
-    it('gates release publishing jobs behind create-release-branch after the build, bundle check and tests pass with no Environment', () => {
-        const gateJob = workflow.jobs['create-release-branch'];
-        expect(gateJob.environment).toBeUndefined();
-        expect(gateJob.needs).toEqual([
-            'build-bundle',
-            'build-release-tag',
-            'test-jest',
-            'test-core',
-            'test-stub',
-            'test-integrations-common-js-browserfy',
-            'test-integrations-common-js-webpack',
-            'test-integrations-common-js-rollup',
-            'test-integrations-module-js-webpack',
-            'test-integrations-module-js-rollup',
-            'test-integrations-require-js',
-            'load-kit-matrix',
-            'run-kit-tests',
-            'confirm-staging-branch',
-        ]);
-        const gateCondition = gateJob.if.replace(/\s+/g, ' ');
-        for (const part of [
-            "needs.confirm-staging-branch.result == 'success'",
-            "needs.build-bundle.result == 'success'",
-            "( needs.confirm-staging-branch.outputs.release_mode != 'tag' || needs.build-release-tag.result == 'success' )",
-            "needs.test-jest.result == 'success'",
-            "needs.test-core.result == 'success'",
-            "needs.test-stub.result == 'success'",
-            "needs.load-kit-matrix.result == 'success'",
-            "needs.run-kit-tests.result == 'success'",
-        ]) {
-            expect(gateCondition).toContain(part);
-        }
-
-        const jobsWithEnvironment = Object.entries(workflow.jobs)
-            .filter(([, job]: [string, any]) => job.environment !== undefined)
-            .map(([name]) => name);
-        expect(jobsWithEnvironment).toEqual(['advance-staging']);
-
-        expect(workflow.jobs.release.needs).toContain('create-release-branch');
-        expect(workflow.jobs.release.if.replace(/\s+/g, ' ')).toContain(
-            "needs.create-release-branch.result == 'success'"
-        );
-        for (const downstream of [
-            'publish-kits',
-            'advance-staging',
-            'package-v3-candidate',
-            'upload-v3-candidate',
-        ]) {
-            const needs = workflow.jobs[downstream].needs;
-            expect(Array.isArray(needs) ? needs : [needs]).toContain('release');
-        }
-    });
-});
-
-// npm ci and npm install run the lifecycle scripts of every dependency, so
-// they run only where no credential is: no secret, no id-token and no write
-// scope on GITHUB_TOKEN. A tag run installs and builds in Build and check the
-// release tag; the jobs that sign, push or publish install nothing. The
-// semantic-release run from v3-staging builds inside semantic-release in
-// Perform Release, so it still installs there, with no install scripts.
-// npm publish runs the package's own lifecycle scripts, so a job that holds a
-// credential and publishes sets npm_config_ignore_scripts to 'true' (Perform
-// Release and Publish V3 kits), or its npm publish passes --ignore-scripts.
-describe('V3 Step 1: no dependency install or lifecycle script with a credential', () => {
-    const INSTALL =
-        /\b(?:npm|pnpm)\s+(?:ci|install|i|add)\b|\byarn(?:\s+(?:install|add))?\b/;
-    const INSTALLING_SCRIPT = /scripts\/(?:build-v3-release|release)\.sh/;
-    const holdsCredential = (job: any) =>
-        JSON.stringify(job).includes('secrets.') ||
-        Object.values(job.permissions || {}).includes('write');
-    const credentialedJobs = Object.entries(workflow.jobs).filter(([, job]) =>
-        holdsCredential(job)
-    ) as [string, any][];
-    const installSteps = (job: any) =>
-        (job.steps || []).filter(
-            (step: { run?: string }) =>
-                typeof step.run === 'string' &&
-                (INSTALL.test(step.run) || INSTALLING_SCRIPT.test(step.run))
-        );
-
-    it('reads an install in a run script, and nothing else, as an install', () => {
-        for (const run of [
-            'npm ci',
-            'npm ci --ignore-scripts',
-            'npm install',
-            'npm i -g semantic-release',
-            'set -eu\nnpm install --prefix kits/rokt',
-            'yarn install',
-            'pnpm i',
-        ]) {
-            expect(INSTALL.test(run)).toBe(true);
-        }
-        for (const run of [
-            'npm pack --dry-run --json --ignore-scripts',
-            'npm --version',
-            'npm config get tag',
-            'node scripts/publish-kits.js --publish-core',
-            'npx semantic-release --branches "$STAGING_BRANCH"',
-        ]) {
-            expect(INSTALL.test(run)).toBe(false);
-        }
-        expect(
-            INSTALLING_SCRIPT.test('sh ./scripts/build-v3-release.sh "$V"')
-        ).toBe(true);
-    });
-
-    it('finds the jobs that sign, push or publish', () => {
-        expect(credentialedJobs.map(([name]) => name).sort()).toEqual(
-            [
-                'advance-staging',
-                'create-release-branch',
-                'publish-kits',
-                'release',
-                'upload-v3-candidate',
-            ].sort()
-        );
-    });
-
-    it('installs and builds a tag release in a job with no secret, no id-token and no stored token', () => {
-        const job = workflow.jobs['build-release-tag'];
-        expect(job.if).toBe('${{ ' + TAG_MODE + ' }}');
-        expect(job.permissions).toEqual({ contents: 'read' });
-        expect(JSON.stringify(job)).not.toMatch(
-            /secrets\.|github\.token|id-token/
-        );
-        expect(job.env).toBeUndefined();
-        expect(
-            stepNamed('build-release-tag', 'Checkout the release tag').with[
-                'persist-credentials'
-            ]
-        ).toBe(false);
-        expect(stepNamed('build-release-tag', 'Install dependencies').run).toBe(
-            'npm ci --ignore-scripts'
-        );
-        expect(
-            stepNamed('build-release-tag', 'Build core and kits at the release tag')
-                .env
-        ).toEqual({ npm_config_ignore_scripts: 'true' });
-    });
-
-    it('runs no npm ci or npm install in a credentialed job in a tag run', () => {
-        for (const [name, job] of credentialedJobs) {
-            const reachable = installSteps(job).filter(
-                (step: { if?: string }) =>
-                    !String(step.if || '').includes(SEMANTIC_RELEASE_MODE)
-            );
-            expect({ job: name, steps: reachable }).toEqual({
-                job: name,
-                steps: [],
-            });
-        }
-    });
-
-    it('installs in a credentialed job only for a semantic-release run, without install scripts', () => {
-        const installs = credentialedJobs.flatMap(([name, job]) =>
-            installSteps(job).map((step: { name?: string }) => [name, step.name])
-        );
-        expect(installs).toEqual([['release', 'Install dependencies']]);
-        const install = stepNamed('release', 'Install dependencies');
-        expect(install.if).toBe('${{ ' + SEMANTIC_RELEASE_MODE + ' }}');
-        expect(install.run).toBe('npm ci --ignore-scripts');
-        expect(workflow.jobs.release.env.npm_config_ignore_scripts).toBe('true');
-    });
-
-    // A publish is npm publish itself, a run of scripts/publish-kits.js (npm
-    // publish for core and the kits; a kit recovery runs an older tag's copy,
-    // which can ignore its flags) or semantic-release (its publishCmd is npm
-    // publish). Shell comment lines are not commands.
-    const PUBLISH =
-        /\bnpm\s+publish\b|scripts\/publish-kits\.js|\bnpx\s+semantic-release\b/;
-    const IGNORE_SCRIPTS_FLAG = /\bnpm\s+publish\b.*\s--ignore-scripts\b/;
-    const publishLines = (step: any) =>
-        typeof step.run === 'string'
-            ? step.run
-                  .split('\n')
-                  .filter(
-                      (line: string) => !/^\s*#/.test(line) && PUBLISH.test(line)
-                  )
-            : [];
-    // The step's env wins over the job's, and the job's over the workflow's.
-    const ignoresScripts = (wf: any, job: any, step: any) => {
-        const setting = [step.env, job.env, wf.env]
-            .map(env => (env || {}).npm_config_ignore_scripts)
-            .find(value => value !== undefined);
-        return (
-            String(setting) === 'true' ||
-            publishLines(step).every((line: string) =>
-                IGNORE_SCRIPTS_FLAG.test(line)
-            )
-        );
-    };
-    const credentialedPublishes = (wf: any) =>
-        (Object.entries(wf.jobs) as [string, any][])
-            .filter(([, job]) => holdsCredential(job))
-            .flatMap(([name, job]) =>
-                (job.steps || [])
-                    .filter((step: any) => publishLines(step).length > 0)
-                    .map((step: any) => ({
-                        job: name,
-                        step: step.name,
-                        ignoresScripts: ignoresScripts(wf, job, step),
-                    }))
-            );
-    const publishesWithScripts = (wf: any) =>
-        credentialedPublishes(wf)
-            .filter(publish => !publish.ignoresScripts)
-            .map(publish => [publish.job, publish.step]);
-
-    it('reads npm publish, publish-kits.js and semantic-release in a run script as a publish', () => {
-        for (const run of [
-            'npm publish ./core.tgz --provenance',
-            'node scripts/publish-kits.js',
-            'node scripts/publish-kits.js --publish-core',
-            'npx semantic-release --branches "$STAGING_BRANCH"',
-        ]) {
-            expect(publishLines({ run })).toEqual([run]);
-        }
-        for (const run of [
-            'npm pack --dry-run --json --ignore-scripts',
-            'npm config get tag',
-            '# npm publish runs in the next step',
-            'echo "Kits publish to npm only from mParticle/mparticle-web-sdk"',
-            'case "$RELEASE_MODE" in semantic-release) ;; esac',
-        ]) {
-            expect(publishLines({ run })).toEqual([]);
-        }
-    });
-
-    it('finds every step of a credentialed job that publishes', () => {
-        expect(
-            credentialedPublishes(workflow).map(publish => [
-                publish.job,
-                publish.step,
-            ])
-        ).toEqual([
-            ['release', 'Check npm before publishing'],
-            ['release', 'Publish core from the release tag'],
-            ['release', 'Release --dry-run'],
-            ['release', 'Release'],
-            ['publish-kits', 'Publish kits concurrently'],
-        ]);
-    });
-
-    it('publishes from a credentialed job only with lifecycle scripts off', () => {
-        expect(publishesWithScripts(workflow)).toEqual([]);
-        expect(
-            workflow.jobs['publish-kits'].env.npm_config_ignore_scripts
-        ).toBe('true');
-    });
-
-    it('fails a credentialed publish that leaves lifecycle scripts on', () => {
-        const withoutSetting = JSON.parse(JSON.stringify(workflow));
-        delete withoutSetting.jobs['publish-kits'].env.npm_config_ignore_scripts;
-        expect(publishesWithScripts(withoutSetting)).toEqual([
-            ['publish-kits', 'Publish kits concurrently'],
-        ]);
-
-        const stepTurnsScriptsOn = JSON.parse(JSON.stringify(workflow));
-        stepTurnsScriptsOn.jobs.release.steps.find(
-            (step: { name?: string }) => step.name === 'Release'
-        ).env.npm_config_ignore_scripts = 'false';
-        expect(publishesWithScripts(stepTurnsScriptsOn)).toEqual([
-            ['release', 'Release'],
-        ]);
-
-        const publishJob = (run: string) => ({
-            jobs: {
-                publish: {
-                    permissions: { contents: 'read', 'id-token': 'write' },
-                    steps: [{ name: 'Publish', run }],
-                },
+    itBash('stops starting packages when the time budget is spent', () => {
+        withFixture(
+            fixture => {
+                prepare(fixture);
+                const result = publish(fixture, { FAILPKG: '-kit-', PUBLISH_BUDGET_SECONDS: '400' });
+                expect(result.status).toBe(1);
+                expect(published(fixture)).toEqual([
+                    'mparticle-web-sdk-3.5.0.tgz',
+                    'mparticle-web-kit-a-kit-3.5.0.tgz',
+                    'mparticle-web-kit-b-kit-3.5.0.tgz',
+                ]);
+                expect(result.output).toContain('The time budget for publishing is spent');
             },
-        });
-        expect(
-            publishesWithScripts(publishJob('npm publish ./core.tgz --provenance'))
-        ).toEqual([['publish', 'Publish']]);
-        expect(
-            publishesWithScripts(
-                publishJob('npm publish ./core.tgz --provenance --ignore-scripts')
-            )
-        ).toEqual([]);
-    });
-
-    it('publishes a tag release only once the build check has passed', () => {
-        const release = workflow.jobs.release;
-        expect(release.needs).toContain('build-release-tag');
-        expect(release.if.replace(/\s+/g, ' ')).toContain(
-            "( needs.confirm-staging-branch.outputs.release_mode != 'tag' || needs.build-release-tag.result == 'success' )"
+            ['@mparticle/web-kit-a-kit', '@mparticle/web-kit-b-kit', '@mparticle/web-kit-c-kit', '@mparticle/web-kit-d-kit']
         );
-        expect(workflow.jobs['publish-kits'].needs).toContain('release');
     });
-});
 
-describe('V3 Step 1 from a release tag: bundle comparison', () => {
-    const compare = stepNamed(
-        'build-release-tag',
-        'Compare the build with the tag\'s bundles'
+    itBash('writes nothing when a kit the run reaches last is already on the registry with other bytes', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            onRegistry(fixture, fixture.manifest.packages[2], 'sha512-other');
+            const result = publish(fixture);
+            expect(result.status).toBe(1);
+            expect(published(fixture)).toEqual([]);
+            expect(result.output).toContain('nothing was');
+        });
+    });
+
+    itBash('publishes no kit after the core package fails', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            const result = publish(fixture, { FAILPKG: 'web-sdk' });
+            expect(result.status).toBe(1);
+            expect(published(fixture)).toEqual(['mparticle-web-sdk-3.5.0.tgz']);
+        });
+    });
+
+    itBash('counts a publish npm reported as failed, when the registry then holds it, as published', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            const result = publish(fixture, { LOSTANSWER: 'zeta' });
+            expect(result.status).toBe(0);
+            expect(result.output).toContain('reported an error for');
+            expect(finalCheck(fixture).status).toBe(0);
+        });
+    });
+
+    itBash('does not publish a version the registry holds with other bytes', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            onRegistry(fixture, fixture.manifest.packages[1], 'sha512-other');
+            const result = publish(fixture);
+            expect(result.status).toBe(1);
+            expect(published(fixture)).toEqual([]);
+            expect(result.output).toContain('other bytes');
+        });
+    });
+
+    itBash('does not move the dist-tag backward when a newer release published while this run waited', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            fs.writeFileSync(
+                path.join(fixture.reg, '@mparticle__web-sdk.json'),
+                JSON.stringify({ 'dist-tags': { next: '3.6.0' }, versions: { '3.6.0': { dist: { integrity: 'x' } } } })
+            );
+            const result = publish(fixture);
+            expect(result.status).toBe(1);
+            expect(result.output).toContain('publishing would move it backward');
+            expect(published(fixture)).toEqual([]);
+        });
+    });
+
+    itBash('writes nothing when the tag moved while the packages were read', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            const result = publish(fixture, { APPROVED_TAG_SHA: 'b'.repeat(40) });
+            expect(result.status).toBe(1);
+            expect(result.output).toContain('was approved');
+            expect(result.output).toContain('The tag changed');
+            expect(published(fixture)).toEqual([]);
+            // Every package was read before the tag was looked at.
+            const reads = fs.readFileSync(fixture.curlLog, 'utf8');
+            for (const entry of fixture.manifest.packages) {
+                expect(reads).toContain(`https://registry.npmjs.org/${entry.name.replace('/', '%2F')}`);
+            }
+        });
+    });
+
+    itBash('publishes no more once the tag moves in the middle of the run', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            const result = publish(fixture, { MOVETAG_AFTER: 'web-sdk' });
+            expect(result.status).toBe(1);
+            expect(published(fixture)).toEqual(['mparticle-web-sdk-3.5.0.tgz']);
+            expect(result.output).toContain('The tag changed');
+        });
+    });
+
+    itBash.each(['3.4.0', '3.5.0-rc.1', 'none'])(
+        'writes nothing when a package is already on the registry and next is %s',
+        next => {
+            withFixture(fixture => {
+                prepare(fixture);
+                const core = fixture.manifest.packages[1];
+                fs.writeFileSync(
+                    path.join(fixture.reg, '@mparticle__web-sdk.json'),
+                    JSON.stringify({
+                        'dist-tags': next === 'none' ? {} : { next },
+                        versions: { [core.version]: { dist: { integrity: core.integrity } } },
+                    })
+                );
+                const result = publish(fixture);
+                expect(result.status).toBe(1);
+                expect(published(fixture)).toEqual([]);
+                expect(result.output).toContain(`next is ${next}`);
+            });
+        }
     );
 
-    const withBundles = (test: (work: string) => void) => {
-        const work = fs.realpathSync(
-            fs.mkdtempSync(path.join(os.tmpdir(), 'mparticle-step1-bundles-'))
-        );
-        try {
-            git(work, 'init', '-q');
-            fs.mkdirSync(path.join(work, 'dist'));
-            fs.mkdirSync(path.join(work, 'kits/example/dist'), {
-                recursive: true,
+    itBash('stops a package that starts after the time budget is spent', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            const result = publish(fixture, { PUBLISH_BUDGET_SECONDS: '0' });
+            expect(result.status).toBe(1);
+            expect(published(fixture)).toEqual([]);
+            expect(result.output).toContain('The time budget for publishing is spent');
+        });
+    });
+
+    itBash('publishes nothing when the registry cannot be read', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            const result = publish(fixture, { REGISTRY_DOWN: '1' });
+            expect(result.status).toBe(1);
+            expect(published(fixture)).toEqual([]);
+        });
+    });
+
+    itBash('fails the final check when next does not name the version or a later one', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            expect(publish(fixture).status).toBe(0);
+            const core = fixture.manifest.packages[1];
+            for (const next of ['3.4.0', '3.5.0-rc.1', 'none']) {
+                fs.writeFileSync(
+                    path.join(fixture.reg, '@mparticle__web-sdk.json'),
+                    JSON.stringify({
+                        'dist-tags': next === 'none' ? {} : { next },
+                        versions: { [core.version]: { dist: { integrity: core.integrity } } },
+                    })
+                );
+                const result = finalCheck(fixture);
+                expect(result.status).toBe(1);
+                expect(fs.readFileSync(fixture.summary, 'utf8')).toContain('does not name this version or a later one');
+            }
+        });
+    });
+
+    itBash('fails the final check when the manifest lists no package', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            fixture.manifest.packages = [];
+            fs.writeFileSync(path.join(fixture.runner, 'release-assets', 'npm-manifest.json'), JSON.stringify(fixture.manifest));
+            const result = finalCheck(fixture);
+            expect(result.status).toBe(1);
+        });
+    });
+
+    itBash.each(['Confirm the tag still names the approved commit', 'Confirm the tag did not move while publishing'])(
+        'refuses a tag that moved: %s',
+        stepName => {
+            withFixture(fixture => {
+                writeReader(fixture, 'publish');
+                const confirm = (sha: string) => {
+                    writeJson(fixture.fix, 'ref.json', { object: { type: 'commit', sha } });
+                    return runStep(fixture, 'publish', stepName, { APPROVED_TAG_SHA: SOURCE_SHA });
+                };
+                expect(confirm(SOURCE_SHA).status).toBe(0);
+                expect(confirm('b'.repeat(40)).status).toBe(1);
             });
-            fs.writeFileSync(path.join(work, 'dist/core.js'), 'core\n');
-            fs.writeFileSync(
-                path.join(work, 'kits/example/dist/kit.js'),
-                'kit\n'
+        }
+    );
+
+    itBash.each([
+        ['22.13.0', '11.6.1', 1],
+        ['24.19.0', '11.5.0', 1],
+        ['24.19.0', '11.5.1', 0],
+        ['22.14.0', '11.15.0', 0],
+    ])('with node %s and npm %s, the version check exits %s', (node, npm, status) => {
+        withFixture(fixture => {
+            const script = path.join(fixture.root, 'versions.sh');
+            fs.writeFileSync(script, stepNamed('publish', 'Check the Node.js and npm versions').run);
+            const result = spawnSync(
+                'bash',
+                [
+                    '--noprofile',
+                    '--norc',
+                    '-c',
+                    `node() { echo "v${node}"; }; npm() { echo "${npm}"; }; set -eo pipefail; source "${script}"`,
+                ],
+                { encoding: 'utf8', env: { PATH: process.env.PATH || '' } }
             );
-            fs.writeFileSync(path.join(work, '.gitignore'), 'dist/\n');
-            git(work, 'add', '-f', '.gitignore', 'dist', 'kits');
-            git(work, 'commit', '-q', '-m', 'release');
-            test(work);
-        } finally {
-            fs.rmSync(work, { force: true, recursive: true });
+            expect(result.status).toBe(status);
+        });
+    });
+});
+
+// Core and every kit move together on next. A newer Release must not publish
+// over an older one that stopped part-way; verify refuses it before the
+// approval, and publish reads the registry again and refuses it after.
+describe('V3 Step 1: core and the kits on one release', () => {
+    const CORE = '@mparticle/web-sdk';
+    const ONE = '@mparticle/web-kit-one-kit';
+    const ZETA = '@mparticle/web-zeta-kit';
+
+    // The registry with each package's next as given; a package on this
+    // release holds it with the manifest's integrity.
+    const setNexts = (fixture: Fixture, nexts: Record<string, string>) => {
+        for (const entry of fixture.manifest.packages as Entry[]) {
+            const next = nexts[entry.name];
+            fs.writeFileSync(
+                path.join(fixture.reg, `${entry.name.replace('/', '__')}.json`),
+                JSON.stringify({
+                    'dist-tags': { next },
+                    versions: {
+                        [next]: { dist: { integrity: next === VERSION ? entry.integrity : 'sha512-earlier' } },
+                    },
+                })
+            );
         }
     };
-    const run = (work: string) =>
-        runBash(compare.run, work, {
-            RELEASE_VERSION: '3.29.2',
-            RELEASE_TAG: 'v3.29.2',
+    const verify = (fixture: Fixture, env: Record<string, string> = {}) => {
+        writeReader(fixture, 'verify');
+        expect(download(fixture, 'verify').status).toBe(0);
+        fs.writeFileSync(fixture.outputs, '');
+        return runStep(fixture, 'verify', 'Check which packages the registry already holds', {
+            DRY_RUN: 'false',
+            RESUME: 'false',
+            RUN_ATTEMPT: '1',
+            ...env,
         });
-
-    it('passes when the build equals the committed bundles', () => {
-        withBundles(work => {
-            fs.mkdirSync(path.join(work, 'kits/example/node_modules/dep/dist'), {
-                recursive: true,
-            });
-            fs.writeFileSync(
-                path.join(work, 'kits/example/node_modules/dep/dist/dep.js'),
-                'dependency\n'
-            );
-            expect(run(work)).toEqual({
-                status: 0,
-                output:
-                    'dist/ and kits/**/dist at v3.29.2 match a build at 3.29.2.\n',
-            });
-        });
-    });
-
-    it('fails on a changed or a new bundle file', () => {
-        withBundles(work => {
-            fs.writeFileSync(path.join(work, 'dist/core.js'), 'changed\n');
-            const changed = run(work);
-            expect(changed.status).toBe(1);
-            expect(changed.output).toContain('dist/core.js');
-        });
-        withBundles(work => {
-            fs.writeFileSync(
-                path.join(work, 'kits/example/dist/new.js'),
-                'new\n'
-            );
-            const added = run(work);
-            expect(added.status).toBe(1);
-            expect(added.output).toContain('kits/example/dist/new.js');
-        });
-    });
-});
-
-describe('V3 Step 1 from a release tag: core publish', () => {
-    const publish = stepNamed('release', 'Publish core from the release tag');
-
-    // A stand-in node records its arguments instead of publishing.
-    const run = (origin: Origin, checkout: string, candidate: string) => {
-        const bin = fs.mkdtempSync(path.join(origin.root, 'bin-'));
-        const calls = path.join(bin, 'calls');
-        fs.writeFileSync(
-            path.join(bin, 'node'),
-            `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\n`,
-            { mode: 0o755 }
-        );
-        const result = runBash(publish.run, checkout, {
-            PATH: `${bin}:${process.env.PATH}`,
-            RELEASE_TAG: 'v3.29.1',
-            CANDIDATE_SHA: candidate,
-        });
-        return {
-            ...result,
-            calls: fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8') : '',
-        };
     };
-
-    it('publishes core when the tag on origin still names the checked-out candidate', () => {
-        withOrigin(origin => {
-            const checkout = clone(origin, 'checkout', 'v3.29.1');
-            const result = run(origin, checkout, origin.release);
-            expect(result.status).toBe(0);
-            expect(result.calls).toBe('scripts/publish-kits.js --publish-core\n');
+    const publish = (fixture: Fixture) => {
+        writeReader(fixture, 'publish');
+        expect(download(fixture, 'publish', { EXPECTED_MANIFEST_SHA256: manifestDigest(fixture) }).status).toBe(0);
+        return runStep(fixture, 'publish', 'Publish the tarballs the registry lacks', {
+            PUBLISH_BUDGET_SECONDS: '5400',
+            APPROVED_TAG_SHA: SOURCE_SHA,
         });
-    });
+    };
+    const published = (fixture: Fixture) =>
+        fs
+            .readFileSync(fixture.npmLog, 'utf8')
+            .split('\n')
+            .filter(Boolean)
+            .map(line => path.basename(line.split(' ')[1]));
 
-    it('publishes nothing when the tag moved or is gone after the checkout', () => {
-        withOrigin(origin => {
-            const checkout = clone(origin, 'checkout', 'v3.29.1');
-            git(origin.origin, 'update-ref', 'refs/tags/v3.29.1', origin.later);
-            const moved = run(origin, checkout, origin.release);
-            expect(moved.status).toBe(1);
-            expect(moved.output).toContain(
-                `v3.29.1 on origin (${origin.later}) or this checkout is not the candidate ${origin.release}; core was not published`
-            );
-            expect(moved.calls).toBe('');
+    itBash('refuses a kit left on an older release, in verify and in publish', () => {
+        withFixture(fixture => {
+            setNexts(fixture, { [CORE]: '3.4.0', [ONE]: '3.4.0', [ZETA]: '3.3.0' });
+            for (const env of [{}, { RESUME: 'true' }, { RUN_ATTEMPT: '2' }]) {
+                const verified = verify(fixture, env);
+                expect(verified.status).toBe(1);
+                expect(verified.output).toContain('not all on one earlier release');
+                expect(verified.output).toContain(`${ZETA} 3.3.0`);
+                expect(verified.output).toContain(`${CORE} 3.4.0`);
+                expect(verified.output).toContain('resume=true');
+                expect(outputsOf(fixture)).toEqual({});
+            }
+            expect(fs.readFileSync(fixture.summary, 'utf8')).toContain('BLOCKED: The packages not on 3.5.0');
 
-            git(origin.origin, 'update-ref', '-d', 'refs/tags/v3.29.1');
-            const gone = run(origin, checkout, origin.release);
-            expect(gone.status).toBe(1);
-            expect(gone.output).toContain(
-                'v3.29.1 is no longer on origin; core was not published'
-            );
-            expect(gone.calls).toBe('');
-        });
-    });
-
-    it('publishes nothing when the checkout is not the candidate', () => {
-        withOrigin(origin => {
-            const checkout = clone(origin, 'checkout', 'main');
-            const result = run(origin, checkout, origin.release);
+            const result = publish(fixture);
             expect(result.status).toBe(1);
-            expect(result.output).toContain('core was not published');
-            expect(result.calls).toBe('');
-        });
-    });
-});
-
-describe('V3 Step 1 from a release tag: v3-staging fast-forward', () => {
-    const fastForward = stepNamed('advance-staging', 'Fast-forward v3-staging');
-    const run = (origin: Origin, checkout: string, releaseSha: string) =>
-        runBash(fastForward.run, checkout, {
-            STAGING_BRANCH: 'v3-staging',
-            RELEASE_TAG: 'v3.29.1',
-            RELEASE_SHA: releaseSha,
-            GITHUB_STEP_SUMMARY: path.join(origin.root, 'summary.md'),
-        });
-
-    it('moves v3-staging forward to the tag commit, once', () => {
-        withOrigin(origin => {
-            const checkout = clone(origin, 'checkout', 'v3-staging');
-            expect(run(origin, checkout, origin.release).status).toBe(0);
-            expect(lsRemote(origin, 'refs/heads/v3-staging')).toBe(
-                origin.release
-            );
-            expect(
-                fs.readFileSync(path.join(origin.root, 'summary.md'), 'utf8')
-            ).toContain(
-                'Wait for Upload and stage V3 candidate to succeed before running Steps 2 and 3 for this tag.'
-            );
-            const again = run(origin, checkout, origin.release);
-            expect(again.status).toBe(0);
-            expect(again.output).toContain(
-                'origin/v3-staging is already at v3.29.1.'
-            );
+            expect(result.output).toContain(`::error::The packages not on 3.5.0 are not all on one earlier release`);
+            expect(result.output).toContain(`${ZETA} 3.3.0`);
+            expect(published(fixture)).toEqual([]);
         });
     });
 
-    it('never moves v3-staging off its line or to another commit', () => {
-        withOrigin(origin => {
-            const checkout = clone(origin, 'checkout', 'v3-staging');
-            git(
-                origin.origin,
-                'update-ref',
-                'refs/heads/v3-staging',
-                origin.offMain
-            );
-            const diverged = run(origin, checkout, origin.release);
-            expect(diverged.status).toBe(1);
-            expect(diverged.output).toContain(
-                `origin/v3-staging at ${origin.offMain} is not an ancestor of v3.29.1`
-            );
-            expect(lsRemote(origin, 'refs/heads/v3-staging')).toBe(
-                origin.offMain
-            );
+    itBash('refuses a resume of this release while a kit is still on an older release than the rest', () => {
+        withFixture(fixture => {
+            setNexts(fixture, { [CORE]: VERSION, [ONE]: '3.4.0', [ZETA]: '3.3.0' });
+            expect(verify(fixture, { RESUME: 'true' }).status).toBe(1);
+            expect(publish(fixture).status).toBe(1);
+            expect(published(fixture)).toEqual([]);
+        });
+    });
 
-            const moved = run(origin, checkout, origin.staging);
-            expect(moved.status).toBe(1);
-            expect(moved.output).toContain(
-                `Remote tag v3.29.1 does not resolve to ${origin.staging}`
-            );
+    itBash('continues this release when every package is on it or on the one release before it', () => {
+        withFixture(fixture => {
+            setNexts(fixture, { [CORE]: VERSION, [ONE]: VERSION, [ZETA]: '3.4.0' });
+            expect(verify(fixture, { RESUME: 'true' }).status).toBe(0);
+            expect(outputsOf(fixture)).toEqual({ publish_needed: 'true' });
+            const result = publish(fixture);
+            expect(result.status).toBe(0);
+            expect(published(fixture)).toEqual(['mparticle-web-zeta-kit-3.5.0.tgz']);
+        });
+    });
+
+    itBash('publishes when every package is on the release before this one', () => {
+        withFixture(fixture => {
+            setNexts(fixture, { [CORE]: '3.4.0', [ONE]: '3.4.0', [ZETA]: '3.4.0' });
+            expect(verify(fixture).status).toBe(0);
+            expect(outputsOf(fixture)).toEqual({ publish_needed: 'true' });
+            const result = publish(fixture);
+            expect(result.status).toBe(0);
+            expect(published(fixture)).toEqual([
+                'mparticle-web-sdk-3.5.0.tgz',
+                'mparticle-web-kit-one-kit-3.5.0.tgz',
+                'mparticle-web-zeta-kit-3.5.0.tgz',
+            ]);
+        });
+    });
+
+    itBash('refuses when a package is on a release newer than this one', () => {
+        withFixture(fixture => {
+            for (const nexts of [
+                { [CORE]: '3.4.0', [ONE]: '3.4.0', [ZETA]: '3.6.0' },
+                { [CORE]: VERSION, [ONE]: '3.6.0', [ZETA]: VERSION },
+            ]) {
+                setNexts(fixture, nexts);
+                const verified = verify(fixture, { RESUME: 'true' });
+                expect(verified.status).toBe(1);
+                expect(verified.output).toContain('names a release newer than 3.5.0');
+                expect(verified.output).toContain('3.6.0');
+                fs.writeFileSync(fixture.npmLog, '');
+                const result = publish(fixture);
+                expect(result.status).toBe(1);
+                expect(result.output).toContain('names a release newer than 3.5.0');
+                expect(published(fixture)).toEqual([]);
+            }
         });
     });
 });
@@ -1624,7 +1617,7 @@ describe('publishCore', () => {
 // other kits still on the version before it. A second dispatch from the same
 // tag runs the release job's npm check and core publish, then Publish V3
 // kits, with npm stood in for at the child process.
-describe('V3 Step 1 from a release tag: a second dispatch after a partial kit publish', () => {
+describe('publish-kits.js: a second run after a partial kit publish', () => {
     // Release Please versions core and every kit together.
     const { name: CORE, version } = require('../../package.json');
     const [major, minor, patch] = version.split('.').map(Number);

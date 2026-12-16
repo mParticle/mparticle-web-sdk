@@ -12,17 +12,14 @@
 // prints those paths, one to a line. The shell script runs it first and puts
 // the copies back if a later step fails.
 //
-// The files are the root package and its lockfile, every kit manifest and
+// The files are the root package and its lockfile, and every kit manifest and
 // lockfile in the kit release inventory (scripts/prepare-kit-release.js, the
-// list a V3 release build writes), and the Release Please manifest while it
-// exists. test/jest/bump-version.spec.ts holds this list to the files
-// release-please-config.json names.
+// list a V3 release build writes).
 
 const fs = require('node:fs');
 const path = require('node:path');
 
 const repositoryRoot = path.resolve(__dirname, '..');
-const releasePleaseManifest = '.release-please-manifest.json';
 const changelogPath = 'CHANGELOG.md';
 const unreleasedHeading = /^##\s+\[Unreleased\]/im;
 const versionHeading = /^##\s+\[/m;
@@ -73,9 +70,6 @@ function versionFiles() {
         ]);
     if (workspaceFields.length > 0) {
         files.push({ path: 'kits/package-lock.json', fields: workspaceFields });
-    }
-    if (fs.existsSync(path.join(repositoryRoot, releasePleaseManifest))) {
-        files.push({ path: releasePleaseManifest, fields: [['.']] });
     }
     return files;
 }
@@ -130,7 +124,7 @@ function withUnreleasedHeading(changelog) {
 }
 
 // VERSION is where the release command reads the present version, and the
-// public Release Please flow cannot write that file. A release cut from a
+// retired Release Please flow never wrote that file. A release cut from a
 // stale VERSION would take the wrong next version, so it stops here.
 function checkPresentVersion() {
     const versionPath = path.join(repositoryRoot, 'VERSION');

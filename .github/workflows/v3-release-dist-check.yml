@@ -2,10 +2,11 @@ name: 'V3 Release Please - Release Bundle Check'
 
 # The required check for pull requests to main. It passes on any branch other
 # than the Release Please release branch. On the release branch, it builds core
-# and every publishable kit at the head's package.json version, the same way
-# Step 1 builds them, and fails until the committed dist/ and kits/**/dist
-# equal that build. v3-release-please-dist.yml commits the bundles; its push
-# runs this check again on the new head.
+# and every publishable kit at the head's package.json version with the V3
+# release build script, and fails until the committed dist/ and kits/**/dist
+# equal that build. The Release Please workflows are gone, so no workflow here
+# creates that branch any more; the check stays because it is a required check
+# on main, and it reads no secret.
 #
 # The job always runs, so the check never reports as skipped: a skipped
 # required check would count as passing on the release branch.

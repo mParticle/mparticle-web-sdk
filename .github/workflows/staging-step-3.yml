@@ -1,7 +1,8 @@
 name: "V2 Release - Step 3: Release to CDN and Synchronize Branches"
 run-name: 'V2 Release - Step 3 [${{ inputs.releaseTag }}]'
 
-# The V2 release, Step 3. V3 releases with v3-release-step-3.yml.
+# The V2 release, Step 3. V3 has no Step 3: the delivery pipeline moves its
+# channels, and v3-release-step-1.yml publishes npm.
 
 on:
     workflow_dispatch:
@@ -51,7 +52,7 @@ jobs:
 
             # Only the V2 trunk's copy of this workflow synchronizes, dry runs
             # included. The candidate must also have package.json equal to the
-            # tag. V3 releases use v3-release-step-3.yml from main.
+            # tag. V3 has no Step 3.
             if [[ ! "$RELEASE_TAG" =~ ^v2\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
               echo "Invalid stable V2 release tag: ${RELEASE_TAG}"
               exit 1

@@ -38,28 +38,6 @@ const {
 } = require('../../scripts/preview-kit-release');
 
 describe('kit release scripts', () => {
-    it('keeps kit recovery in V3 Step 1', () => {
-        const yaml = require('js-yaml');
-        const workflow = fs.readFileSync(
-            path.join(__dirname, '../../.github/workflows/v3-release-step-1.yml'),
-            'utf8'
-        );
-        const definition = yaml.load(workflow);
-
-        expect(definition.on.workflow_dispatch.inputs.resumeKitReleaseTag).toEqual({
-            description: 'Recovery only: resume kit publishing from an existing Step 1 tag',
-            required: false,
-            type: 'string',
-            default: '',
-        });
-        expect(workflow).toContain(
-            'git rev-parse "${RESUME_KIT_RELEASE_TAG}^{commit}"'
-        );
-        expect(definition.jobs['publish-kits']).toBeDefined();
-        // The integrated audit in publish-kits.js replaces audit-kits.
-        expect(definition.jobs['audit-kits']).toBeUndefined();
-    });
-
     it.each([1, 2, 3])('keeps staging-step-%s V2-only', step => {
         const yaml = require('js-yaml');
         const workflow = fs.readFileSync(
@@ -113,78 +91,6 @@ describe('kit release scripts', () => {
         expect(workflow).toContain(
             step === 1 ? 'refs/heads/staging' : 'refs/heads/master'
         );
-    });
-
-    it('uses the immutable release tag as the recovery authority', () => {
-        const workflow = fs.readFileSync(
-            path.join(
-                __dirname,
-                '../../.github/workflows/v3-release-step-1.yml'
-            ),
-            'utf8'
-        );
-
-        expect(workflow).toContain(
-            'git rev-parse "${RESUME_KIT_RELEASE_TAG}^{commit}"'
-        );
-        expect(workflow).toContain(
-            'if [ "$CHECKED_OUT_SHA" != "$CANDIDATE_SHA" ]; then'
-        );
-        expect(workflow).toContain(
-            "if: ${{ inputs.resumeKitReleaseTag == '' }}"
-        );
-        expect(workflow).not.toContain(
-            'NEXT_RELEASE_VERSION_FILE: ${{ runner.temp }}'
-        );
-        expect(workflow).toContain(
-            'NEXT_RELEASE_VERSION_FILE=$RUNNER_TEMP/next-release-version'
-        );
-        expect(workflow).toContain(
-            'if [ -z "${RELEASE_TAG:-}" ] || [ -z "${RELEASE_SHA:-}" ]; then'
-        );
-        expect(workflow).toContain('- name: Publish kits concurrently\n');
-        expect(workflow).not.toContain(
-            'Publish kits sequentially and audit all packages'
-        );
-    });
-
-    it('has no separate npm audit job; the V3 candidate upload waits for the kit publish', () => {
-        const yaml = require('js-yaml');
-        const workflow = fs.readFileSync(
-            path.join(
-                __dirname,
-                '../../.github/workflows/v3-release-step-1.yml'
-            ),
-            'utf8'
-        );
-        const jobs = yaml.load(workflow).jobs;
-
-        expect(jobs['publish-kits'].name).toBe('Publish V3 kits');
-        expect(jobs['publish-kits'].outputs).toEqual({
-            release_sha: '${{ steps.source.outputs.release_sha }}',
-            release_version: '${{ steps.source.outputs.release_version }}',
-        });
-        expect(
-            jobs['publish-kits'].steps.map((step: {run?: string}) => step.run)
-        ).toContain('node scripts/publish-kits.js');
-        // publish-kits.js runs an audit at the end of main() reusing the
-        // packed tarballs, and the release gate's npm parity check
-        // (check-release-parity.ts with --npm-retry-seconds 600) reads npm in
-        // the candidate workflow as well; there is no separate --audit step or
-        // audit-kits job.
-        expect(jobs['audit-kits']).toBeUndefined();
-        expect(workflow).not.toContain('publish-kits.js --audit');
-        expect(jobs['upload-v3-candidate'].needs).toEqual([
-            'confirm-staging-branch',
-            'release',
-            'package-v3-candidate',
-            'publish-kits',
-            'advance-staging',
-        ]);
-        expect(jobs['upload-v3-candidate'].if).toContain(
-            "needs.publish-kits.result == 'success'"
-        );
-        expect(jobs['upload-v3-candidate'].if).not.toContain('audit-kits');
     });
 
     it('loads a unique, complete publish inventory', () => {
@@ -2199,7 +2105,8 @@ describe('kit release scripts', () => {
             expect(summary).toContain('### Packages npm has not confirmed yet');
             expect(summary).toContain('npm itself is having problems');
             expect(summary).toContain('Neither fails the release');
-            expect(summary).toContain('resumeKitReleaseTag=v3.0.1');
+            expect(summary).toContain('dispatch it on `v3.0.1` with `dryRun=false` and `resume=true`');
+            expect(summary).not.toMatch(/resumeKitReleaseTag|v3-staging|shadow/);
 
             fs.writeFileSync(summaryPath, '');
             appendAuditSummary(
@@ -3045,16 +2952,16 @@ describe('kit release scripts', () => {
 
             const summary = fs.readFileSync(summaryPath, 'utf8');
             expect(summary).toContain(
-                'Do not start a newer release or run Step 2 or Step 3'
+                'Do not start a newer release until recovery succeeds'
+            );
+            expect(summary).not.toMatch(/Step 2|Step 3|v3-staging|shadow/);
+            expect(summary).toContain(
+                'use **Re-run failed jobs** on the original Step 1 run'
             );
             expect(summary).toContain(
-                '**Tag mode (Release Please, dispatched from `v3.0.1`)**: use **Re-run failed jobs** on the original **V3 Release - Step 1** run'
+                'gh workflow run v3-release-step-1.yml --ref v3.0.1 -f dryRun=false -f resume=true'
             );
-            expect(summary).toContain('release_tag=v3.0.1');
-            expect(summary).toContain(
-                '**Branch mode (dispatched from `v3-staging` before Release Please)**: dispatch **V3 Release - Step 1** from `v3-staging`'
-            );
-            expect(summary).toContain('resumeKitReleaseTag=v3.0.1');
+            expect(summary).not.toContain('resumeKitReleaseTag');
             expect(summary).toContain('core and all 33 kits');
             expect(summary).toContain('**V3 Release - Step 1**');
             expect(summary).not.toContain('Staging Release - Step 1');
@@ -3065,26 +2972,38 @@ describe('kit release scripts', () => {
                 path.join(__dirname, '../../README.md'),
                 'utf8'
             );
-            const step1Section = readme.slice(
-                readme.indexOf('1. **Step 1: Prepare CDN Pre-Release, Publish NPM**:'),
-                readme.indexOf('2. **Step 2: Publish SDK Release to Release Order Branch**')
+            const recovery = readme.slice(
+                readme.indexOf('### Recover an incomplete V3 npm publication'),
+                readme.indexOf('### V2 release steps')
             );
-            expect(step1Section).toContain(
-                'runs `auditRemotePackages` at\n   the end of `publish-kits.js`, reusing the tarballs it already packed'
+            expect(recovery).toContain('use **Re-run failed jobs** on the original Step 1 run');
+            expect(recovery).toContain(
+                'gh workflow run v3-release-step-1.yml --ref v3.X.Y -f dryRun=false -f resume=true'
             );
-            expect(step1Section).toContain(
-                'npm is then checked a second\n   time by the release gate in **Upload and stage V3 candidate** described below:\n   `check-release-parity.ts`'
-            );
-            expect(step1Section).toContain(
-                'in tag mode (Release Please, dispatched from `v3.X.Y`), use **Re-run failed'
-            );
-            expect(step1Section).toContain('`release_tag` set to the');
-            expect(step1Section).toContain(
-                'In branch mode (dispatched from `v3-staging` before'
+            expect(recovery).toContain('`npm-publish` Environment again');
+            for (const retired of [
+                'v3-release-tag.yml',
+                'v3-release-step-2.yml',
+                'v3-release-step-3.yml',
+                'v3-shadow-',
+                'shadow-release-trigger.ts',
+                'resumeKitReleaseTag=',
+                'v3-release-please.yml',
+                'v3-release-please-dist.yml',
+                'release-please-config.json',
+            ]) {
+                expect(readme).not.toContain(retired);
+            }
+            // No workflow here may hold the release app's key, and the old
+            // Environment's copy goes before the first release.
+            expect(readme).toContain(
+                "no workflow in this repository may hold the release app's key"
             );
             expect(readme).toContain(
-                'Any rollback of this change on `main` must keep the\n`release_tag` input declaration on `v3-shadow-candidate.yml`'
+                '(`SDK_RELEASE_GITHUB_CLIENT_ID` and `SDK_RELEASE_GITHUB_APP_PRIVATE_KEY`) from\nthe `v3-release-machine-user` Environment'
             );
+            // A newer release never publishes over an older one that did not finish.
+            expect(readme).toContain('older release did not finish, so finish that one first');
             expect(readme).not.toContain('Staging Release - Step');
             expect(readme).not.toContain('track=v3');
             expect(readme).not.toContain('track=v2');
@@ -3124,11 +3043,14 @@ describe('kit release scripts', () => {
 
             const summary = fs.readFileSync(summaryPath, 'utf8');
             expect(summary).toContain(
-                'Do not continue kit recovery, start a newer release'
+                'Do not continue kit recovery or start a newer release'
             );
-            expect(summary).toContain('restore `v3-staging`');
-            expect(summary).toContain('delete the automation-created orphan tag');
-            expect(summary).toContain('resumeKitReleaseTag` empty');
+            expect(summary).toContain(
+                'finish the release with **V3 Release - Step 1** (`v3-release-step-1.yml`) on `v3.0.1`'
+            );
+            expect(summary).toContain('`dryRun=false` and `resume=true`');
+            expect(summary).toContain('Never delete or move the tag');
+            expect(summary).not.toMatch(/Step 2|Step 3|v3-staging|resumeKitReleaseTag/);
         } finally {
             if (previousSummaryPath === undefined) {
                 delete process.env.GITHUB_STEP_SUMMARY;

@@ -79,19 +79,15 @@ function copyFixture(destination: string) {
     for (const file of [
         '.gitignore',
         '.nvmrc',
-        '.release-please-manifest.json',
         'CHANGELOG.md',
         'VERSION',
         'package-lock.json',
         'package.json',
     ]) {
-        // The Release Please manifest goes away with Release Please.
-        if (fs.existsSync(path.join(repositoryRoot, file))) {
-            fs.copyFileSync(
-                path.join(repositoryRoot, file),
-                path.join(destination, file)
-            );
-        }
+        fs.copyFileSync(
+            path.join(repositoryRoot, file),
+            path.join(destination, file)
+        );
     }
     fs.mkdirSync(path.join(destination, 'scripts'));
     for (const file of [
@@ -273,46 +269,6 @@ describe('scripts/bump-version.sh', () => {
         expect(after.indexOf('## [Unreleased]')).toBeLessThan(
             after.search(/^## \[\d/m)
         );
-    });
-
-    it('covers exactly the version fields Release Please wrote', () => {
-        const configPath = path.join(
-            repositoryRoot,
-            'release-please-config.json'
-        );
-        if (!fs.existsSync(configPath)) {
-            // The Release Please files are gone; the inventory is the list.
-            return;
-        }
-        const jsonPath = (field: string[]) =>
-            field.length === 1
-                ? `$.${field[0]}`
-                : `$.${field[0]}['${field[1]}'].${field[2]}`;
-        const covered: string[] = [];
-        for (const file of versionFiles() as VersionFile[]) {
-            if (file.path !== '.release-please-manifest.json') {
-                for (const field of file.fields) {
-                    covered.push(`${file.path} ${jsonPath(field)}`);
-                }
-            }
-        }
-        covered.sort();
-        // The node strategy wrote the root package and its lockfile; the
-        // extra files are every kit manifest and lockfile.
-        const expected = [
-            'package.json $.version',
-            'package-lock.json $.version',
-            "package-lock.json $.packages[''].version",
-            ...readJson(configPath).packages['.']['extra-files'].map(
-                (entry: { path: string; jsonpath: string }) =>
-                    `${entry.path} ${entry.jsonpath}`
-            ),
-        ].sort();
-
-        expect(covered).toEqual(expected);
-        expect(
-            (versionFiles() as VersionFile[]).map(file => file.path)
-        ).toContain('.release-please-manifest.json');
     });
 
     it('refuses a version that is not a stable V3 version, changing nothing', () => {
