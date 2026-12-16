@@ -385,7 +385,7 @@ jobs:
                   ref: ${{ needs.confirm-staging-branch.outputs.candidate_sha }}
 
             - name: NPM install
-              uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
               with:
                   node-version: 24.x
 
@@ -430,7 +430,7 @@ jobs:
                   ref: ${{ needs.confirm-staging-branch.outputs.candidate_sha }}
 
             - name: NPM install
-              uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
               with:
                   node-version: ${{ matrix.node-version }}
 
@@ -483,7 +483,7 @@ jobs:
                   ref: ${{ needs.confirm-staging-branch.outputs.candidate_sha }}
 
             - name: NPM install
-              uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
               with:
                   node-version: 24.x
 
@@ -650,7 +650,7 @@ jobs:
                   ref: ${{ needs.confirm-staging-branch.outputs.candidate_sha }}
 
             - name: Setup Node.js
-              uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
               with:
                   node-version: 24.x
 
@@ -765,7 +765,7 @@ jobs:
                   persist-credentials: false
 
             - name: Setup Node.js
-              uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
               with:
                   node-version: 24.19.0
                   package-manager-cache: false
@@ -932,7 +932,7 @@ jobs:
                   fi
 
             - name: Setup Node.js
-              uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
               with:
                   node-version: 24.19.0
                   registry-url: 'https://registry.npmjs.org'
@@ -1245,7 +1245,7 @@ jobs:
                   } >> "$GITHUB_OUTPUT"
 
             - name: Setup Node.js
-              uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
               with:
                   node-version: 24.19.0
                   registry-url: 'https://registry.npmjs.org'
@@ -1325,7 +1325,7 @@ jobs:
         steps:
             - name: Mint the release app token
               id: release-app-token
-              uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ secrets.SDK_RELEASE_GITHUB_CLIENT_ID }}
                   private-key: ${{ secrets.SDK_RELEASE_GITHUB_APP_PRIVATE_KEY }}
@@ -1409,7 +1409,7 @@ jobs:
                   persist-credentials: false
 
             - name: Setup Node.js
-              uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
               with:
                   node-version: 24.19.0
                   package-manager-cache: false

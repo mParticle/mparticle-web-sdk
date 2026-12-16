@@ -199,7 +199,7 @@ jobs:
                   ref: ${{ github.sha }}
 
             - name: Set up Node.js
-              uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
               with:
                   node-version: 24.19.0
                   package-manager-cache: false
@@ -267,7 +267,7 @@ jobs:
             - name: Configure AWS credentials (qa)
               id: aws_qa
               if: ${{ matrix.pod == 'qa' && steps.branch.outputs.matches == 'true' && steps.pods.outputs.qa == 'true' }}
-              uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+              uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
               with:
                   role-to-assume: ${{ secrets.AWS_ROLE_ARN_QA }}
                   role-session-name: v3-shadow-pointer-qa-${{ github.run_id }}-${{ github.run_attempt }}
@@ -288,7 +288,7 @@ jobs:
             - name: Configure AWS credentials (us1)
               id: aws_us1
               if: ${{ matrix.pod == 'us1' && steps.branch.outputs.matches == 'true' && steps.pods.outputs.us1 == 'true' }}
-              uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+              uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
               with:
                   role-to-assume: ${{ secrets.AWS_ROLE_ARN_US1 }}
                   role-session-name: v3-shadow-pointer-us1-${{ github.run_id }}-${{ github.run_attempt }}
@@ -309,7 +309,7 @@ jobs:
             - name: Configure AWS credentials (us2)
               id: aws_us2
               if: ${{ matrix.pod == 'us2' && steps.branch.outputs.matches == 'true' && steps.pods.outputs.us2 == 'true' }}
-              uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+              uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
               with:
                   role-to-assume: ${{ secrets.AWS_ROLE_ARN_US2 }}
                   role-session-name: v3-shadow-pointer-us2-${{ github.run_id }}-${{ github.run_attempt }}
@@ -330,7 +330,7 @@ jobs:
             - name: Configure AWS credentials (st1)
               id: aws_st1
               if: ${{ matrix.pod == 'st1' && steps.branch.outputs.matches == 'true' && steps.pods.outputs.st1 == 'true' }}
-              uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+              uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
               with:
                   role-to-assume: ${{ secrets.AWS_ROLE_ARN_ST1 }}
                   role-session-name: v3-shadow-pointer-st1-${{ github.run_id }}-${{ github.run_attempt }}
@@ -351,7 +351,7 @@ jobs:
             - name: Configure AWS credentials (eu1)
               id: aws_eu1
               if: ${{ matrix.pod == 'eu1' && steps.branch.outputs.matches == 'true' && steps.pods.outputs.eu1 == 'true' }}
-              uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+              uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
               with:
                   role-to-assume: ${{ secrets.AWS_ROLE_ARN_EU1 }}
                   role-session-name: v3-shadow-pointer-eu1-${{ github.run_id }}-${{ github.run_attempt }}
@@ -372,7 +372,7 @@ jobs:
             - name: Configure AWS credentials (au1)
               id: aws_au1
               if: ${{ matrix.pod == 'au1' && steps.branch.outputs.matches == 'true' && steps.pods.outputs.au1 == 'true' }}
-              uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+              uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
               with:
                   role-to-assume: ${{ secrets.AWS_ROLE_ARN_AU1 }}
                   role-session-name: v3-shadow-pointer-au1-${{ github.run_id }}-${{ github.run_attempt }}
