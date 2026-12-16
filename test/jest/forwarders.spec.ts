@@ -1,4 +1,5 @@
 import Forwarders from '../../src/forwarders';
+import Identity from '../../src/identity';
 import Constants from '../../src/constants';
 import Helpers from '../../src/helpers';
 import KitBlocker from '../../src/kitBlocking';
@@ -2249,6 +2250,785 @@ describe('Forwarders kit blocking', () => {
                 forwarders.initForwarders(userIdentitiesByName, jest.fn())
             ).not.toThrow();
             expect(mpInstance._Store.activeForwarders).toEqual([]);
+        });
+    });
+
+    describe('Logout teardown orchestration', () => {
+        function createLogoutHarness(options: {
+            prevUser: IMParticleUser;
+            newUser: IMParticleUser;
+            kits: ConfiguredKit[];
+            activeForwarders?: ConfiguredKit[];
+            isEnabled?: boolean;
+            isEnabledForUserConsent?: (rules: any, user: any) => boolean;
+        }) {
+            let currentUser = options.prevUser;
+            const usersByMpid: Dictionary<IMParticleUser> = {};
+            usersByMpid[options.prevUser.getMPID()] = options.prevUser;
+            usersByMpid[options.newUser.getMPID()] = options.newUser;
+
+            const mpInstance = ({
+                _Store: {
+                    SDKConfig: {
+                        appVersion: '1.0.0',
+                        appName: 'test-app',
+                        customFlags: {},
+                        flags: {},
+                    },
+                    clientId: 'client-1',
+                    webviewBridgeEnabled: false,
+                    isEnabled:
+                        options.isEnabled !== undefined
+                            ? options.isEnabled
+                            : true,
+                    isLoggedIn: options.prevUser.isLoggedIn(),
+                    mpid: options.prevUser.getMPID(),
+                    currentSessionMPIDs: [options.prevUser.getMPID()],
+                    context: null,
+                    isInitialized: true,
+                    identityCallInFlight: false,
+                    configuredForwarders: options.kits,
+                    activeForwarders: options.activeForwarders
+                        ? options.activeForwarders.slice()
+                        : options.kits.slice(),
+                    getUserAttributes: (mpid: string) =>
+                        usersByMpid[mpid]
+                            ? usersByMpid[mpid].getAllUserAttributes()
+                            : {},
+                    getUserIdentities: (mpid: string) =>
+                        usersByMpid[mpid]
+                            ? usersByMpid[mpid].getUserIdentities()
+                                  .userIdentities
+                            : {},
+                    setUserIdentities: jest.fn(),
+                    addMpidToSessionHistory: jest.fn(),
+                    syncPersistenceData: jest.fn(),
+                },
+                _Persistence: {
+                    forwardingStatsBatches: {
+                        forwardingStatsEventQueue: [],
+                    },
+                    getUserAttributes: (mpid: string) =>
+                        usersByMpid[mpid]
+                            ? usersByMpid[mpid].getAllUserAttributes()
+                            : {},
+                    getUserIdentities: (mpid: string) =>
+                        usersByMpid[mpid]
+                            ? usersByMpid[mpid].getUserIdentities()
+                                  .userIdentities
+                            : {},
+                    setLastSeenTime: jest.fn(),
+                    getFirstSeenTime: jest.fn().mockReturnValue(1),
+                    setFirstSeenTime: jest.fn(),
+                    swapCurrentUser: jest.fn((_prev: string, next: string) => {
+                        if (usersByMpid[next]) {
+                            currentUser = usersByMpid[next];
+                        }
+                    }),
+                    update: jest.fn(),
+                    getPersistence: jest.fn().mockReturnValue({}),
+                    storeDataInMemory: jest.fn(),
+                },
+                _CookieSyncManager: {
+                    attemptCookieSync: jest.fn(),
+                },
+                _CookieConsentManager: {
+                    syncNoTargetingAttribute: jest.fn(),
+                },
+                _APIClient: {
+                    prepareForwardingStats: jest.fn(),
+                    processQueuedEvents: jest.fn(),
+                    sendEventToServer: jest.fn(),
+                },
+                _ServerModel: {
+                    createEventObject: jest.fn().mockReturnValue({}),
+                },
+                _RoktManager: {
+                    onIdentityComplete: jest.fn(),
+                },
+                _preInit: {
+                    readyQueue: [],
+                },
+                _Consent: {
+                    isEnabledForUserConsent:
+                        options.isEnabledForUserConsent || (() => true),
+                },
+                Identity: {
+                    getCurrentUser: () => currentUser,
+                    getUser: (mpid: string) => usersByMpid[mpid] || null,
+                },
+                Logger: {
+                    verbose: jest.fn(),
+                    warning: jest.fn(),
+                    error: jest.fn(),
+                },
+            } as unknown) as IMParticleWebSDKInstance;
+
+            mpInstance._Helpers = new Helpers(mpInstance);
+            mpInstance._Forwarders = createForwarders(mpInstance);
+            const identity = new (Identity as any)(mpInstance);
+            mpInstance._Identity = identity;
+            mpInstance.Identity.getUser = (mpid: string) =>
+                usersByMpid[mpid] || null;
+            identity.IdentityAPI.getUser = (mpid: string) =>
+                usersByMpid[mpid] || null;
+
+            return {
+                mpInstance,
+                identity,
+                setCurrentUser(user: IMParticleUser) {
+                    currentUser = user;
+                    usersByMpid[user.getMPID()] = user;
+                },
+            };
+        }
+
+        function createMockUser(
+            mpid: string,
+            loggedIn: boolean,
+            identities: Dictionary<string> = {},
+            attributes: Dictionary = {}
+        ): IMParticleUser {
+            return ({
+                getMPID: () => mpid,
+                isLoggedIn: () => loggedIn,
+                getUserIdentities: () => ({ userIdentities: identities }),
+                getAllUserAttributes: () => attributes,
+                getConsentState: () => null,
+            } as unknown) as IMParticleUser;
+        }
+
+        function attachLogoutLifecycle(
+            kit: ConfiguredKit,
+            teardownFn: (shouldReboot: boolean) => string,
+            rebootFn: () => string,
+            onLogoutCompleteFn?: () => string
+        ): void {
+            let state = 0;
+            let rebooted = false;
+            const success = 'Successfully called logout on forwarder: ' + kit.name;
+
+            function runHook(fn: () => string): boolean {
+                try {
+                    return fn() === success;
+                } catch (_e) {
+                    return false;
+                }
+            }
+
+            (kit as any)._lt = (phase: number, store: any) => {
+                const active = (store && store.activeForwarders) || [];
+                const idx = active.indexOf(kit);
+                const isOptedOut = Boolean(store && store.isEnabled === false);
+
+                if (phase === 0) {
+                    if (!kit.initialized && state !== 1) {
+                        return false;
+                    }
+                    if (idx !== -1) {
+                        active.splice(idx, 1);
+                    }
+                    state = runHook(() => teardownFn(false)) ? 2 : 3;
+                    return true;
+                }
+                if (phase === 1) {
+                    if (state !== 2 && state !== 3) {
+                        return false;
+                    }
+                    if (state === 2 && idx !== -1 && !isOptedOut && runHook(rebootFn)) {
+                        rebooted = true;
+                        state = 0;
+                    } else {
+                        if (idx !== -1) {
+                            active.splice(idx, 1);
+                        }
+                        if (state === 2) {
+                            kit.initialized = false;
+                        }
+                        state = state === 3 ? 1 : isOptedOut ? 5 : 0;
+                    }
+                    return true;
+                }
+                if (phase === 2) {
+                    rebooted = false;
+                    if (state === 2) {
+                        kit.initialized = false;
+                    }
+                    if (state === 3) {
+                        state = 1;
+                    } else if (state && !(state & 1)) {
+                        state = 0;
+                    }
+                    return false;
+                }
+                if (phase === 3) {
+                    if (!state) {
+                        return true;
+                    }
+                    if (state === 3 || (state === 5 && isOptedOut)) {
+                        return false;
+                    }
+                    if (state === 1) {
+                        if (!runHook(() => teardownFn(false))) {
+                            return false;
+                        }
+                        kit.initialized = false;
+                        if (isOptedOut) {
+                            state = 5;
+                            return false;
+                        }
+                    }
+                    if (state & 1) {
+                        state = 0;
+                    }
+                    return true;
+                }
+                if (phase === 4) {
+                    return !(state & 1);
+                }
+                return false;
+            };
+
+            if (onLogoutCompleteFn) {
+                kit.onLogoutComplete = () => {
+                    if (rebooted) {
+                        rebooted = false;
+                        return success;
+                    }
+                    return onLogoutCompleteFn();
+                };
+            }
+        }
+
+        it('shuts down before onUserAlias, reboots once after reinit, forwards incoming identities, and preserves ordinary kit callback order', () => {
+            const events: string[] = [];
+            const intercomKit = createRecordingKit();
+            intercomKit.name = 'IntercomEventForwarder';
+            intercomKit.initialized = true;
+            attachLogoutLifecycle(
+                intercomKit,
+                (shouldReboot: boolean) => {
+                    events.push('intercom:teardown:' + shouldReboot);
+                    return (
+                        'Successfully called logout on forwarder: ' +
+                        intercomKit.name
+                    );
+                },
+                () => {
+                    events.push('intercom:reboot');
+                    return (
+                        'Successfully called logout on forwarder: ' +
+                        intercomKit.name
+                    );
+                },
+                () => {
+                    events.push('intercom:onLogoutComplete');
+                    return 'ok';
+                }
+            );
+            intercomKit.process = () => {
+                events.push('intercom:process');
+                return 'ok';
+            };
+            intercomKit.setUserAttribute = (key: string) => {
+                events.push('intercom:setUserAttribute:' + key);
+                return 'ok';
+            };
+            intercomKit.setUserIdentity = (id: string, type: number) => {
+                events.push('intercom:setUserIdentity:' + type + ':' + id);
+                return 'ok';
+            };
+
+            const ordinaryKit = createRecordingKit();
+            ordinaryKit.name = 'OrdinaryKit';
+            ordinaryKit.initialized = true;
+            ordinaryKit.setUserIdentity = (id: string, type: number) => {
+                events.push('ordinary:setUserIdentity:' + type + ':' + id);
+                return 'ok';
+            };
+            ordinaryKit.onLogoutComplete = () => {
+                events.push('ordinary:onLogoutComplete');
+                return 'ok';
+            };
+
+            const prevUser = createMockUser('mpid-1', true, {
+                customerid: 'user-1',
+            });
+            const newUser = createMockUser('mpid-2', false, {
+                customerid: 'next-1',
+            });
+            const { mpInstance, identity } = createLogoutHarness({
+                prevUser,
+                newUser,
+                kits: [intercomKit, ordinaryKit],
+            });
+
+            identity.parseIdentityResponse(
+                {
+                    status: 200,
+                    responseText: {
+                        mpid: 'mpid-2',
+                        is_logged_in: false,
+                        context: null,
+                    },
+                },
+                'mpid-1',
+                null,
+                {
+                    userIdentities: { customerid: 'next-1' },
+                    onUserAlias: () => {
+                        events.push('onUserAlias');
+                        mpInstance._Forwarders.handleForwarderUserAttributes(
+                            'setUserAttribute',
+                            'alias_attr',
+                            'val'
+                        );
+                        mpInstance._Forwarders.sendEventToForwarders({
+                            EventDataType: 4,
+                            EventName: 'AliasEvent',
+                            EventCategory: 1,
+                            EventAttributes: {},
+                            UserIdentities: [],
+                            UserAttributes: {},
+                        } as any);
+                    },
+                },
+                Constants.IdentityMethods.Logout,
+                {},
+                false
+            );
+
+            expect(events).toEqual([
+                'intercom:teardown:false',
+                'onUserAlias',
+                'intercom:reboot',
+                'intercom:setUserIdentity:1:next-1',
+                'ordinary:setUserIdentity:1:next-1',
+                'ordinary:onLogoutComplete',
+            ]);
+        });
+
+        it('tears down a departing kit once without reboot and reinitializes it on a later login', () => {
+            const events: string[] = [];
+            const departingKit = createRecordingKit();
+            departingKit.name = 'IntercomEventForwarder';
+            departingKit.initialized = true;
+            departingKit.excludeAnonymousUser = true;
+            departingKit.init = () => {
+                events.push('init');
+                return 'Successfully initialized: ' + departingKit.name;
+            };
+            attachLogoutLifecycle(
+                departingKit,
+                (shouldReboot: boolean) => {
+                    events.push('teardown:' + shouldReboot);
+                    return (
+                        'Successfully called logout on forwarder: ' +
+                        departingKit.name
+                    );
+                },
+                () => {
+                    events.push('reboot');
+                    return (
+                        'Successfully called logout on forwarder: ' +
+                        departingKit.name
+                    );
+                }
+            );
+
+            const prevUser = createMockUser('mpid-1', true, {
+                customerid: 'user-1',
+            });
+            const anonUser = createMockUser('mpid-2', false, {});
+            const nextLoggedInUser = createMockUser('mpid-3', true, {
+                customerid: 'user-3',
+            });
+
+            const { mpInstance, identity, setCurrentUser } = createLogoutHarness({
+                prevUser,
+                newUser: anonUser,
+                kits: [departingKit],
+            });
+
+            identity.parseIdentityResponse(
+                {
+                    status: 200,
+                    responseText: {
+                        mpid: 'mpid-2',
+                        is_logged_in: false,
+                        context: null,
+                    },
+                },
+                'mpid-1',
+                null,
+                { userIdentities: {} },
+                Constants.IdentityMethods.Logout,
+                {},
+                false
+            );
+
+            expect(events).toEqual(['teardown:false']);
+            expect(departingKit.initialized).toBe(false);
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+
+            setCurrentUser(nextLoggedInUser);
+            identity.reinitForwardersOnUserChange(anonUser, nextLoggedInUser);
+
+            expect(events).toEqual(['teardown:false', 'init']);
+            expect(departingKit.initialized).toBe(true);
+            expect(mpInstance._Store.activeForwarders).toEqual([departingKit]);
+        });
+
+        it('tears down an initialized kit previously removed from activeForwarders by a filter and does not reboot it while ineligible', () => {
+            const events: string[] = [];
+            const filteredKit = createRecordingKit();
+            filteredKit.name = 'IntercomEventForwarder';
+            filteredKit.initialized = true;
+            attachLogoutLifecycle(
+                filteredKit,
+                (shouldReboot: boolean) => {
+                    events.push('teardown:' + shouldReboot);
+                    return (
+                        'Successfully called logout on forwarder: ' +
+                        filteredKit.name
+                    );
+                },
+                () => {
+                    events.push('reboot');
+                    return (
+                        'Successfully called logout on forwarder: ' +
+                        filteredKit.name
+                    );
+                }
+            );
+
+            const prevUser = createMockUser('mpid-1', true, {
+                customerid: 'user-1',
+            });
+            const newUser = createMockUser('mpid-2', false, {});
+            const { identity } = createLogoutHarness({
+                prevUser,
+                newUser,
+                kits: [filteredKit],
+                activeForwarders: [],
+                isEnabledForUserConsent: () => false,
+            });
+
+            identity.parseIdentityResponse(
+                {
+                    status: 200,
+                    responseText: {
+                        mpid: 'mpid-2',
+                        is_logged_in: false,
+                        context: null,
+                    },
+                },
+                'mpid-1',
+                null,
+                { userIdentities: {} },
+                Constants.IdentityMethods.Logout,
+                {},
+                false
+            );
+
+            expect(events).toEqual(['teardown:false']);
+            expect(filteredKit.initialized).toBe(false);
+        });
+
+        it('suppresses identity, attribute, and event forwarding when logout teardown fails until a later cleanup succeeds', () => {
+            const events: string[] = [];
+            let shouldFail = true;
+            const kit = createRecordingKit();
+            kit.name = 'IntercomEventForwarder';
+            kit.initialized = true;
+            attachLogoutLifecycle(
+                kit,
+                (shouldReboot: boolean) => {
+                    events.push('teardown:' + shouldReboot);
+                    if (shouldFail) {
+                        throw new Error('shutdown boom');
+                    }
+                    return 'Successfully called logout on forwarder: ' + kit.name;
+                },
+                () => {
+                    events.push('reboot');
+                    return 'Successfully called logout on forwarder: ' + kit.name;
+                },
+                () => {
+                    events.push('onLogoutComplete');
+                    return 'ok';
+                }
+            );
+            kit.setUserIdentity = (id: string) => {
+                events.push('setUserIdentity:' + id);
+                return 'ok';
+            };
+            kit.setUserAttribute = (key: string) => {
+                events.push('setUserAttribute:' + key);
+                return 'ok';
+            };
+            kit.process = () => {
+                events.push('process');
+                return 'ok';
+            };
+
+            const prevUser = createMockUser('mpid-1', true, {
+                customerid: 'user-1',
+            });
+            const newUser = createMockUser('mpid-2', false, {
+                customerid: 'next-1',
+            });
+            const nextLoginUser = createMockUser('mpid-3', true, {
+                customerid: 'recovered-1',
+            });
+            kit.init = () => {
+                events.push('init');
+                return 'Successfully initialized: ' + kit.name;
+            };
+            const { mpInstance, identity, setCurrentUser } = createLogoutHarness({
+                prevUser,
+                newUser,
+                kits: [kit],
+            });
+
+            identity.parseIdentityResponse(
+                {
+                    status: 200,
+                    responseText: {
+                        mpid: 'mpid-2',
+                        is_logged_in: false,
+                        context: null,
+                    },
+                },
+                'mpid-1',
+                null,
+                { userIdentities: { customerid: 'next-1' } },
+                Constants.IdentityMethods.Logout,
+                {},
+                false
+            );
+
+            mpInstance._Forwarders.handleForwarderUserAttributes(
+                'setUserAttribute',
+                'plan',
+                'pro'
+            );
+            mpInstance._Forwarders.sendEventToForwarders({
+                EventDataType: 4,
+                EventName: 'AfterFailedTeardown',
+                EventCategory: 1,
+                EventAttributes: {},
+                UserIdentities: [],
+                UserAttributes: {},
+            } as any);
+
+            expect(events).toEqual(['teardown:false']);
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+
+            shouldFail = false;
+            setCurrentUser(nextLoginUser);
+            identity.parseIdentityResponse(
+                {
+                    status: 200,
+                    responseText: {
+                        mpid: 'mpid-3',
+                        is_logged_in: true,
+                        context: null,
+                    },
+                },
+                'mpid-2',
+                null,
+                { userIdentities: { customerid: 'recovered-1' } },
+                Constants.IdentityMethods.Login,
+                {},
+                false
+            );
+
+            expect(events).toEqual([
+                'teardown:false',
+                'teardown:false',
+                'init',
+                'setUserIdentity:recovered-1',
+            ]);
+            expect(mpInstance._Store.activeForwarders).toEqual([kit]);
+        });
+
+        it('suppresses reboot and incoming identity forwarding when setOptOut(true) runs before logout response arrives', () => {
+            const events: string[] = [];
+            const kit = createRecordingKit();
+            kit.name = 'IntercomEventForwarder';
+            kit.initialized = true;
+            attachLogoutLifecycle(
+                kit,
+                (shouldReboot: boolean) => {
+                    events.push('teardown:' + shouldReboot);
+                    return 'Successfully called logout on forwarder: ' + kit.name;
+                },
+                () => {
+                    events.push('reboot');
+                    return 'Successfully called logout on forwarder: ' + kit.name;
+                },
+                () => {
+                    events.push('onLogoutComplete');
+                    return 'ok';
+                }
+            );
+            kit.setUserIdentity = (id: string) => {
+                events.push('setUserIdentity:' + id);
+                return 'ok';
+            };
+
+            const prevUser = createMockUser('mpid-1', true, {
+                customerid: 'user-1',
+            });
+            const newUser = createMockUser('mpid-2', false, {
+                customerid: 'next-1',
+            });
+            const { identity } = createLogoutHarness({
+                prevUser,
+                newUser,
+                kits: [kit],
+                isEnabled: false,
+            });
+
+            identity.parseIdentityResponse(
+                {
+                    status: 200,
+                    responseText: {
+                        mpid: 'mpid-2',
+                        is_logged_in: false,
+                        context: null,
+                    },
+                },
+                'mpid-1',
+                null,
+                { userIdentities: { customerid: 'next-1' } },
+                Constants.IdentityMethods.Logout,
+                {},
+                false
+            );
+
+            expect(events).toEqual(['teardown:false']);
+            expect(kit.initialized).toBe(false);
+        });
+
+        it('keeps a failed-teardown kit stopped after retry succeeds on a consent update while opted out', () => {
+            const events: string[] = [];
+            let shouldFail = true;
+            const kit = createRecordingKit();
+            kit.name = 'IntercomEventForwarder';
+            kit.initialized = true;
+            attachLogoutLifecycle(
+                kit,
+                (shouldReboot: boolean) => {
+                    events.push('teardown:' + shouldReboot);
+                    if (shouldFail) {
+                        throw new Error('shutdown boom');
+                    }
+                    return 'Successfully called logout on forwarder: ' + kit.name;
+                },
+                () => {
+                    events.push('reboot');
+                    return 'Successfully called logout on forwarder: ' + kit.name;
+                }
+            );
+            kit.init = () => {
+                events.push('init');
+                return 'Successfully initialized: ' + kit.name;
+            };
+
+            const prevUser = createMockUser('mpid-1', true, {
+                customerid: 'user-1',
+            });
+            const newUser = createMockUser('mpid-2', false, {});
+            const { mpInstance, identity } = createLogoutHarness({
+                prevUser,
+                newUser,
+                kits: [kit],
+                isEnabled: false,
+            });
+
+            identity.parseIdentityResponse(
+                {
+                    status: 200,
+                    responseText: {
+                        mpid: 'mpid-2',
+                        is_logged_in: false,
+                        context: null,
+                    },
+                },
+                'mpid-1',
+                null,
+                { userIdentities: {} },
+                Constants.IdentityMethods.Logout,
+                {},
+                false
+            );
+
+            expect(events).toEqual(['teardown:false']);
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+            expect(kit.initialized).toBe(true);
+
+            // Consent update retries teardown while still opted out: cleanup
+            // succeeds, kit is marked uninitialized, and must NOT reboot.
+            shouldFail = false;
+            mpInstance._Forwarders.initForwarders(
+                {},
+                mpInstance._APIClient.prepareForwardingStats
+            );
+
+            expect(events).toEqual(['teardown:false', 'teardown:false']);
+            expect(kit.initialized).toBe(false);
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+
+            // A subsequent initForwarders while still opted out keeps it stopped.
+            mpInstance._Forwarders.initForwarders(
+                {},
+                mpInstance._APIClient.prepareForwardingStats
+            );
+
+            expect(events).toEqual(['teardown:false', 'teardown:false']);
+            expect(kit.initialized).toBe(false);
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+
+            // Re-enabling logging via opt-in allows normal initialization.
+            mpInstance._Store.isEnabled = true;
+            mpInstance._Forwarders.initForwarders(
+                {},
+                mpInstance._APIClient.prepareForwardingStats
+            );
+
+            expect(events).toEqual([
+                'teardown:false',
+                'teardown:false',
+                'init',
+            ]);
+            expect(kit.initialized).toBe(true);
+            expect(mpInstance._Store.activeForwarders).toEqual([kit]);
+        });
+
+        it('fails closed and logs an error if a kit _lt hook throws during initForwarders', () => {
+            const kit = createRecordingKit();
+            kit.name = 'IntercomEventForwarder';
+            kit.initialized = true;
+            (kit as any)._lt = () => {
+                throw new Error('hook failure');
+            };
+
+            const user = createMockUser('mpid-1', true, {});
+            const { mpInstance } = createLogoutHarness({
+                prevUser: user,
+                newUser: user,
+                kits: [kit],
+            });
+
+            mpInstance._Forwarders.initForwarders(
+                {},
+                mpInstance._APIClient.prepareForwardingStats
+            );
+
+            expect(mpInstance._Store.activeForwarders).toEqual([]);
+            expect(mpInstance.Logger.error).toHaveBeenCalled();
         });
     });
 });

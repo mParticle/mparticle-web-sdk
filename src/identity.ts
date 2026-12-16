@@ -1438,6 +1438,8 @@ export default function Identity(
         let identityApiResult;
         let newUser;
         let newIdentitiesByType = {};
+        const runLt = ((mpInstance._Forwarders as any) || {})._lt;
+        let lt: any;
 
         mpInstance._Store.identityCallInFlight = false;
 
@@ -1560,6 +1562,8 @@ export default function Identity(
 
                 newUser = mpInstance.Identity.getCurrentUser();
 
+                lt = method === Logout && runLt && runLt(0);
+
                 // https://go.mparticle.com/work/SQDSDKS-6359
                 tryOnUserAlias(
                     prevUser,
@@ -1577,8 +1581,19 @@ export default function Identity(
                         newUser.getMPID()
                     );
 
-                    self.reinitForwardersOnUserChange(prevUser, newUser);
+                    (self as any).reinitForwardersOnUserChange(
+                        prevUser,
+                        newUser,
+                        lt
+                    );
+                    if (lt) {
+                        runLt(1);
+                    }
                     self.setForwarderCallbacks(newUser, method);
+                }
+                if (lt) {
+                    runLt(2);
+                    lt = false;
                 }
 
                 const newIdentitiesByName = IdentityType.getNewIdentitiesByName(
@@ -1637,6 +1652,9 @@ export default function Identity(
             // https://go.mparticle.com/work/SQDSDKS-6654
             mpInstance._APIClient?.processQueuedEvents();
         } catch (e) {
+            if (lt) {
+                runLt(2);
+            }
             if (callback) {
                 mpInstance._Helpers.invokeCallback(
                     callback,
@@ -1785,8 +1803,12 @@ export default function Identity(
         return userAttributeChangeEvent;
     };
 
-    this.reinitForwardersOnUserChange = function(prevUser: IMParticleUser, newUser: IMParticleUser): void {
-        if (hasMPIDAndUserLoginChanged(prevUser, newUser)) {
+    this.reinitForwardersOnUserChange = function(
+        prevUser: IMParticleUser,
+        newUser: IMParticleUser,
+        force?: boolean
+    ): void {
+        if (force || hasMPIDAndUserLoginChanged(prevUser, newUser)) {
             mpInstance._Forwarders?.initForwarders(
                 newUser.getUserIdentities().userIdentities,
                 mpInstance._APIClient.prepareForwardingStats
@@ -1794,7 +1816,10 @@ export default function Identity(
         }
     };
 
-    this.setForwarderCallbacks = function(user: IMParticleUser, method: IdentityAPIMethod): void {
+    this.setForwarderCallbacks = function(
+        user: IMParticleUser,
+        method: IdentityAPIMethod
+    ): void {
         // https://go.mparticle.com/work/SQDSDKS-6036
         mpInstance._Forwarders?.setForwarderUserIdentities(
             user.getUserIdentities().userIdentities

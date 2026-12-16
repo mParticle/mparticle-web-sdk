@@ -37,10 +37,212 @@ function createObject(key, value) {
 var constructor = function() {
     var self = this,
         isInitialized = false,
+        isShutdownPending = false,
+        sessionMpid = null,
+        sessionWasLoggedIn = false,
+        legacyLogoutHandled = false,
+        logoutRebooted = false,
+        logoutPhaseState = 0,
+        inLegacyInit = false,
+        legacyHookTarget = null,
         forwarderSettings = null,
         reportingService = null;
 
     self.name = name;
+
+    function getOwnerInstance() {
+        var mp = window.mParticle;
+        if (!mp) {
+            return null;
+        }
+        if (self._instanceName && typeof mp.getInstance === 'function') {
+            return mp.getInstance(self._instanceName);
+        }
+        var instances = mp._instances;
+        if (instances && typeof instances === 'object') {
+            var keys = Object.keys(instances);
+            for (var i = 0; i < keys.length; i++) {
+                var inst = instances[keys[i]];
+                var store = inst && inst._Store;
+                if (
+                    store &&
+                    ((store.configuredForwarders &&
+                        typeof store.configuredForwarders.indexOf ===
+                            'function' &&
+                        store.configuredForwarders.indexOf(self) !== -1) ||
+                        (store.activeForwarders &&
+                            typeof store.activeForwarders.indexOf ===
+                                'function' &&
+                            store.activeForwarders.indexOf(self) !== -1))
+                ) {
+                    return inst;
+                }
+            }
+        }
+        return typeof mp.getInstance === 'function' ? mp.getInstance() : mp;
+    }
+
+    function getCurrentUser() {
+        var instance = getOwnerInstance();
+        if (
+            instance &&
+            instance.Identity &&
+            typeof instance.Identity.getCurrentUser === 'function'
+        ) {
+            return instance.Identity.getCurrentUser();
+        }
+        return null;
+    }
+
+    function getCurrentMpid() {
+        var currentUser = getCurrentUser();
+        if (currentUser && typeof currentUser.getMPID === 'function') {
+            return currentUser.getMPID();
+        }
+        return null;
+    }
+
+    function isCurrentUserLoggedIn() {
+        var currentUser = getCurrentUser();
+        if (currentUser && typeof currentUser.isLoggedIn === 'function') {
+            return Boolean(currentUser.isLoggedIn());
+        }
+        return false;
+    }
+
+    function syncSessionTracking() {
+        var currentMpid = getCurrentMpid();
+        if (currentMpid !== null && currentMpid !== undefined) {
+            sessionMpid = currentMpid;
+        }
+        if (isCurrentUserLoggedIn()) {
+            sessionWasLoggedIn = true;
+            legacyLogoutHandled = false;
+        }
+    }
+
+    function hasLoggedInUserDeparted() {
+        var currentMpid = getCurrentMpid();
+        var mpidSwitched =
+            sessionMpid !== null &&
+            currentMpid !== null &&
+            currentMpid !== undefined &&
+            currentMpid !== sessionMpid;
+        return sessionWasLoggedIn && mpidSwitched;
+    }
+
+    function hasCoreLogoutHook() {
+        var instance = getOwnerInstance();
+        var forwarders = instance && instance._Forwarders;
+        return Boolean(forwarders && typeof forwarders._lt === 'function');
+    }
+
+    function beforeLegacyInit() {
+        legacyLogoutHandled = false;
+        if (logoutPhaseState || inLegacyInit) {
+            return null;
+        }
+        if (isShutdownPending) {
+            inLegacyInit = true;
+            shutdownIntercom(false);
+            return { departed: true };
+        }
+        if (!isInitialized || !hasLoggedInUserDeparted()) {
+            return null;
+        }
+        inLegacyInit = true;
+        shutdownIntercom(false);
+        return { departed: true };
+    }
+
+    function afterLegacyInit(state, initFailed) {
+        try {
+            if (!state || !state.departed) {
+                return;
+            }
+            var instance = getOwnerInstance();
+            var store = instance && instance._Store;
+            var active = store && store.activeForwarders;
+            var idx =
+                active && typeof active.indexOf === 'function'
+                    ? active.indexOf(self)
+                    : -1;
+            if (isShutdownPending || initFailed) {
+                if (idx !== -1) {
+                    active.splice(idx, 1);
+                }
+                if (!isShutdownPending) {
+                    self.initialized = false;
+                }
+                return;
+            }
+            if (idx === -1) {
+                self.initialized = false;
+                return;
+            }
+            if (store && store.isEnabled === false) {
+                active.splice(idx, 1);
+                self.initialized = false;
+                return;
+            }
+            var rebootResult = rebootIntercom();
+            if (
+                rebootResult ===
+                'Successfully called logout on forwarder: ' + name
+            ) {
+                legacyLogoutHandled = true;
+            } else {
+                active.splice(idx, 1);
+                self.initialized = false;
+            }
+        } finally {
+            inLegacyInit = false;
+        }
+    }
+
+    function attachLegacyInitHook() {
+        var instance = getOwnerInstance();
+        var forwarders = instance && instance._Forwarders;
+        if (
+            !forwarders ||
+            typeof forwarders._lt === 'function' ||
+            typeof forwarders.initForwarders !== 'function'
+        ) {
+            return;
+        }
+        if (!forwarders._intercomLegacyHooks) {
+            var originalInitForwarders = forwarders.initForwarders;
+            var hooks = [];
+            forwarders._intercomLegacyHooks = hooks;
+            forwarders.initForwarders = function() {
+                var states = [];
+                var i;
+                var failed = false;
+                for (i = 0; i < hooks.length; i++) {
+                    states.push(hooks[i].before());
+                }
+                try {
+                    return originalInitForwarders.apply(this, arguments);
+                } catch (e) {
+                    failed = true;
+                    throw e;
+                } finally {
+                    for (i = 0; i < hooks.length; i++) {
+                        if (states[i]) {
+                            hooks[i].after(states[i], failed);
+                        }
+                    }
+                }
+            };
+        }
+        if (legacyHookTarget !== forwarders) {
+            forwarders._intercomLegacyHooks.push({
+                before: beforeLegacyInit,
+                after: afterLegacyInit,
+            });
+            legacyHookTarget = forwarders;
+        }
+    }
 
     function initForwarder(settings, service, testMode) {
         forwarderSettings = settings;
@@ -84,6 +286,13 @@ var constructor = function() {
 
             bootIntercom();
             isInitialized = true;
+            isShutdownPending = false;
+            legacyLogoutHandled = false;
+            logoutRebooted = false;
+            logoutPhaseState = 0;
+            sessionMpid = getCurrentMpid();
+            sessionWasLoggedIn = isCurrentUserLoggedIn();
+            attachLegacyInitHook();
             return 'Successfully initialized: ' + name;
         } catch (e) {
             return "Can't initialize forwarder: " + name + ': ' + e;
@@ -91,7 +300,7 @@ var constructor = function() {
     }
 
     function bootIntercom() {
-        var appid = forwarderSettings.appid;
+        var appid = forwarderSettings && forwarderSettings.appid;
         if (!appid) {
             return "Can't boot forwarder: " + name + ', appid is not defined';
         }
@@ -112,7 +321,7 @@ var constructor = function() {
     function processEvent(event) {
         var reportEvent = false;
 
-        if (!isInitialized) {
+        if (!isInitialized || isShutdownPending) {
             return "Can't send to forwarder: " + name + ', not initialized';
         }
 
@@ -135,7 +344,7 @@ var constructor = function() {
     }
 
     function logEvent(event) {
-        if (!isInitialized) {
+        if (!isInitialized || isShutdownPending) {
             return (
                 "Can't log event on forwarder: " + name + ', not initialized'
             );
@@ -160,7 +369,7 @@ var constructor = function() {
     }
 
     function setUserAttribute(key, value) {
-        if (!isInitialized) {
+        if (!isInitialized || isShutdownPending) {
             return (
                 "Can't set user identity on forwarder: " +
                 name +
@@ -179,7 +388,7 @@ var constructor = function() {
     }
 
     function setUserIdentity(id, type) {
-        if (!isInitialized) {
+        if (!isInitialized || isShutdownPending) {
             return (
                 "Can't call setUserIdentity on forwarder: " +
                 name +
@@ -205,6 +414,20 @@ var constructor = function() {
             return;
         }
 
+        // Legacy @mparticle/web-sdk 3.x cores invoke setUserIdentity before
+        // onLogoutComplete. Detect a logged-in user departure (MPID change)
+        // on legacy cores only so the previous Intercom session is shut down
+        // before applying incoming identities.
+        if (!hasCoreLogoutHook() && hasLoggedInUserDeparted()) {
+            var legacyTeardownResult = shutdownIntercom(true);
+            if (
+                legacyTeardownResult !==
+                'Successfully called logout on forwarder: ' + name
+            ) {
+                return legacyTeardownResult;
+            }
+        }
+
         var obj = createObject(key, id);
 
         try {
@@ -212,13 +435,218 @@ var constructor = function() {
         } catch (e) {
             return "Can't call identify on forwarder: " + name + ': ' + e;
         }
+        syncSessionTracking();
         return 'Successfully called update on forwarder: ' + name;
+    }
+
+    function rebootIntercom() {
+        if (isShutdownPending) {
+            return "Can't boot forwarder: " + name + ', shutdown pending';
+        }
+
+        var bootResult = bootIntercom();
+        if (bootResult !== 'Successfully booted: ' + name) {
+            isInitialized = false;
+            return bootResult;
+        }
+
+        isInitialized = true;
+        sessionMpid = getCurrentMpid();
+        sessionWasLoggedIn = isCurrentUserLoggedIn();
+        return 'Successfully called logout on forwarder: ' + name;
+    }
+
+    function shutdownIntercom(shouldReboot) {
+        if (!isInitialized && !isShutdownPending) {
+            return (
+                "Can't call logout on forwarder: " + name + ', not initialized'
+            );
+        }
+
+        try {
+            window.Intercom('shutdown');
+        } catch (e) {
+            isShutdownPending = true;
+            return "Can't call logout on forwarder: " + name + ': ' + e;
+        }
+
+        isShutdownPending = false;
+        isInitialized = false;
+        legacyLogoutHandled = false;
+        sessionMpid = null;
+        sessionWasLoggedIn = false;
+
+        if (shouldReboot) {
+            return rebootIntercom();
+        }
+
+        return 'Successfully called logout on forwarder: ' + name;
+    }
+
+    function onLogoutPhase(phase, store) {
+        var active = (store && store.activeForwarders) || [];
+        var idx =
+            typeof active.indexOf === 'function' ? active.indexOf(self) : -1;
+        var isOptedOut = Boolean(store && store.isEnabled === false);
+
+        if (phase === 0) {
+            if (!self.initialized && logoutPhaseState !== 1) {
+                return false;
+            }
+            if (idx !== -1) {
+                active.splice(idx, 1);
+            }
+            var teardownOk =
+                shutdownIntercom(false) ===
+                'Successfully called logout on forwarder: ' + name;
+            logoutPhaseState = teardownOk ? 2 : 3;
+            return true;
+        }
+
+        if (phase === 1) {
+            if (logoutPhaseState !== 2 && logoutPhaseState !== 3) {
+                return false;
+            }
+            if (
+                logoutPhaseState === 2 &&
+                idx !== -1 &&
+                !isOptedOut &&
+                rebootIntercom() ===
+                    'Successfully called logout on forwarder: ' + name
+            ) {
+                logoutRebooted = true;
+                logoutPhaseState = 0;
+            } else {
+                if (idx !== -1) {
+                    active.splice(idx, 1);
+                }
+                if (logoutPhaseState === 2) {
+                    self.initialized = false;
+                }
+                logoutPhaseState =
+                    logoutPhaseState === 3 ? 1 : isOptedOut ? 5 : 0;
+            }
+            return true;
+        }
+
+        if (phase === 2) {
+            logoutRebooted = false;
+            if (logoutPhaseState === 2) {
+                self.initialized = false;
+            }
+            if (logoutPhaseState === 3) {
+                logoutPhaseState = 1;
+            } else if (logoutPhaseState && !(logoutPhaseState & 1)) {
+                logoutPhaseState = 0;
+            }
+            return false;
+        }
+
+        if (phase === 3) {
+            if (!logoutPhaseState) {
+                return true;
+            }
+            if (
+                logoutPhaseState === 3 ||
+                (logoutPhaseState === 5 && isOptedOut)
+            ) {
+                return false;
+            }
+            if (logoutPhaseState === 1) {
+                var retryOk =
+                    shutdownIntercom(false) ===
+                    'Successfully called logout on forwarder: ' + name;
+                if (!retryOk) {
+                    return false;
+                }
+                self.initialized = false;
+                if (isOptedOut) {
+                    logoutPhaseState = 5;
+                    return false;
+                }
+            }
+            if (logoutPhaseState & 1) {
+                logoutPhaseState = 0;
+            }
+            return true;
+        }
+
+        if (phase === 4) {
+            return !(logoutPhaseState & 1);
+        }
+
+        return false;
+    }
+
+    function onLogoutComplete(user, filteredUserIdentities) {
+        if (legacyLogoutHandled || logoutRebooted) {
+            legacyLogoutHandled = false;
+            logoutRebooted = false;
+            return 'Successfully called logout on forwarder: ' + name;
+        }
+        var teardownResult = shutdownIntercom(true);
+        if (
+            teardownResult !==
+            'Successfully called logout on forwarder: ' + name
+        ) {
+            return teardownResult;
+        }
+
+        var rawIdentities = null;
+        if (filteredUserIdentities) {
+            rawIdentities = filteredUserIdentities;
+        } else if (user && typeof user.getUserIdentities === 'function') {
+            rawIdentities = user.getUserIdentities();
+        }
+
+        var identities = rawIdentities;
+        if (rawIdentities && rawIdentities.userIdentities) {
+            identities = rawIdentities.userIdentities;
+        }
+
+        var firstIdentityError = null;
+        if (identities && window.mParticle && window.mParticle.IdentityType) {
+            var identityResult;
+            var successMsg = 'Successfully called update on forwarder: ' + name;
+            if (identities.customerid) {
+                identityResult = setUserIdentity(
+                    identities.customerid,
+                    window.mParticle.IdentityType.CustomerId
+                );
+                if (identityResult && identityResult !== successMsg) {
+                    firstIdentityError = identityResult;
+                }
+            }
+            if (identities.email) {
+                identityResult = setUserIdentity(
+                    identities.email,
+                    window.mParticle.IdentityType.Email
+                );
+                if (
+                    identityResult &&
+                    identityResult !== successMsg &&
+                    !firstIdentityError
+                ) {
+                    firstIdentityError = identityResult;
+                }
+            }
+        }
+
+        if (firstIdentityError) {
+            return firstIdentityError;
+        }
+
+        return 'Successfully called logout on forwarder: ' + name;
     }
 
     this.init = initForwarder;
     this.process = processEvent;
     this.setUserAttribute = setUserAttribute;
     this.setUserIdentity = setUserIdentity;
+    this.onLogoutComplete = onLogoutComplete;
+    this._lt = onLogoutPhase;
+    this._onLogoutTeardown = shutdownIntercom;
+    this._onLogoutReboot = rebootIntercom;
 };
 
 function getId() {

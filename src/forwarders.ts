@@ -228,6 +228,23 @@ export default function Forwarders(
     const self = this;
     const initGeneration = ++forwardersInitGeneration;
     let initPassGeneration = 0;
+
+    function callLogout(f: any, p: number): any {
+        try {
+            return f._lt ? f._lt(p, mpInstance._Store) : p > 2;
+        } catch (e) {
+            mpInstance.Logger.error(e as any);
+        }
+    }
+
+    (this as any)._lt = function(p: number): number {
+        return (mpInstance._Store.configuredForwarders || []).filter(function(
+            f: any
+        ) {
+            return callLogout(f, p);
+        }).length;
+    };
+
     this.forwarderStatsUploader = new APIClient(
         mpInstance,
         kitBlocker
@@ -288,6 +305,9 @@ export default function Forwarders(
             const filteredForwarders = mpInstance._Store.configuredForwarders.filter(
                 function(forwarder) {
                     const f = forwarder as any;
+                    if (!callLogout(f, 3)) {
+                        return false;
+                    }
                     const wasActive =
                         previouslyActiveForwarders.indexOf(forwarder) !== -1;
                     const wasConsentActive =
@@ -485,7 +505,10 @@ export default function Forwarders(
                 const currentUser = mpInstance.Identity.getCurrentUser();
                 const rebuiltForwarders = mpInstance._Store.configuredForwarders.filter(
                     function(forwarder) {
-                        if (!forwarder.initialized) {
+                        if (
+                            !forwarder.initialized ||
+                            !callLogout(forwarder, 4)
+                        ) {
                             return false;
                         }
                         if (
