@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [3.44.1] - 2026-12-16
+
+### Fixed
+
+- Block placement dispatch after consent revocation or opt-out
+
+### Changed
+
+- Bump semver from 5.7.2 to 5.7.3 in the security group across 1 directory
+- Bump the minor-and-patch group across 1 directory with 8 updates
+- Publish V3 to npm from the GitHub Release only
+
 ## [3.44.0] - 2026-12-15
 
 ### Added
