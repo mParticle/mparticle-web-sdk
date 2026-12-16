@@ -6,6 +6,10 @@ import {
   dispatchPreselect,
   isReadableFormEmailChange,
 } from '../../src/preselection/preselection';
+import {
+  getPendingPreselect,
+  setPendingPreselect,
+} from '../../src/preselection/pendingPreselectStorage';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -50,6 +54,7 @@ describe('Rokt consent privacy mapping', () => {
   const originalGetInstance = mp.getInstance;
   const originalIdentity = mp.Identity;
   const originalRokt = mp.Rokt;
+  const originalGetActiveForwarders = mp._getActiveForwarders;
 
   // Core builds a new user wrapper on every getCurrentUser call.
   const currentUser = () => ({
@@ -89,6 +94,7 @@ describe('Rokt consent privacy mapping', () => {
     onSetUserAttribute = () => {};
     mp.Rokt = { launcherOptions: {} };
     mp.Identity = { getCurrentUser: currentUser };
+    mp._getActiveForwarders = () => [kit];
     useManager();
     launcher = { setPrivacyControl: vi.fn(), selectPlacements: vi.fn(() => ({})) };
   });
@@ -97,6 +103,7 @@ describe('Rokt consent privacy mapping', () => {
     mp.getInstance = originalGetInstance;
     mp.Identity = originalIdentity;
     mp.Rokt = originalRokt;
+    mp._getActiveForwarders = originalGetActiveForwarders;
     setDevicePersistenceDisabled(false);
     localStorage.clear();
     sessionStorage.clear();
@@ -813,5 +820,1629 @@ describe('Rokt consent privacy mapping', () => {
     } finally {
       (window as any).Rokt = originalRoktGlobal;
     }
+  });
+
+  describe('consent and opt-out gates on selectPlacements', () => {
+    const marketingConsentRules = () => ({
+      includeOnMatch: true,
+      values: [
+        {
+          consentPurpose: String(mp.generateHash('1marketing')),
+          hasConsented: true,
+        },
+      ],
+    });
+
+    it('dispatches selectPlacements when removed from activeForwarders by a non-consent filter while consent allows', () => {
+      consent.marketing = { Consented: true };
+      initKit();
+      kit.launcher = launcher;
+      kit.filteringConsentRuleValues = marketingConsentRules();
+      mp._getActiveForwarders = () => [];
+
+      const result = kit.selectPlacements({ attributes: { email: 'user@example.com' } });
+
+      expect(result).toBeDefined();
+      expect(launcher.selectPlacements).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns an empty selection immediately when consent rules disallow forwarding', async () => {
+      consent.marketing = { Consented: false };
+      initKit();
+      kit.launcher = launcher;
+      kit.filteringConsentRuleValues = marketingConsentRules();
+
+      const result = kit.selectPlacements({ attributes: { email: 'user@example.com' } });
+
+      expect(typeof result.close).toBe('function');
+      await expect(result.getPlacements()).resolves.toEqual([]);
+      expect(launcher.selectPlacements).not.toHaveBeenCalled();
+    });
+
+    it('delegates consent evaluation to core _Consent.isEnabledForUserConsent when available', async () => {
+      const isEnabledForUserConsent = vi.fn(() => false);
+      initKit();
+      kit.launcher = launcher;
+      kit.filteringConsentRuleValues = marketingConsentRules();
+      mp.getInstance = () => ({
+        _CookieConsentManager: manager,
+        _Store: { isEnabled: true },
+        _Consent: { isEnabledForUserConsent },
+        setIntegrationAttribute: () => {},
+      });
+
+      const result = kit.selectPlacements({ attributes: { email: 'user@example.com' } });
+
+      expect(isEnabledForUserConsent).toHaveBeenCalledTimes(1);
+      await expect(result.getPlacements()).resolves.toEqual([]);
+      expect(launcher.selectPlacements).not.toHaveBeenCalled();
+    });
+
+    it('returns an empty selection immediately when opt-out disables the store', async () => {
+      initKit();
+      kit.launcher = launcher;
+      mp.getInstance = () => ({
+        _CookieConsentManager: manager,
+        _Store: { isEnabled: false },
+        setIntegrationAttribute: () => {},
+      });
+
+      const result = kit.selectPlacements({ attributes: { email: 'user@example.com' } });
+
+      await expect(result.getPlacements()).resolves.toEqual([]);
+      expect(launcher.selectPlacements).not.toHaveBeenCalled();
+    });
+
+    it('reads opt-out from the owning named instance rather than the default instance', async () => {
+      initKit();
+      kit.launcher = launcher;
+      kit._mpInstanceName = 'named_instance';
+      mp.getInstance = (name?: string) => ({
+        _CookieConsentManager: manager,
+        _Store: { isEnabled: name !== 'named_instance' },
+        setIntegrationAttribute: () => {},
+      });
+
+      const result = kit.selectPlacements({ attributes: { email: 'user@example.com' } });
+
+      await expect(result.getPlacements()).resolves.toEqual([]);
+      expect(launcher.selectPlacements).not.toHaveBeenCalled();
+    });
+
+    it('waits on workspace search and dispatches when consent and opt-out stay allowed', async () => {
+      consent.marketing = { Consented: true };
+      initKit();
+      kit.launcher = launcher;
+      kit.filteringConsentRuleValues = marketingConsentRules();
+      let finish: () => void;
+      kit._workspaceSearchInFlightPromise = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+
+      const placement = kit.selectPlacements({ attributes: { email: 'user@example.com' } });
+      expect(placement).toBeInstanceOf(Promise);
+
+      let settled = false;
+      (placement as Promise<unknown>).then(() => {
+        settled = true;
+      });
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      expect(launcher.selectPlacements).not.toHaveBeenCalled();
+
+      finish!();
+      const result = await placement;
+
+      expect(settled).toBe(true);
+      expect(result).toBeDefined();
+      expect(launcher.selectPlacements).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns an empty selection if consent is revoked while waiting on workspace search', async () => {
+      consent.marketing = { Consented: true };
+      initKit();
+      kit.launcher = launcher;
+      kit.filteringConsentRuleValues = marketingConsentRules();
+      let finish: () => void;
+      kit._workspaceSearchInFlightPromise = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+
+      const placement = kit.selectPlacements({ attributes: { email: 'user@example.com' } });
+      expect(placement).toBeInstanceOf(Promise);
+
+      let settled = false;
+      (placement as Promise<unknown>).then(() => {
+        settled = true;
+      });
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      expect(launcher.selectPlacements).not.toHaveBeenCalled();
+
+      consent.marketing = { Consented: false };
+      await Promise.resolve();
+      expect(settled).toBe(false);
+
+      finish!();
+      const result = await placement;
+
+      expect(settled).toBe(true);
+      await expect(result.getPlacements()).resolves.toEqual([]);
+      expect(launcher.selectPlacements).not.toHaveBeenCalled();
+    });
+
+    it('returns undefined when a waiting call switches to a different unconsented user', async () => {
+      consent.marketing = { Consented: true };
+      initKit();
+      kit.launcher = launcher;
+      kit.filteringConsentRuleValues = marketingConsentRules();
+      let finish: () => void;
+      kit._workspaceSearchInFlightPromise = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+
+      const placement = kit.selectPlacements({ attributes: { email: 'user@example.com' } });
+      expect(placement).toBeInstanceOf(Promise);
+
+      mpid = '456';
+      consent.marketing = { Consented: false };
+      finish!();
+      const result = await placement;
+
+      expect(result).toBeUndefined();
+      expect(launcher.selectPlacements).not.toHaveBeenCalled();
+    });
+
+    it('returns an empty selection if opt-out is set while waiting on workspace search', async () => {
+      initKit();
+      kit.launcher = launcher;
+      let finish: () => void;
+      kit._workspaceSearchInFlightPromise = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+
+      const placement = kit.selectPlacements({ attributes: { email: 'user@example.com' } });
+      expect(placement).toBeInstanceOf(Promise);
+
+      let settled = false;
+      (placement as Promise<unknown>).then(() => {
+        settled = true;
+      });
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      expect(launcher.selectPlacements).not.toHaveBeenCalled();
+
+      mp.getInstance = () => ({
+        _CookieConsentManager: manager,
+        _Store: { isEnabled: false },
+        setIntegrationAttribute: () => {},
+      });
+      await Promise.resolve();
+      expect(settled).toBe(false);
+
+      finish!();
+      const result = await placement;
+
+      expect(settled).toBe(true);
+      await expect(result.getPlacements()).resolves.toEqual([]);
+      expect(launcher.selectPlacements).not.toHaveBeenCalled();
+    });
+
+    it('cancels any scheduled preselect dispatch on setOptOut(true)', () => {
+      vi.useFakeTimers();
+      try {
+        initKit();
+        const dispatchCallback = vi.fn();
+        kit._preselectState.dispatchTimer = setTimeout(dispatchCallback, 1000);
+        kit._preselectState.scheduledDispatch = {
+          event: { EventDataType: 3, EventName: 'page view', EventAttributes: {} },
+          pathname: '/checkout',
+          heldAt: Date.now(),
+          heldForUserId: '123',
+        };
+
+        const result = kit.setOptOut(true);
+
+        expect(result).toBe('Successfully set opt out for forwarder: Rokt');
+        expect(kit._preselectState.dispatchTimer).toBeUndefined();
+        expect(kit._preselectState.scheduledDispatch).toBeUndefined();
+
+        vi.advanceTimersByTime(2000);
+        expect(dispatchCallback).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('clears pending preselect dispatches on setOptOut(true)', () => {
+      initKit();
+      kit._preselectState.pending = [
+        {
+          event: { EventDataType: 3, EventName: 'page view', EventAttributes: {} },
+          pathname: '/checkout',
+        },
+      ];
+
+      kit.setOptOut(true);
+
+      expect(kit._preselectState.pending).toEqual([]);
+    });
+
+    it('does not fall back to the default instance user when a named instance has no current user', async () => {
+      consent.marketing = { Consented: true };
+      initKit();
+      kit.launcher = launcher;
+      kit._mpInstanceName = 'named_instance';
+      kit.filteringConsentRuleValues = marketingConsentRules();
+      mp.getInstance = (name?: string) => ({
+        _CookieConsentManager: manager,
+        _Store: { isEnabled: true },
+        Identity: {
+          getCurrentUser: () => (name === 'named_instance' ? null : currentUser()),
+        },
+        setIntegrationAttribute: () => {},
+      });
+
+      const result = kit.selectPlacements({ attributes: { email: 'user@example.com' } });
+
+      await expect(result.getPlacements()).resolves.toEqual([]);
+      expect(launcher.selectPlacements).not.toHaveBeenCalled();
+    });
+
+    it('fails closed when a non-default named instance cannot be resolved', async () => {
+      initKit();
+      kit.launcher = launcher;
+      kit._mpInstanceName = 'missing_instance';
+      mp.getInstance = (name?: string) => (name === 'missing_instance' ? null : { _Store: { isEnabled: true } });
+
+      const result = kit.selectPlacements({ attributes: { email: 'user@example.com' } });
+
+      await expect(result.getPlacements()).resolves.toEqual([]);
+      expect(launcher.selectPlacements).not.toHaveBeenCalled();
+    });
+
+    it('scopes isForwardingAllowed to the owning named instance store and active forwarders', () => {
+      initKit();
+      kit._mpInstanceName = 'named_instance';
+      mp._getActiveForwarders = () => [kit];
+      mp.getInstance = (name?: string) =>
+        name === 'named_instance'
+          ? {
+              _CookieConsentManager: manager,
+              _Store: { isEnabled: true, activeForwarders: [] },
+              setIntegrationAttribute: () => {},
+            }
+          : {
+              _CookieConsentManager: manager,
+              _Store: { isEnabled: true, activeForwarders: [kit] },
+              setIntegrationAttribute: () => {},
+            };
+
+      expect((kit as any).isForwardingAllowed()).toBe(false);
+    });
+
+    it('drops selectPlacements under consent rules when filteredUser MPID disagrees with currentUser MPID', async () => {
+      consent.marketing = { Consented: true };
+      initKit();
+      kit.launcher = launcher;
+      kit.filteringConsentRuleValues = marketingConsentRules();
+      kit.filters = {
+        filteredUser: {
+          getMPID: () => 'stale-mpid-A',
+          getUserIdentities: () => ({ userIdentities: { email: 'a@example.com' } }),
+        },
+      };
+
+      const result = kit.selectPlacements({ attributes: { email: 'b@example.com' } });
+
+      await expect(result.getPlacements()).resolves.toEqual([]);
+      expect(launcher.selectPlacements).not.toHaveBeenCalled();
+    });
+
+    it('drops a placement waiting on workspace search if setOptOut(true) then setOptOut(false) occurs during the wait', async () => {
+      initKit();
+      kit.launcher = launcher;
+      let finish: () => void;
+      kit._workspaceSearchInFlightPromise = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+
+      const placement = kit.selectPlacements({ attributes: { email: 'user@example.com' } });
+      expect(placement).toBeInstanceOf(Promise);
+
+      kit.setOptOut(true);
+      kit.setOptOut(false);
+
+      finish!();
+      const result = await placement;
+
+      await expect(result.getPlacements()).resolves.toEqual([]);
+      expect(launcher.selectPlacements).not.toHaveBeenCalled();
+    });
+
+    it('allows a waiting placement when a same-user identity modify completes during workspace search under consent rules even if login state clears', async () => {
+      consent.marketing = { Consented: true };
+      let loggedIn = true;
+      const currentUser = {
+        getMPID: () => 'mpid-1',
+        isLoggedIn: () => loggedIn,
+        getAllUserAttributes: () => ({}),
+        getUserIdentities: () => ({ userIdentities: { email: 'user@example.com' } }),
+        getConsentState: () => ({
+          getGDPRConsentState: () => consent,
+          getCCPAConsentState: () => null,
+        }),
+      };
+      initKit();
+      kit.launcher = launcher;
+      kit.filteringConsentRuleValues = marketingConsentRules();
+      const store = { isEnabled: true, identityCallInFlight: false };
+      mp.Identity.getCurrentUser = () => currentUser;
+      mp.getInstance = () => ({
+        _CookieConsentManager: manager,
+        _Store: store,
+        Identity: { getCurrentUser: () => currentUser },
+        setIntegrationAttribute: () => {},
+      });
+      let finish: () => void;
+      kit._workspaceSearchInFlightPromise = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+
+      const placement = kit.selectPlacements({ attributes: { email: 'user@example.com' } });
+      store.identityCallInFlight = true;
+      loggedIn = false;
+      kit.onModifyComplete(currentUser, {});
+      kit.onUserIdentified(currentUser);
+      store.identityCallInFlight = false;
+
+      finish!();
+      await placement;
+
+      expect(launcher.selectPlacements).toHaveBeenCalledTimes(1);
+    });
+
+    it('drops a waiting placement when logout clears login state during workspace search even with the same MPID', async () => {
+      consent.marketing = { Consented: true };
+      let loggedIn = true;
+      const currentUser = {
+        getMPID: () => 'mpid-1',
+        isLoggedIn: () => loggedIn,
+        getAllUserAttributes: () => ({}),
+        getUserIdentities: () => ({ userIdentities: { email: 'user@example.com' } }),
+        getConsentState: () => ({
+          getGDPRConsentState: () => consent,
+          getCCPAConsentState: () => null,
+        }),
+      };
+      initKit();
+      kit.launcher = launcher;
+      kit.filteringConsentRuleValues = marketingConsentRules();
+      const store = { isEnabled: true, identityCallInFlight: false };
+      mp.Identity.getCurrentUser = () => currentUser;
+      mp.getInstance = () => ({
+        _CookieConsentManager: manager,
+        _Store: store,
+        Identity: { getCurrentUser: () => currentUser },
+        setIntegrationAttribute: () => {},
+      });
+      let finish: () => void;
+      kit._workspaceSearchInFlightPromise = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+
+      const placement = kit.selectPlacements({ attributes: { email: 'user@example.com' } });
+      loggedIn = false;
+      kit.onLogoutComplete(currentUser, {});
+
+      finish!();
+      const result = await placement;
+
+      expect(result).toBeUndefined();
+      expect(launcher.selectPlacements).not.toHaveBeenCalled();
+    });
+
+    it('resyncs a latched opt-out on launcher attach when core has already opted back in', async () => {
+      initKit();
+      kit.setOptOut(true);
+      expect((kit as any)._isOptedOut).toBe(true);
+      const setOptOutSpy = vi.spyOn(kit, 'setOptOut');
+      const attachKit = vi.fn();
+      const roktManager = {
+        _isOptedOut: () => false,
+        filters: {
+          userAttributeFilters: [],
+          filteredUser: {
+            getMPID: () => 'mpid-1',
+            getAllUserAttributes: () => ({}),
+            getUserIdentities: () => ({ userIdentities: {} }),
+          },
+        },
+        attachKit,
+      };
+      mp.getInstance = () => ({
+        _CookieConsentManager: manager,
+        _Store: { isEnabled: true },
+        _RoktManager: roktManager,
+        setIntegrationAttribute: () => {},
+      });
+
+      (kit as any).initRoktLauncher(launcher);
+      expect(setOptOutSpy).toHaveBeenCalledWith(false);
+      expect((kit as any)._isOptedOut).toBe(false);
+      expect(attachKit).toHaveBeenCalledWith(kit);
+
+      // Remove core opt-out hooks so isInstanceOptedOut must read the kit's own _isOptedOut latch.
+      mp.getInstance = () => ({
+        _CookieConsentManager: manager,
+        setIntegrationAttribute: () => {},
+      });
+      await kit.selectPlacements({ attributes: { email: 'user@example.com' } });
+      expect(launcher.selectPlacements).toHaveBeenCalledTimes(1);
+    });
+
+    it('resyncs a latched opt-out on launcher attach using _Store.isEnabled when older core lacks _isOptedOut', async () => {
+      initKit();
+      kit.setOptOut(true);
+      expect((kit as any)._isOptedOut).toBe(true);
+      const setOptOutSpy = vi.spyOn(kit, 'setOptOut');
+      const attachKit = vi.fn();
+      const roktManager = {
+        filters: {
+          userAttributeFilters: [],
+          filteredUser: {
+            getMPID: () => 'mpid-1',
+            getAllUserAttributes: () => ({}),
+            getUserIdentities: () => ({ userIdentities: {} }),
+          },
+        },
+        attachKit,
+      };
+      mp.getInstance = () => ({
+        _CookieConsentManager: manager,
+        _Store: { isEnabled: true },
+        _RoktManager: roktManager,
+        setIntegrationAttribute: () => {},
+      });
+
+      (kit as any).initRoktLauncher(launcher);
+      expect(setOptOutSpy).toHaveBeenCalledWith(false);
+      expect((kit as any)._isOptedOut).toBe(false);
+      expect(attachKit).toHaveBeenCalledWith(kit);
+
+      // Remove _Store so isInstanceOptedOut falls back to the kit's own _isOptedOut latch.
+      mp.getInstance = () => ({
+        _CookieConsentManager: manager,
+        setIntegrationAttribute: () => {},
+      });
+      await kit.selectPlacements({ attributes: { email: 'user@example.com' } });
+      expect(launcher.selectPlacements).toHaveBeenCalledTimes(1);
+    });
+
+    it('resyncs the kit latch to opted-out on launcher attach when core is opted out', async () => {
+      initKit();
+      expect((kit as any)._isOptedOut).toBe(false);
+      const setOptOutSpy = vi.spyOn(kit, 'setOptOut');
+      const attachKit = vi.fn();
+      const roktManager = {
+        _isOptedOut: () => true,
+        filters: {
+          userAttributeFilters: [],
+          filteredUser: {
+            getMPID: () => 'mpid-1',
+            getAllUserAttributes: () => ({}),
+            getUserIdentities: () => ({ userIdentities: {} }),
+          },
+        },
+        attachKit,
+      };
+      mp.getInstance = () => ({
+        _CookieConsentManager: manager,
+        _Store: { isEnabled: false },
+        _RoktManager: roktManager,
+        setIntegrationAttribute: () => {},
+      });
+
+      (kit as any).initRoktLauncher(launcher);
+      expect(setOptOutSpy).toHaveBeenCalledWith(true);
+      expect((kit as any)._isOptedOut).toBe(true);
+      expect(attachKit).toHaveBeenCalledWith(kit);
+
+      // Remove core opt-out hooks so isInstanceOptedOut must rely on the resynced kit latch.
+      mp.getInstance = () => ({
+        _CookieConsentManager: manager,
+        setIntegrationAttribute: () => {},
+      });
+      const result = await kit.selectPlacements({ attributes: { email: 'user@example.com' } });
+      await expect((result as any)?.getPlacements()).resolves.toEqual([]);
+      expect(launcher.selectPlacements).not.toHaveBeenCalled();
+    });
+
+    it('skips workspace search on launcher attach when consent is already disallowed', () => {
+      consent.marketing = { Consented: false };
+      initKit();
+      kit.filteringConsentRuleValues = marketingConsentRules();
+      const searchSpy = vi.spyOn(kit, 'search');
+      const roktManager = {
+        _isOptedOut: () => false,
+        filters: {
+          userAttributeFilters: [],
+          filteredUser: {
+            getMPID: () => 'mpid-1',
+            getAllUserAttributes: () => ({}),
+            getUserIdentities: () => ({ userIdentities: { email: 'user@example.com' } }),
+          },
+        },
+        attachKit: vi.fn(),
+      };
+      mp.getInstance = () => ({
+        _CookieConsentManager: manager,
+        _Store: { isEnabled: true },
+        _RoktManager: roktManager,
+        Identity: {
+          getCurrentUser: () => ({
+            getMPID: () => 'mpid-1',
+            getConsentState: () => ({
+              getGDPRConsentState: () => consent,
+              getCCPAConsentState: () => null,
+            }),
+          }),
+        },
+        setIntegrationAttribute: () => {},
+      });
+
+      (kit as any).initRoktLauncher(launcher);
+      expect(searchSpy).not.toHaveBeenCalled();
+    });
+
+    it('restarts workspace search on setOptOut(false) when launcher attached during opt-out', () => {
+      initKit();
+      let optedOut = true;
+      const searchSpy = vi.spyOn(kit, 'search');
+      const filteredUser = {
+        getMPID: () => 'mpid-1',
+        getAllUserAttributes: () => ({}),
+        getUserIdentities: () => ({ userIdentities: { email: 'user@example.com' } }),
+      };
+      const roktManager = {
+        _isOptedOut: () => optedOut,
+        filters: {
+          userAttributeFilters: [],
+          filteredUser,
+        },
+        attachKit: vi.fn(),
+      };
+      mp.getInstance = () => ({
+        _CookieConsentManager: manager,
+        _Store: { isEnabled: !optedOut },
+        _RoktManager: roktManager,
+        Identity: { getCurrentUser: () => filteredUser },
+        setIntegrationAttribute: () => {},
+      });
+
+      (kit as any).initRoktLauncher(launcher);
+      expect(searchSpy).not.toHaveBeenCalled();
+
+      optedOut = false;
+      kit.setOptOut(false);
+      expect(searchSpy).toHaveBeenCalledTimes(1);
+      expect(searchSpy).toHaveBeenCalledWith(filteredUser);
+    });
+
+    it('restarts workspace search on selectPlacements when consent is granted after attach without an identity or opt-in callback', async () => {
+      consent.marketing = { Consented: false };
+      initKit();
+      kit.filteringConsentRuleValues = marketingConsentRules();
+      const searchSpy = vi.spyOn(kit, 'search');
+      const filteredUser = {
+        getMPID: () => 'mpid-1',
+        getAllUserAttributes: () => ({}),
+        getUserIdentities: () => ({ userIdentities: { email: 'user@example.com' } }),
+      };
+      const roktManager = {
+        _isOptedOut: () => false,
+        filters: { userAttributeFilters: [], filteredUser },
+        attachKit: vi.fn(),
+      };
+      mp.getInstance = () => ({
+        _CookieConsentManager: manager,
+        _Store: { isEnabled: true },
+        _RoktManager: roktManager,
+        Identity: {
+          getCurrentUser: () => ({
+            getMPID: () => 'mpid-1',
+            getConsentState: () => ({
+              getGDPRConsentState: () => consent,
+              getCCPAConsentState: () => null,
+            }),
+          }),
+        },
+        setIntegrationAttribute: () => {},
+      });
+
+      (kit as any).initRoktLauncher(launcher);
+      expect(searchSpy).not.toHaveBeenCalled();
+
+      consent.marketing = { Consented: true };
+      await kit.selectPlacements({ attributes: { email: 'user@example.com' } });
+      expect(searchSpy).toHaveBeenCalledTimes(1);
+      expect(searchSpy).toHaveBeenCalledWith(filteredUser);
+    });
+
+    it('does not restart workspace search with a stale prior filteredUser on opt-in after an identity switch', () => {
+      initKit();
+      let optedOut = true;
+      let activeMpid = 'mpid-a';
+      const searchSpy = vi.spyOn(kit, 'search');
+      const userA = {
+        getMPID: () => 'mpid-a',
+        getAllUserAttributes: () => ({}),
+        getUserIdentities: () => ({ userIdentities: { email: 'a@example.com' } }),
+      };
+      const roktManager = {
+        _isOptedOut: () => optedOut,
+        filters: { userAttributeFilters: [], filteredUser: userA },
+        attachKit: vi.fn(),
+      };
+      mp.getInstance = () => ({
+        _CookieConsentManager: manager,
+        _Store: { isEnabled: !optedOut },
+        _RoktManager: roktManager,
+        Identity: {
+          getCurrentUser: () => ({ getMPID: () => activeMpid }),
+        },
+        setIntegrationAttribute: () => {},
+      });
+
+      (kit as any).initRoktLauncher(launcher);
+      activeMpid = 'mpid-b';
+      optedOut = false;
+      kit.setOptOut(false);
+      expect(searchSpy).not.toHaveBeenCalled();
+    });
+
+    it('uses the owning named instance Identity.search instead of global mParticle.Identity.search', async () => {
+      initKit();
+      kit._mpInstanceName = 'named_instance';
+      kit._workspaceIdSyncApiKey = 'ws-key';
+      const globalSearch = vi.fn();
+      const namedSearch = vi.fn((_apiKey, _identities, cb) => cb({ httpCode: 200 }));
+      mp.Identity = { ...mp.Identity, search: globalSearch };
+      mp.getInstance = (name?: string) =>
+        name === 'named_instance'
+          ? {
+              _CookieConsentManager: manager,
+              _Store: { isEnabled: true },
+              Identity: { search: namedSearch },
+              setIntegrationAttribute: () => {},
+            }
+          : { _CookieConsentManager: manager, _Store: { isEnabled: true }, setIntegrationAttribute: () => {} };
+
+      await (kit as any).search({
+        getMPID: () => 'mpid-1',
+        getUserIdentities: () => ({ userIdentities: { email: 'user@example.com' } }),
+      });
+
+      expect(namedSearch).toHaveBeenCalledTimes(1);
+      expect(globalSearch).not.toHaveBeenCalled();
+      expect((kit as any).userIdentifiedInWorkspace).toBe(true);
+    });
+
+    it('permits explicit selectPlacements on an already-attached kit with older core once _Store.isEnabled is true', async () => {
+      initKit();
+      kit.launcher = launcher;
+      kit.setOptOut(true);
+      mp.getInstance = () => ({
+        _CookieConsentManager: manager,
+        _Store: { isEnabled: true },
+        setIntegrationAttribute: () => {},
+      });
+
+      await kit.selectPlacements({ attributes: { email: 'user@example.com' } });
+      expect(launcher.selectPlacements).toHaveBeenCalledTimes(1);
+    });
+
+    it('refreshes cached user attributes and clears workspace match when filteredUser changes MPID without onUserIdentified', async () => {
+      const userA = {
+        getMPID: () => 'mpid-a',
+        getAllUserAttributes: () => ({ tier: 'secret-a', shared: 'from-a' }),
+        getUserIdentities: () => ({ userIdentities: { email: 'a@example.com' } }),
+      };
+      const userB = {
+        getMPID: () => 'mpid-b',
+        getAllUserAttributes: () => ({ shared: 'from-b' }),
+        getUserIdentities: () => ({ userIdentities: { email: 'b@example.com' } }),
+      };
+      mp.Identity.getCurrentUser = () => userA;
+      initKit();
+      kit.launcher = launcher;
+      kit.userAttributes = { tier: 'secret-a', shared: 'from-a' };
+      kit.onUserIdentified(userA);
+      (kit as any).userIdentifiedInWorkspace = true;
+
+      mp.Identity.getCurrentUser = () => userB;
+      kit.filters = { filteredUser: userB, userAttributeFilters: [] };
+
+      await kit.selectPlacements({ attributes: { email: 'b@example.com' } });
+
+      expect(launcher.selectPlacements).toHaveBeenCalledTimes(1);
+      const sentAttributes = launcher.selectPlacements.mock.calls[0][0].attributes;
+      expect(sentAttributes.tier).toBeUndefined();
+      expect(sentAttributes.shared).toBe('from-b');
+      expect((kit as any).userIdentifiedInWorkspace).toBe(false);
+    });
+
+    it('clears an attach-time workspace match for user A when filteredUser switches to user B before any identity callback', async () => {
+      const userA = {
+        getMPID: () => 'mpid-a',
+        getAllUserAttributes: () => ({}),
+        getUserIdentities: () => ({ userIdentities: { email: 'a@example.com' } }),
+      };
+      const userB = {
+        getMPID: () => 'mpid-b',
+        getAllUserAttributes: () => ({}),
+        getUserIdentities: () => ({ userIdentities: { email: 'b@example.com' } }),
+      };
+      initKit();
+      kit._workspaceIdSyncApiKey = 'ws-key';
+      const namedSearch = vi.fn((_apiKey, _identities, cb) => cb({ httpCode: 200 }));
+      const roktManager = {
+        _isOptedOut: () => false,
+        filters: { userAttributeFilters: [], filteredUser: userA },
+        attachKit: vi.fn(),
+      };
+      const store = { isEnabled: true };
+      mp.getInstance = () => ({
+        _CookieConsentManager: manager,
+        _Store: store,
+        _RoktManager: roktManager,
+        Identity: { search: namedSearch, getCurrentUser: () => userA },
+        setIntegrationAttribute: () => {},
+      });
+
+      (kit as any).initRoktLauncher(launcher);
+      await (kit as any)._workspaceSearchInFlightPromise;
+      expect((kit as any).userIdentifiedInWorkspace).toBe(true);
+
+      roktManager.filters.filteredUser = userB;
+      mp.Identity.getCurrentUser = () => userB;
+      await kit.selectPlacements({ attributes: { email: 'b@example.com' } });
+      expect((kit as any).userIdentifiedInWorkspace).toBe(false);
+    });
+
+    it('scopes Optimizely enrichment to the owning named instance active forwarders', () => {
+      const originalOptimizely = (window as any).optimizely;
+      try {
+        (window as any).optimizely = {
+          get: () => ({
+            getActiveExperimentIds: () => ['exp1'],
+            getVariationMap: () => ({ exp1: { id: 'var1' } }),
+          }),
+        };
+        initKit({ onboardingExpProvider: 'Optimizely' });
+        kit._mpInstanceName = 'named_instance';
+        mp._getActiveForwarders = () => [{ name: 'Optimizely' }];
+        mp.getInstance = (name?: string) =>
+          name === 'named_instance'
+            ? {
+                _CookieConsentManager: manager,
+                _Store: { isEnabled: true, activeForwarders: [kit] },
+                setIntegrationAttribute: () => {},
+              }
+            : {
+                _CookieConsentManager: manager,
+                _Store: { isEnabled: true, activeForwarders: [{ name: 'Optimizely' }] },
+                setIntegrationAttribute: () => {},
+              };
+
+        expect((kit as any).fetchOptimizely()).toEqual({});
+      } finally {
+        (window as any).optimizely = originalOptimizely;
+      }
+    });
+
+    it('writes and reads local session attributes through the owning named instance RoktManager', () => {
+      const defaultSetLsa = vi.fn();
+      const namedSetLsa = vi.fn();
+      const namedGetLsa = vi.fn(() => ({ checkout_flag: true }));
+      mp.Rokt = {
+        launcherOptions: {},
+        setLocalSessionAttribute: defaultSetLsa,
+        getLocalSessionAttributes: () => ({}),
+      };
+      mp.getInstance = (name?: string) =>
+        name === 'named_instance'
+          ? {
+              _CookieConsentManager: manager,
+              _Store: { isEnabled: true, activeForwarders: [kit] },
+              _RoktManager: {
+                launcherOptions: {},
+                setLocalSessionAttribute: namedSetLsa,
+                getLocalSessionAttributes: namedGetLsa,
+              },
+              setIntegrationAttribute: () => {},
+            }
+          : {
+              _CookieConsentManager: manager,
+              _Store: { isEnabled: true, activeForwarders: [] },
+              setIntegrationAttribute: () => {},
+            };
+      kit._mpInstanceName = 'named_instance';
+      initKit({
+        placementEventMapping: JSON.stringify([
+          { jsmap: String(mp.generateHash('40checkout')), value: 'checkout_flag' },
+        ]),
+      });
+      kit.isInitialized = true;
+      kit.launcher = launcher;
+
+      kit.process({ EventDataType: 4, EventCategory: 0, EventName: 'checkout', EventAttributes: {} });
+
+      expect(namedSetLsa).toHaveBeenCalledWith('checkout_flag', true);
+      expect(defaultSetLsa).not.toHaveBeenCalled();
+      expect((kit as any).returnLocalSessionAttributes()).toEqual({ checkout_flag: true });
+    });
+
+    it('reads session and device IDs from the owning named instance rather than the default instance', () => {
+      const originalSessionManager = mp.sessionManager;
+      const originalGetDeviceId = mp.getDeviceId;
+      try {
+        mp.sessionManager = { getSession: () => 'default-session' };
+        mp.getDeviceId = () => 'default-device';
+        mp.getInstance = (name?: string) =>
+          name === 'named_instance'
+            ? {
+                _CookieConsentManager: manager,
+                _Store: { isEnabled: true, activeForwarders: [kit] },
+                _SessionManager: { getSessionId: () => 'named-session' },
+                getDeviceId: () => 'named-device',
+                setIntegrationAttribute: () => {},
+              }
+            : {
+                _CookieConsentManager: manager,
+                _Store: { isEnabled: true, activeForwarders: [] },
+                _SessionManager: { getSessionId: () => 'default-session' },
+                getDeviceId: () => 'default-device',
+                setIntegrationAttribute: () => {},
+              };
+        initKit();
+        kit._mpInstanceName = 'named_instance';
+
+        expect((kit as any).readMpSessionId()).toBe('named-session');
+        expect((kit as any).readMpDeviceId()).toBe('named-device');
+      } finally {
+        mp.sessionManager = originalSessionManager;
+        mp.getDeviceId = originalGetDeviceId;
+      }
+    });
+
+    it('routes selectPlacements completion events to the owning named instance', () => {
+      const originalLogEvent = mp.logEvent;
+      const defaultLogEvent = vi.fn();
+      const namedLogEvent = vi.fn();
+      try {
+        mp.logEvent = defaultLogEvent;
+        mp.getInstance = (name?: string) =>
+          name === 'named_instance'
+            ? {
+                _CookieConsentManager: manager,
+                _Store: { isEnabled: true, activeForwarders: [kit] },
+                logEvent: namedLogEvent,
+                setIntegrationAttribute: () => {},
+              }
+            : {
+                _CookieConsentManager: manager,
+                _Store: { isEnabled: true, activeForwarders: [] },
+                logEvent: defaultLogEvent,
+                setIntegrationAttribute: () => {},
+              };
+        initKit();
+        kit._mpInstanceName = 'named_instance';
+
+        (kit as any).logSelectPlacementsEvent({ tier: 'gold' });
+        expect(namedLogEvent).toHaveBeenCalledTimes(1);
+        expect(defaultLogEvent).not.toHaveBeenCalled();
+      } finally {
+        mp.logEvent = originalLogEvent;
+      }
+    });
+
+    it('keeps fresh workspace search valid on onUserIdentified and invalidates stale search on logout or anonymous user', async () => {
+      const callbacks: Array<(res: { httpCode: number }) => void> = [];
+      const searchMock = vi.fn((_key: string, _ids: any, cb: (res: { httpCode: number }) => void) => {
+        callbacks.push(cb);
+      });
+      let activeUser: any;
+      mp.getInstance = () => ({
+        _CookieConsentManager: manager,
+        _Store: { isEnabled: true, activeForwarders: [kit] },
+        Identity: {
+          getCurrentUser: () => activeUser,
+          search: searchMock,
+        },
+        setIntegrationAttribute: () => {},
+      });
+      initKit({ workspaceIdSyncApiKey: 'ws-key' });
+      kit.launcher = launcher;
+
+      const userA = {
+        getMPID: () => 'mpid-a',
+        getAllUserAttributes: () => ({}),
+        getUserIdentities: () => ({ userIdentities: { email: 'a@example.com' } }),
+        getConsentState: () => ({ getGDPRConsentState: () => consent }),
+      };
+      activeUser = userA;
+
+      kit.onUserIdentified(userA as any);
+      expect(searchMock).toHaveBeenCalledTimes(1);
+      // Re-identifying with identical identities preserves the in-flight search.
+      kit.onUserIdentified(userA as any);
+      expect(searchMock).toHaveBeenCalledTimes(1);
+      callbacks[0]({ httpCode: 200 });
+      await Promise.resolve();
+      expect(kit.userIdentifiedInWorkspace).toBe(true);
+
+      // Start a new search for user B, then logout before it resolves.
+      const userB = {
+        getMPID: () => 'mpid-b',
+        getAllUserAttributes: () => ({}),
+        getUserIdentities: () => ({ userIdentities: { email: 'b@example.com' } }),
+        getConsentState: () => ({ getGDPRConsentState: () => consent }),
+      };
+      activeUser = userB;
+      kit.onUserIdentified(userB as any);
+      expect(searchMock).toHaveBeenCalledTimes(2);
+      kit.onLogoutComplete({
+        getMPID: () => 'mpid-anon',
+        getAllUserAttributes: () => ({}),
+        getUserIdentities: () => ({ userIdentities: {} }),
+        getConsentState: () => ({ getGDPRConsentState: () => consent }),
+      } as any, {});
+      callbacks[1]({ httpCode: 200 });
+      await Promise.resolve();
+      expect(kit.userIdentifiedInWorkspace).toBe(false);
+
+      // Start a search for user C, then identify an anonymous user before it resolves.
+      const userC = {
+        getMPID: () => 'mpid-c',
+        getAllUserAttributes: () => ({}),
+        getUserIdentities: () => ({ userIdentities: { email: 'c@example.com' } }),
+        getConsentState: () => ({ getGDPRConsentState: () => consent }),
+      };
+      activeUser = userC;
+      kit.onUserIdentified(userC as any);
+      expect(searchMock).toHaveBeenCalledTimes(3);
+      const anonUser = {
+        getMPID: () => 'mpid-anon-2',
+        getAllUserAttributes: () => ({}),
+        getUserIdentities: () => ({ userIdentities: {} }),
+        getConsentState: () => ({ getGDPRConsentState: () => consent }),
+      };
+      activeUser = anonUser;
+      kit.onUserIdentified(anonUser as any);
+      callbacks[2]({ httpCode: 200 });
+      await Promise.resolve();
+      expect(kit.userIdentifiedInWorkspace).toBe(false);
+    });
+
+    it('prefers RoktManager._getConsentRules() over stale kit filteringConsentRuleValues after re-init', async () => {
+      consent.marketing = { Consented: false };
+      let managerRules: any = null;
+      mp.getInstance = () => ({
+        _CookieConsentManager: manager,
+        _Store: { isEnabled: true, activeForwarders: [kit] },
+        _RoktManager: { _getConsentRules: () => managerRules },
+        setIntegrationAttribute: () => {},
+      });
+      initKit();
+      kit.launcher = launcher;
+      // Stale rules still sitting on an old attached kit instance
+      kit.filteringConsentRuleValues = marketingConsentRules();
+
+      // Manager cleared consent rules on re-init (returns null) -> allowed
+      kit.selectPlacements({ attributes: { email: 'user@example.com' } });
+      expect(launcher.selectPlacements).toHaveBeenCalledTimes(1);
+
+      // Manager applies stricter consent rules while kit still has no rules -> blocked
+      kit.filteringConsentRuleValues = undefined;
+      managerRules = marketingConsentRules();
+      const blocked = kit.selectPlacements({ attributes: { email: 'user@example.com' } });
+      await expect(blocked.getPlacements()).resolves.toEqual([]);
+      expect(launcher.selectPlacements).toHaveBeenCalledTimes(1);
+    });
+
+    it('drops a workspace-search waiting placement when consent is revoked and re-granted during the wait', async () => {
+      consent.marketing = { Consented: true };
+      initKit();
+      kit.filteringConsentRuleValues = marketingConsentRules();
+      kit.launcher = launcher;
+      let finishSearch: () => void;
+      kit._workspaceSearchInFlightPromise = new Promise<void>((resolve) => {
+        finishSearch = resolve;
+      });
+
+      const pending = kit.selectPlacements({ attributes: { email: 'user@example.com' } });
+      expect(pending).toBeInstanceOf(Promise);
+
+      // Consent is revoked while waiting, then granted again before search finishes.
+      consent.marketing = { Consented: false };
+      kit.onConsentRevoked();
+      consent.marketing = { Consented: true };
+
+      finishSearch!();
+      const result = await pending;
+      await expect(result.getPlacements()).resolves.toEqual([]);
+      expect(launcher.selectPlacements).not.toHaveBeenCalled();
+    });
+
+    it('preserves newer filtered profile values for stale keys, drops removed keys, caches fresh keys, and strips _staleAttrKeys', () => {
+      consent.marketing = { Consented: true };
+      initKit();
+      kit.launcher = launcher;
+      kit.filters = {
+        ...kit.filters,
+        filteredUser: {
+          getMPID: () => 'mpid-1',
+          getAllUserAttributes: () => ({ checkoutTag: 'order-newest-profile', tier: 'gold' }),
+          getUserIdentities: () => ({ userIdentities: { email: 'user@example.com' } }),
+          getConsentState: () => ({ getGDPRConsentState: () => consent }),
+        },
+      };
+      kit.userAttributes = { checkoutTag: 'order-stale-cache', removedAttr: 'old-removed', tier: 'gold' };
+
+      kit.selectPlacements({
+        _staleAttrKeys: ['checkouttag', 'removedattr'],
+        attributes: {
+          email: 'user@example.com',
+          checkoutTag: 'order-old',
+          removedAttr: 'order-removed-old',
+          promo: 'spring',
+        },
+      });
+
+      expect(kit.userAttributes).toEqual({
+        email: 'user@example.com',
+        checkoutTag: 'order-newest-profile',
+        tier: 'gold',
+        promo: 'spring',
+      });
+      expect(launcher.selectPlacements).toHaveBeenCalledTimes(1);
+      const forwarded = launcher.selectPlacements.mock.calls[0][0];
+      expect(forwarded._staleAttrKeys).toBeUndefined();
+      expect(forwarded.attributes.checkoutTag).toBe('order-old');
+    });
+
+    it('immediately ends workspace-search and launcher-recreation waits on consent withdrawal and permits fresh work after grant', async () => {
+      consent.marketing = { Consented: true };
+      initKit();
+      kit.filteringConsentRuleValues = marketingConsentRules();
+      kit.launcher = launcher;
+
+      // 1. Workspace search wait ends immediately on consent withdrawal without waiting for search settlement.
+      kit._workspaceSearchInFlightPromise = new Promise<void>(() => {});
+      const pendingSearchWait = kit.selectPlacements({ attributes: { email: 'user@example.com' } });
+      expect(pendingSearchWait).toBeInstanceOf(Promise);
+
+      consent.marketing = { Consented: false };
+      kit.onConsentRevoked();
+      const searchWaitResult = await pendingSearchWait;
+      await expect(searchWaitResult.getPlacements()).resolves.toEqual([]);
+      expect(launcher.selectPlacements).not.toHaveBeenCalled();
+
+      // 2. Launcher recreation wait also ends immediately on consent withdrawal; later grant permits fresh work only.
+      let resolveRecreate: (() => void) | undefined;
+      kit.recreateLauncherIfTerminated = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveRecreate = resolve;
+          }),
+      );
+      consent.marketing = { Consented: true };
+      const pendingRecreateWait = kit.selectPlacements({ attributes: { email: 'user@example.com' } });
+      consent.marketing = { Consented: false };
+      kit.onConsentRevoked();
+      consent.marketing = { Consented: true };
+
+      const recreateWaitResult = await pendingRecreateWait;
+      await expect(recreateWaitResult.getPlacements()).resolves.toEqual([]);
+      resolveRecreate!();
+      await Promise.resolve();
+      expect(launcher.selectPlacements).not.toHaveBeenCalled();
+
+      // Fresh call after grant succeeds.
+      kit.recreateLauncherIfTerminated = vi.fn(() => undefined);
+      kit.selectPlacements({ attributes: { email: 'user@example.com', orderId: 'fresh-after-grant' } });
+      expect(launcher.selectPlacements).toHaveBeenCalledTimes(1);
+      expect(launcher.selectPlacements.mock.calls[0][0].attributes.orderId).toBe('fresh-after-grant');
+    });
+
+    it('ends both workspace-search and launcher-recreation waits on explicit logout even when identity snapshot is unchanged', async () => {
+      consent.marketing = { Consented: true };
+      const loggedOutUser = {
+        getMPID: () => 'mpid-same',
+        isLoggedIn: () => false,
+        getAllUserAttributes: () => ({}),
+        getUserIdentities: () => ({ userIdentities: { email: 'same@example.com' } }),
+        getConsentState: () => ({
+          getGDPRConsentState: () => consent,
+          getCCPAConsentState: () => null,
+        }),
+      };
+      initKit();
+      kit.launcher = launcher;
+      kit.filteringConsentRuleValues = marketingConsentRules();
+      mp.Identity.getCurrentUser = () => loggedOutUser;
+      mp.getInstance = () => ({
+        _CookieConsentManager: manager,
+        _Store: { isEnabled: true, identityCallInFlight: false },
+        Identity: { getCurrentUser: () => loggedOutUser },
+        setIntegrationAttribute: () => {},
+      });
+
+      // 1. Workspace search wait ends on explicit logout even though mpid, loggedIn=false, and email are unchanged.
+      kit._workspaceSearchInFlightPromise = new Promise<void>(() => {});
+      const pendingSearch = kit.selectPlacements({ attributes: { email: 'same@example.com' } });
+      kit.onLogoutComplete(loggedOutUser, {});
+      await expect((await pendingSearch)!.getPlacements()).resolves.toEqual([]);
+      expect(launcher.selectPlacements).not.toHaveBeenCalled();
+
+      // 2. Launcher recreation wait also ends on explicit logout with unchanged snapshot.
+      kit.recreateLauncherIfTerminated = vi.fn(() => new Promise<void>(() => {}));
+      const pendingRecreate = kit.selectPlacements({ attributes: { email: 'same@example.com' } });
+      kit.onLogout();
+      await expect((await pendingRecreate)!.getPlacements()).resolves.toEqual([]);
+      expect(launcher.selectPlacements).not.toHaveBeenCalled();
+
+      // Fresh post-logout placement dispatches normally.
+      kit.recreateLauncherIfTerminated = vi.fn(() => undefined);
+      kit.selectPlacements({ attributes: { email: 'same@example.com', orderId: 'post-logout-fresh' } });
+      expect(launcher.selectPlacements).toHaveBeenCalledTimes(1);
+      expect(launcher.selectPlacements.mock.calls[0][0].attributes.orderId).toBe('post-logout-fresh');
+    });
+
+    it('reconciles kit userAttributes when a profile attribute is removed during workspace search wait', async () => {
+      consent.marketing = { Consented: true };
+      const liveAttrs: Record<string, string> = { orderId: 'order-1', tier: 'gold' };
+      const user = {
+        getMPID: () => 'mpid-1',
+        isLoggedIn: () => true,
+        getAllUserAttributes: () => ({ ...liveAttrs }),
+        getUserIdentities: () => ({ userIdentities: { email: 'user@example.com' } }),
+        getConsentState: () => ({ getGDPRConsentState: () => consent }),
+      };
+      initKit();
+      kit.launcher = launcher;
+      kit.filters = { ...kit.filters, filteredUser: user };
+      kit.userAttributes = { orderId: 'order-1', tier: 'gold' };
+      let finishSearch: () => void;
+      kit._workspaceSearchInFlightPromise = new Promise<void>((resolve) => {
+        finishSearch = resolve;
+      });
+
+      const pending = kit.selectPlacements({
+        attributes: { email: 'user@example.com', orderId: 'order-1', promo: 'fall' },
+      });
+      delete liveAttrs.orderId;
+      finishSearch!();
+      await pending;
+
+      expect(kit.userAttributes.orderId).toBeUndefined();
+      expect(kit.userAttributes.promo).toBe('fall');
+    });
+
+    it('keeps shared device persistence disabled when an unrestricted named kit initializes after a noFunctional default kit', () => {
+      const defaultManager = createManager({ noFunctional: true });
+      const namedManager = createManager({});
+      const namedKit: any = new mp.forwarder.constructor();
+      namedKit._mpInstanceName = 'named_instance';
+      namedKit.attachLauncher = vi.fn(() => Promise.resolve());
+
+      mp.getInstance = (name?: string) =>
+        name === 'named_instance'
+          ? { _CookieConsentManager: namedManager, setIntegrationAttribute: () => {} }
+          : { _CookieConsentManager: defaultManager, setIntegrationAttribute: () => {} };
+
+      initKit();
+      expect(isDevicePersistenceDisabled()).toBe(true);
+
+      namedKit.init({ accountId: '111111' }, null, true, null, {});
+      expect(isDevicePersistenceDisabled()).toBe(true);
+    });
+
+    it('skips writing roktSessionId when a named instance switches shoppers before selection.context.sessionId resolves', async () => {
+      const namedKit: any = new mp.forwarder.constructor();
+      namedKit._mpInstanceName = 'named_instance';
+      namedKit.attachLauncher = vi.fn(() => Promise.resolve());
+
+      const setIntegrationAttribute = vi.fn();
+      const shopperA = {
+        getMPID: () => 'mpid-a',
+        isLoggedIn: () => true,
+        getAllUserAttributes: () => ({}),
+        getUserIdentities: () => ({ userIdentities: { email: 'a@example.com' } }),
+        getConsentState: () => ({ getGDPRConsentState: () => ({ marketing: { Consented: true } }) }),
+      };
+      const shopperB = {
+        getMPID: () => 'mpid-b',
+        isLoggedIn: () => true,
+        getAllUserAttributes: () => ({}),
+        getUserIdentities: () => ({ userIdentities: { email: 'b@example.com' } }),
+        getConsentState: () => ({ getGDPRConsentState: () => ({ marketing: { Consented: true } }) }),
+      };
+      let activeNamedUser = shopperA;
+      const logEvent = vi.fn();
+      const namedInstance = {
+        _CookieConsentManager: createManager({}),
+        _Store: { isEnabled: true, activeForwarders: [namedKit] },
+        _RoktManager: { isCheckoutIntentLive: () => true },
+        Identity: { getCurrentUser: () => activeNamedUser },
+        setIntegrationAttribute,
+        logEvent,
+      };
+      mp.getInstance = (name?: string) => (name === 'named_instance' ? namedInstance : undefined);
+
+      const sessionResolvers: Array<(id: string) => void> = [];
+      const eventHandlers: Array<Record<string, Array<(event?: any) => void>>> = [];
+      const namedLauncher = {
+        setPrivacyControl: vi.fn(),
+        selectPlacements: vi.fn(() => {
+          const handlers: Record<string, Array<(event?: any) => void>> = {};
+          eventHandlers.push(handlers);
+          return Promise.resolve({
+            close: () => {},
+            getPlacements: () => Promise.resolve([]),
+            on: (eventName: string) => ({
+              subscribe: (cb: (event?: any) => void) => {
+                (handlers[eventName] = handlers[eventName] || []).push(cb);
+              },
+            }),
+            context: {
+              sessionId: new Promise<string>((resolve) => {
+                sessionResolvers.push(resolve);
+              }),
+            },
+          });
+        }),
+      };
+
+      namedKit.init({ accountId: '111111' }, null, true, null, {});
+      namedKit.launcher = namedLauncher;
+      namedKit.filters = { ...namedKit.filters, filteredUser: shopperA };
+
+      // Same-shopper control proves the named-instance write path registers and writes roktSessionId.
+      await namedKit.selectPlacements({ attributes: { email: 'a@example.com' } });
+      expect(namedLauncher.selectPlacements).toHaveBeenCalledTimes(1);
+      sessionResolvers[0]!('rokt-session-same-shopper');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(setIntegrationAttribute).toHaveBeenCalledTimes(1);
+      expect(setIntegrationAttribute).toHaveBeenCalledWith(181, { roktSessionId: 'rokt-session-same-shopper' });
+
+      // Shopper switch before sessionId resolves must not write shopper A's ID onto shopper B.
+      setIntegrationAttribute.mockClear();
+      await namedKit.selectPlacements({ attributes: { email: 'a@example.com' } });
+      expect(namedLauncher.selectPlacements).toHaveBeenCalledTimes(2);
+      activeNamedUser = shopperB;
+      sessionResolvers[1]!('rokt-session-shopper-a');
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(setIntegrationAttribute).not.toHaveBeenCalled();
+      logEvent.mockClear();
+      expect(eventHandlers[1]?.PLACEMENT_CLOSED?.length).toBeGreaterThan(0);
+      eventHandlers[1]!.PLACEMENT_CLOSED!.forEach((cb) => cb({ placement: { id: 'p-switch' } }));
+      expect(logEvent).not.toHaveBeenCalled();
+
+      // Opt-out + opt-in before sessionId resolves must also ignore the invalidated selection's ID.
+      activeNamedUser = shopperA;
+      namedKit.filters = { ...namedKit.filters, filteredUser: shopperA };
+      await namedKit.selectPlacements({ attributes: { email: 'a@example.com' } });
+      namedKit.setOptOut(true);
+      namedKit.setOptOut(false);
+      sessionResolvers[2]!('rokt-session-after-opt-out');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(setIntegrationAttribute).not.toHaveBeenCalled();
+
+      // Guest shopper whose background identify resolves to a known profile keeps both
+      // roktSessionId persistence and placement click logging.
+      const anonShopper = {
+        getMPID: () => 'mpid-anon',
+        isLoggedIn: () => false,
+        getAllUserAttributes: () => ({}),
+        getUserIdentities: () => ({ userIdentities: {} }),
+        getConsentState: () => ({ getGDPRConsentState: () => ({ marketing: { Consented: true } }) }),
+      };
+      activeNamedUser = anonShopper;
+      namedKit.filters = { ...namedKit.filters, filteredUser: anonShopper };
+      await namedKit.selectPlacements({ attributes: { email: 'b@example.com' } });
+      activeNamedUser = shopperB;
+      sessionResolvers[3]!('rokt-session-anon-to-known');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(setIntegrationAttribute).toHaveBeenCalledWith(181, { roktSessionId: 'rokt-session-anon-to-known' });
+      logEvent.mockClear();
+      expect(eventHandlers[3]?.PLACEMENT_CLOSED?.length).toBeGreaterThan(0);
+      eventHandlers[3]!.PLACEMENT_CLOSED!.forEach((cb) => cb({ placement: { id: 'p-guest' } }));
+      expect(logEvent).toHaveBeenCalledTimes(1);
+
+      // Guest placement sent for one email followed by login to a different account (without logout)
+      // must block both roktSessionId persistence and click logging.
+      setIntegrationAttribute.mockClear();
+      activeNamedUser = anonShopper;
+      namedKit.filters = { ...namedKit.filters, filteredUser: anonShopper };
+      await namedKit.selectPlacements({ attributes: { email: 'a@example.com' } });
+      activeNamedUser = shopperB;
+      sessionResolvers[4]!('rokt-session-anon-wrong-email');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(setIntegrationAttribute).not.toHaveBeenCalled();
+      logEvent.mockClear();
+      expect(eventHandlers[4]?.PLACEMENT_CLOSED?.length).toBeGreaterThan(0);
+      eventHandlers[4]!.PLACEMENT_CLOSED!.forEach((cb) => cb({ placement: { id: 'p-wrong-email' } }));
+      expect(logEvent).not.toHaveBeenCalled();
+
+      // Explicit logout from a guest shopper still blocks both roktSessionId persistence and click logging.
+      setIntegrationAttribute.mockClear();
+      activeNamedUser = anonShopper;
+      namedKit.filters = { ...namedKit.filters, filteredUser: anonShopper };
+      await namedKit.selectPlacements({ attributes: {} });
+      namedKit.onLogout();
+      activeNamedUser = shopperB;
+      sessionResolvers[5]!('rokt-session-anon-logout');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(setIntegrationAttribute).not.toHaveBeenCalled();
+      logEvent.mockClear();
+      expect(eventHandlers[5]?.PLACEMENT_CLOSED?.length).toBeGreaterThan(0);
+      eventHandlers[5]!.PLACEMENT_CLOSED!.forEach((cb) => cb({ placement: { id: 'p-logout' } }));
+      expect(logEvent).not.toHaveBeenCalled();
+
+      // Guest passing both email and emailsha256 without a configured hashed-email identity mapping
+      // keeps roktSessionId persistence and click logging when background identify switches to that email.
+      setIntegrationAttribute.mockClear();
+      activeNamedUser = anonShopper;
+      namedKit.filters = { ...namedKit.filters, filteredUser: anonShopper };
+      await namedKit.selectPlacements({ attributes: { email: 'b@example.com', emailsha256: 'hash-b' } });
+      activeNamedUser = shopperB;
+      sessionResolvers[6]!('rokt-session-anon-unmapped-hash');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(setIntegrationAttribute).toHaveBeenCalledWith(181, { roktSessionId: 'rokt-session-anon-unmapped-hash' });
+      logEvent.mockClear();
+      expect(eventHandlers[6]?.PLACEMENT_CLOSED?.length).toBeGreaterThan(0);
+      eventHandlers[6]!.PLACEMENT_CLOSED!.forEach((cb) => cb({ placement: { id: 'p-unmapped-hash' } }));
+      expect(logEvent).toHaveBeenCalledTimes(1);
+
+      // Identified-but-not-logged-in shopper passing a different email keeps roktSessionId persistence
+      // and click logging when background identify moves to that email's user.
+      const identifiedShopperA = {
+        getMPID: () => 'mpid-ident-a',
+        isLoggedIn: () => false,
+        getAllUserAttributes: () => ({}),
+        getUserIdentities: () => ({ userIdentities: { email: 'a@example.com' } }),
+        getConsentState: () => ({ getGDPRConsentState: () => ({ marketing: { Consented: true } }) }),
+      };
+      setIntegrationAttribute.mockClear();
+      activeNamedUser = identifiedShopperA;
+      namedKit.filters = { ...namedKit.filters, filteredUser: identifiedShopperA };
+      await namedKit.selectPlacements({ attributes: { email: 'b@example.com' } });
+      activeNamedUser = shopperB;
+      sessionResolvers[7]!('rokt-session-ident-email-switch');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(setIntegrationAttribute).toHaveBeenCalledWith(181, { roktSessionId: 'rokt-session-ident-email-switch' });
+      logEvent.mockClear();
+      expect(eventHandlers[7]?.PLACEMENT_CLOSED?.length).toBeGreaterThan(0);
+      eventHandlers[7]!.PLACEMENT_CLOSED!.forEach((cb) => cb({ placement: { id: 'p-ident-switch' } }));
+      expect(logEvent).toHaveBeenCalledTimes(1);
+    });
+
+    it('persists roktSessionId immediately during in-flight same-shopper identify and after HTTP 400 logout, while skipping after explicit or implicit logout', async () => {
+      const namedKit: any = new mp.forwarder.constructor();
+      namedKit._mpInstanceName = 'named_instance';
+      namedKit.attachLauncher = vi.fn(() => Promise.resolve());
+
+      const callOrder: string[] = [];
+      const setIntegrationAttribute = vi.fn((_id: number, attrs: Record<string, string>) => {
+        callOrder.push(`set:${attrs.roktSessionId}`);
+      });
+      const logEvent = vi.fn((eventName: string) => {
+        callOrder.push(`log:${eventName}`);
+      });
+
+      let loggedIn = true;
+      const shopperA = {
+        getMPID: () => 'mpid-a',
+        isLoggedIn: () => loggedIn,
+        getAllUserAttributes: () => ({}),
+        getUserIdentities: () => ({ userIdentities: { email: 'a@example.com' } }),
+        getConsentState: () => ({ getGDPRConsentState: () => ({ marketing: { Consented: true } }) }),
+      };
+      const store: any = { isEnabled: true, isInitialized: true, identityCallInFlight: false, activeForwarders: [namedKit] };
+      const namedInstance = {
+        _CookieConsentManager: createManager({}),
+        _Store: store,
+        Identity: { getCurrentUser: () => shopperA },
+        setIntegrationAttribute,
+        logEvent,
+      };
+      mp.getInstance = (name?: string) => (name === 'named_instance' ? namedInstance : undefined);
+
+      const sessionResolvers: Array<(id: string) => void> = [];
+      const namedLauncher = {
+        setPrivacyControl: vi.fn(),
+        selectPlacements: vi.fn(() =>
+          Promise.resolve({
+            close: () => {},
+            getPlacements: () => Promise.resolve([]),
+            context: {
+              sessionId: new Promise<string>((resolve) => {
+                sessionResolvers.push(resolve);
+              }),
+            },
+          }),
+        ),
+      };
+
+      namedKit.init({ accountId: '111111' }, null, true, null, {});
+      namedKit.launcher = namedLauncher;
+      namedKit.filters = { ...namedKit.filters, filteredUser: shopperA };
+
+      // 1. In-flight same-shopper identify (no core waiter set): persists session ID immediately before logging.
+      store.identityCallInFlight = true;
+      await namedKit.selectPlacements({ attributes: { email: 'a@example.com' } });
+      sessionResolvers[0]!('rokt-session-in-flight');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(callOrder).toEqual(['set:rokt-session-in-flight', 'log:selectPlacements']);
+
+      // 2. Same-shopper identify completes (loggedIn=true), then a later failed logout (HTTP 400)
+      // clears isLoggedIn without changing MPID or firing any identity callback: still persists.
+      store.identityCallInFlight = false;
+      setIntegrationAttribute.mockClear();
+      await namedKit.selectPlacements({ attributes: { email: 'a@example.com' } });
+      namedKit.onUserIdentified(shopperA);
+      loggedIn = false;
+      sessionResolvers[1]!('rokt-session-failed-logout');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(setIntegrationAttribute).toHaveBeenCalledWith(181, { roktSessionId: 'rokt-session-failed-logout' });
+
+      // 3. Implicit logout (completed non-modify identity callback cleared isLoggedIn on same MPID): skips persisting.
+      loggedIn = true;
+      setIntegrationAttribute.mockClear();
+      await namedKit.selectPlacements({ attributes: { email: 'a@example.com' } });
+      loggedIn = false;
+      namedKit.onUserIdentified(shopperA);
+      sessionResolvers[2]!('rokt-session-implicit-logout');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(setIntegrationAttribute).not.toHaveBeenCalled();
+
+      // 4. Explicit logout (onLogout incremented logoutGeneration on same MPID): skips persisting.
+      loggedIn = true;
+      setIntegrationAttribute.mockClear();
+      await namedKit.selectPlacements({ attributes: { email: 'a@example.com' } });
+      namedKit.onLogout();
+      sessionResolvers[3]!('rokt-session-explicit-logout');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(setIntegrationAttribute).not.toHaveBeenCalled();
+    });
+
+    it('clears a restricted instance disabled owner once reinitialization without the Rokt kit completes', () => {
+      const restrictedManager = createManager({ noFunctional: true });
+      const unrestrictedManager = createManager({});
+      const namedManager = createManager({});
+      const namedKit: any = new mp.forwarder.constructor();
+      namedKit._mpInstanceName = 'named_instance';
+      namedKit.attachLauncher = vi.fn(() => Promise.resolve());
+
+      let defaultManager = restrictedManager;
+      let defaultStore: any = { id: 'store-1', configurationLoaded: true, isInitialized: true };
+      const defaultRoktManager: any = { kit: null, store: defaultStore };
+      mp.getInstance = (name?: string) =>
+        name === 'named_instance'
+          ? { _CookieConsentManager: namedManager, _Store: { id: 'named-store', configurationLoaded: true, isInitialized: true }, setIntegrationAttribute: () => {} }
+          : { _CookieConsentManager: defaultManager, _Store: defaultStore, _RoktManager: defaultRoktManager, setIntegrationAttribute: () => {} };
+
+      initKit();
+      defaultRoktManager.kit = kit;
+      namedKit.init({ accountId: '111111' }, null, true, null, {});
+      expect(isDevicePersistenceDisabled()).toBe(true);
+
+      // Mid-reinit (config fetch still pending before completeSDKInitialization runs _detach) keeps the storage block.
+      defaultManager = createManager({ noFunctional: true });
+      defaultStore = { id: 'store-2', configurationLoaded: false, isInitialized: false };
+      expect(isDevicePersistenceDisabled()).toBe(true);
+
+      // Once completeSDKInitialization detaches RoktManager without a Rokt kit, release the stale owner even if
+      // noFunctional remains true or startup identify has not completed (isInitialized === false).
+      defaultStore = { id: 'store-2', configurationLoaded: true, isInitialized: false };
+      defaultRoktManager.kit = null;
+      defaultRoktManager.store = defaultStore;
+      expect(isDevicePersistenceDisabled()).toBe(false);
+
+      // Verify onDetach also explicitly clears disabled ownership for an active kit.
+      defaultManager = restrictedManager;
+      defaultStore = { id: 'store-3', configurationLoaded: true, isInitialized: true };
+      defaultRoktManager.store = defaultStore;
+      initKit();
+      defaultRoktManager.kit = kit;
+      expect(isDevicePersistenceDisabled()).toBe(true);
+      (kit as any).onDetach();
+      expect(isDevicePersistenceDisabled()).toBe(false);
+
+      // Sanity check: unrestricted re-init also stays unlocked.
+      defaultManager = unrestrictedManager;
+      expect(isDevicePersistenceDisabled()).toBe(false);
+    });
+
+    it('ignores a stale workspace launcher resolving after the owning named instance switches workspaces', async () => {
+      const originalWindowRokt = (window as any).Rokt;
+      let resolveOldLauncher: ((val: unknown) => void) | undefined;
+      const createLauncher = vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveOldLauncher = resolve;
+          }),
+      );
+      (window as any).Rokt = { createLauncher, createLocalLauncher: vi.fn() };
+      try {
+        const oldKit: any = new mp.forwarder.constructor();
+        oldKit._mpInstanceName = 'named_instance';
+        const attachKit = vi.fn();
+        const oldStore = { id: 'ws-a', isEnabled: true };
+        const newStore = { id: 'ws-b', isEnabled: true };
+        const oldManager = createManager({});
+        const newManager = createManager({});
+        let activeStore = oldStore;
+        let activeManager = oldManager;
+        const roktManager = {
+          filters: { userAttributeFilters: [], filteredUser: null },
+          attachKit,
+        };
+        mp.getInstance = (name?: string) =>
+          name === 'named_instance'
+            ? {
+                _CookieConsentManager: activeManager,
+                _Store: activeStore,
+                _RoktManager: roktManager,
+                setIntegrationAttribute: () => {},
+              }
+            : undefined;
+
+        oldKit.init({ accountId: '111111' }, null, true, null, {});
+        expect(createLauncher).toHaveBeenCalledTimes(1);
+
+        // Switch workspace before the old launcher resolves.
+        activeStore = newStore;
+        activeManager = newManager;
+        const terminate = vi.fn().mockResolvedValue(undefined);
+        resolveOldLauncher!({ selectPlacements: vi.fn(), setPrivacyControl: vi.fn(), terminate });
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(attachKit).not.toHaveBeenCalled();
+        expect(terminate).toHaveBeenCalledTimes(1);
+        expect(oldKit.isInitialized).toBe(false);
+      } finally {
+        (window as any).Rokt = originalWindowRokt;
+      }
+    });
+
+    it('preserves persisted preselect records on onDetach while clearing them on onConsentRevoked', () => {
+      consent.marketing = { Consented: true };
+      initKit();
+      expect(
+        setPendingPreselect(kit.accountId, '/checkout', 'checkout', { email: 'user@example.com' }, 'mpid-1'),
+      ).toBe(true);
+
+      (kit as any).onDetach();
+      expect(getPendingPreselect(kit.accountId)).not.toBeNull();
+
+      kit.onConsentRevoked();
+      expect(getPendingPreselect(kit.accountId)).toBeNull();
+    });
   });
 });

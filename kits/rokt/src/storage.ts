@@ -22,23 +22,53 @@ function createMemoryStorage(): StorageBackend {
 // Under noFunctional (which core also sets for noDeviceId) nothing may be written to the
 // shopper's device, so both backends resolve to page memory: the kit keeps working for the
 // current page and nothing it stores outlives it.
+const disabledOwners = new Map<string, (() => boolean) | null>();
 let memoryStorages: { local: StorageBackend; session: StorageBackend } | null = null;
 
-export function setDevicePersistenceDisabled(disabled: boolean): void {
-  if (!disabled) {
+function pruneDisabledOwners(): void {
+  disabledOwners.forEach((isActive, owner) => {
+    if (isActive && !isActive()) {
+      disabledOwners.delete(owner);
+    }
+  });
+  if (!disabledOwners.size) {
     memoryStorages = null;
-  } else if (!memoryStorages) {
+  }
+}
+
+export function setDevicePersistenceDisabled(
+  disabled: boolean,
+  owner?: string,
+  isOwnerActive?: () => boolean,
+): void {
+  if (owner === undefined) {
+    disabledOwners.clear();
+    if (disabled) disabledOwners.set('', null);
+  } else if (disabled) {
+    disabledOwners.set(owner, isOwnerActive ?? null);
+  } else {
+    disabledOwners.delete(owner);
+  }
+  pruneDisabledOwners();
+  if (disabledOwners.size && !memoryStorages) {
     memoryStorages = { local: createMemoryStorage(), session: createMemoryStorage() };
   }
 }
 
 export function isDevicePersistenceDisabled(): boolean {
+  pruneDisabledOwners();
   return memoryStorages !== null;
 }
 
-const defaultStorage = (): StorageBackend => memoryStorages?.local ?? window.localStorage;
+const defaultStorage = (): StorageBackend => {
+  pruneDisabledOwners();
+  return memoryStorages?.local ?? window.localStorage;
+};
 
-export const sessionStorageBackend = (): StorageBackend => memoryStorages?.session ?? window.sessionStorage;
+export const sessionStorageBackend = (): StorageBackend => {
+  pruneDisabledOwners();
+  return memoryStorages?.session ?? window.sessionStorage;
+};
 
 export function isLocalStorageAvailable(): boolean {
   try {

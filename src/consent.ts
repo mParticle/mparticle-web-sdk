@@ -97,6 +97,61 @@ export interface IConsent {
     ConsentSerialization: IConsentSerialization;
 }
 
+/** @internal */
+export function isEnabledForUserConsent(
+    consentRules: IConsentRules,
+    user: IMParticleUser
+): boolean {
+    if (
+        !consentRules ||
+        !consentRules.values ||
+        !consentRules.values.length
+    ) {
+        return true;
+    }
+    if (!user) {
+        return false;
+    }
+
+    const purposeHashes: Dictionary<boolean> = {};
+    const consentState: SDKConsentState = user.getConsentState();
+    let purposeHash: string;
+
+    if (consentState) {
+        // the server hashes consent purposes in the following way:
+        // GDPR - '1' + purpose name
+        // CCPA - '2data_sale_opt_out' (there is only 1 purpose of data_sale_opt_out for CCPA)
+        const GDPRConsentHashPrefix = '1';
+        const CCPAHashPrefix = '2';
+
+        const gdprConsentState = consentState.getGDPRConsentState();
+        if (gdprConsentState) {
+            for (const purpose in gdprConsentState) {
+                if (gdprConsentState.hasOwnProperty(purpose)) {
+                    purposeHash = KitFilterHelper.hashConsentPurposeConditionalForwarding(GDPRConsentHashPrefix, purpose);
+                    purposeHashes[purposeHash] =
+                        gdprConsentState[purpose].Consented;
+                }
+            }
+        }
+        const CCPAConsentState = consentState.getCCPAConsentState();
+        if (CCPAConsentState) {
+            purposeHash = KitFilterHelper.hashConsentPurposeConditionalForwarding(CCPAHashPrefix, CCPAPurpose);
+            purposeHashes[purposeHash] = CCPAConsentState.Consented;
+        }
+    }
+    const isMatch = consentRules.values.some(function(consentRule) {
+        const consentPurposeHash = consentRule.consentPurpose;
+        const hasConsented = consentRule.hasConsented;
+        if (purposeHashes.hasOwnProperty(consentPurposeHash)) {
+            return purposeHashes[consentPurposeHash] === hasConsented;
+        }
+        return false;
+    });
+
+    return consentRules.includeOnMatch === isMatch;
+}
+
 // Consent reads only the logger from the instance.
 export default function Consent(
     this: IConsent,
@@ -107,59 +162,7 @@ export default function Consent(
     // this function is called when consent is required to
     // determine if a cookie sync should happen, or a
     // forwarder should be initialized
-    this.isEnabledForUserConsent = function(
-        consentRules: IConsentRules,
-        user: IMParticleUser
-    ): boolean {
-        if (
-            !consentRules ||
-            !consentRules.values ||
-            !consentRules.values.length
-        ) {
-            return true;
-        }
-        if (!user) {
-            return false;
-        }
-
-        const purposeHashes: Dictionary<boolean> = {};
-        const consentState: SDKConsentState = user.getConsentState();
-        let purposeHash: string;
-
-        if (consentState) {
-            // the server hashes consent purposes in the following way:
-            // GDPR - '1' + purpose name
-            // CCPA - '2data_sale_opt_out' (there is only 1 purpose of data_sale_opt_out for CCPA)
-            const GDPRConsentHashPrefix = '1';
-            const CCPAHashPrefix = '2';
-
-            const gdprConsentState = consentState.getGDPRConsentState();
-            if (gdprConsentState) {
-                for (const purpose in gdprConsentState) {
-                    if (gdprConsentState.hasOwnProperty(purpose)) {
-                        purposeHash = KitFilterHelper.hashConsentPurposeConditionalForwarding(GDPRConsentHashPrefix, purpose);
-                        purposeHashes[purposeHash] =
-                            gdprConsentState[purpose].Consented;
-                    }
-                }
-            }
-            const CCPAConsentState = consentState.getCCPAConsentState();
-            if (CCPAConsentState) {
-                purposeHash = KitFilterHelper.hashConsentPurposeConditionalForwarding(CCPAHashPrefix, CCPAPurpose);
-                purposeHashes[purposeHash] = CCPAConsentState.Consented;
-            }
-        }
-        const isMatch = consentRules.values.some(function(consentRule) {
-            const consentPurposeHash = consentRule.consentPurpose;
-            const hasConsented = consentRule.hasConsented;
-            if (purposeHashes.hasOwnProperty(consentPurposeHash)) {
-                return purposeHashes[consentPurposeHash] === hasConsented;
-            }
-            return false;
-        });
-
-        return consentRules.includeOnMatch === isMatch;
-    };
+    this.isEnabledForUserConsent = isEnabledForUserConsent;
 
     this.createPrivacyConsent = function(
         consented: boolean,

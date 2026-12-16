@@ -1358,7 +1358,18 @@ export default function Identity(
              * @param {Object} consent state
              */
             setConsentState: function(state: ConsentState) {
+                const rokt = mpInstance._RoktManager;
+                const wasAllowed =
+                    rokt && mpInstance._Consent
+                        ? mpInstance._Consent.isEnabledForUserConsent(
+                              rokt._getConsentRules(),
+                              this
+                          )
+                        : false;
                 mpInstance._Store.setConsentState(mpid, state);
+                if (rokt) {
+                    rokt._onConsentChange(mpid, wasAllowed);
+                }
                 mpInstance._Forwarders.initForwarders(
                     this.getUserIdentities().userIdentities,
                     mpInstance._APIClient.prepareForwardingStats

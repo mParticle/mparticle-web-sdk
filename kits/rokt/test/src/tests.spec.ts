@@ -12320,21 +12320,39 @@ describe('Rokt Forwarder', () => {
     describe('time on site', () => {
       let activeTimeOnSite: number | undefined;
       let totalTimeOnSite: number | undefined;
+      let originalGetInstance: any;
+
+      const reinitPreselect = async () => {
+        (window as any).mParticle.Rokt.attachKitCalled = false;
+        await (window as any).mParticle.forwarder.init(
+          { accountId: PRESELECT_ACCOUNT_ID },
+          reportService.cb,
+          true,
+          null,
+          {},
+        );
+        await waitForCondition(() => (window as any).mParticle.Rokt.attachKitCalled);
+        (window as any).mParticle.forwarder.launcher = {
+          enablePreselection: true,
+          selectPlacements: function (options: any) {
+            selectPlacementsCalls.push(options);
+          },
+        };
+      };
 
       beforeEach(() => {
         activeTimeOnSite = 4200;
         totalTimeOnSite = 9000;
-        (window as any).mParticle.getInstance = () => ({
-          _Store: {
-            getTimeOnSite: () => activeTimeOnSite,
-            getTotalTimeOnSite: () => totalTimeOnSite,
-          },
-        });
+        originalGetInstance = (window as any).mParticle.getInstance;
+        (window as any).mParticle._Store.getTimeOnSite = () => activeTimeOnSite;
+        (window as any).mParticle._Store.getTotalTimeOnSite = () => totalTimeOnSite;
         pushPreselectConfig(['loyaltyTier']);
       });
 
       afterEach(() => {
-        delete (window as any).mParticle.getInstance;
+        delete (window as any).mParticle._Store.getTimeOnSite;
+        delete (window as any).mParticle._Store.getTotalTimeOnSite;
+        (window as any).mParticle.getInstance = originalGetInstance;
         delete forwarder()._instanceName;
       });
 
@@ -12380,13 +12398,25 @@ describe('Rokt Forwarder', () => {
       });
 
       it("reads the default instance's timers, as a page's own call does, when a named instance built the kit", async () => {
-        (window as any).mParticle.getInstance = (instanceName?: string) => ({
-          _Store:
-            instanceName === 'second_instance'
-              ? { getTimeOnSite: () => 700, getTotalTimeOnSite: () => 1500 }
-              : { getTimeOnSite: () => activeTimeOnSite, getTotalTimeOnSite: () => totalTimeOnSite },
-        });
+        const secondInstance = {
+          _Store: {
+            activeForwarders: [forwarder()],
+            getTimeOnSite: () => 700,
+            getTotalTimeOnSite: () => 1500,
+          },
+          _RoktManager: (window as any).mParticle.Rokt,
+          Identity: (window as any).mParticle.Identity,
+        };
+        const defaultInstance = {
+          _Store: {
+            getTimeOnSite: () => activeTimeOnSite,
+            getTotalTimeOnSite: () => totalTimeOnSite,
+          },
+        };
+        (window as any).mParticle.getInstance = (instanceName?: string) =>
+          instanceName === 'second_instance' ? secondInstance : defaultInstance;
         forwarder()._instanceName = 'second_instance';
+        await reinitPreselect();
 
         firePreselectPageview({ loyaltyTier: 'gold' });
         await waitForCondition(() => selectPlacementsCalls.length > 0);
@@ -12428,10 +12458,12 @@ describe('Rokt Forwarder', () => {
         { label: 'both timers read zero', instance: () => ({ _Store: { getTimeOnSite: () => 0, getTotalTimeOnSite: () => 0 } }) },
       ])('still fires, without the timers, when $label', async ({ instance }) => {
         if (instance) {
-          (window as any).mParticle.getInstance = instance;
+          const mockInstance = instance();
+          (window as any).mParticle.getInstance = () => mockInstance;
         } else {
           delete (window as any).mParticle.getInstance;
         }
+        await reinitPreselect();
 
         firePreselectPageview({ loyaltyTier: 'gold' });
         await waitForCondition(() => selectPlacementsCalls.length > 0);

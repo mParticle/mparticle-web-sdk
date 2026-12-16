@@ -250,6 +250,8 @@ interface CallTimeUser {
   loggedIn: boolean;
   hasIdentities: boolean;
   identityCallCount: number;
+  logoutGeneration: number;
+  loginClearedGeneration: number;
 }
 
 interface KitFilters {
@@ -267,6 +269,40 @@ interface RoktManager {
   launcherOptions?: Record<string, unknown>;
   getLocalSessionAttributes?(): Record<string, unknown>;
   setLocalSessionAttribute?(key: string, value: unknown): void;
+}
+
+interface OwningCurrentUser extends FilteredUser {
+  setUserAttribute?: (key: string, value: unknown) => void;
+  getConsentState?: () => {
+    getGDPRConsentState?: () => Record<string, { Consented?: boolean }>;
+    getCCPAConsentState?: () => { Consented?: boolean } | null;
+  } | null;
+}
+
+interface OwningInstance extends MParticleInstance {
+  _Store?: {
+    isEnabled?: boolean;
+    identityCallInFlight?: boolean;
+    activeForwarders?: Array<{ name?: string }>;
+  };
+  _Consent?: {
+    isEnabledForUserConsent?: (
+      consentRules: {
+        includeOnMatch?: boolean;
+        values?: Array<{ consentPurpose?: string; hasConsented?: boolean }>;
+      },
+      user: unknown,
+    ) => boolean;
+  };
+  _RoktManager?: RoktManager & { _isOptedOut?: () => boolean };
+  _SessionManager?: { getSessionId?: () => string; getSession?: () => string };
+  sessionManager?: { getSessionId?: () => string; getSession?: () => string };
+  getDeviceId?: () => string;
+  logEvent?: (name: string, type: number, attrs?: Record<string, unknown>) => void;
+  _getActiveForwarders?: () => Array<{ name?: string }>;
+  Identity?: {
+    getCurrentUser?: () => OwningCurrentUser | null;
+  };
 }
 
 interface MParticleInstance {
@@ -1063,6 +1099,18 @@ class RoktKit implements KitInterface {
   private _identityCallCount = 0;
   private _lastNonModifyCallCount = 0;
   private _isModifyIdentityCallInProgress = false;
+  private _optOutGeneration = 0;
+  private _logoutGeneration = 0;
+  private _loginClearedGeneration = 0;
+  private _waitCancelers = new Set<() => void>();
+  private _isOptedOut = false;
+  private _needsWorkspaceSearch = false;
+  private _launcherAttachSeq = 0;
+  private _initStore?: unknown;
+  private _initManager?: unknown;
+  private _initRoktGen?: number;
+  private _workspaceSearchSeq = 0;
+  private _userAttributesMpid: string | undefined;
   // Set by core on each kit instance: the identity types this connection filters out.
   public userIdentityFilters?: number[];
 
@@ -1150,7 +1198,7 @@ class RoktKit implements KitInterface {
         continue;
       }
 
-      mp().Rokt.setLocalSessionAttribute?.(mappedAttributeKey, true);
+      this.getOwningRoktManager()?.setLocalSessionAttribute?.(mappedAttributeKey, true);
     }
   }
 
@@ -1247,7 +1295,7 @@ class RoktKit implements KitInterface {
       log: (entry) => this.loggingService?.log(entry),
       selectPlacements: (options) => this.selectPlacements(options),
       isPreselectionPrivacyAllowed: () => this.isPreselectionPrivacyAllowedNow(),
-      getCurrentUser: () => mp().Identity?.getCurrentUser?.() as FilteredUser | null | undefined,
+      getCurrentUser: () => this.getOwningCurrentUser() as FilteredUser | null | undefined,
       getCurrentHost: () => this.buildPreselectHost(),
       isTargetingDisabled: () => this.isTargetingDisabledNow(),
       getUserIdentities: () => this.returnUserIdentities(this.filters.filteredUser),
@@ -1292,10 +1340,11 @@ class RoktKit implements KitInterface {
   }
 
   private returnLocalSessionAttributes(): Record<string, unknown> {
-    if (!mp().Rokt || typeof mp().Rokt.getLocalSessionAttributes !== 'function') {
+    const roktManager = this.getOwningRoktManager();
+    if (!roktManager || typeof roktManager.getLocalSessionAttributes !== 'function') {
       return {};
     }
-    return mp().Rokt.getLocalSessionAttributes!();
+    return roktManager.getLocalSessionAttributes!();
   }
 
   private replaceOtherIdentityWithEmailsha256(userIdentities: IUserIdentities): Record<string, string> {
@@ -1311,23 +1360,34 @@ class RoktKit implements KitInterface {
     return newUserIdentities;
   }
 
+  private getOwningLogEvent(): ((name: string, type: number, attrs?: Record<string, unknown>) => void) | undefined {
+    const instanceName = this.getOwningInstanceName();
+    const instance = this.getOwningInstance();
+    if (isFunction(instance?.logEvent)) {
+      return instance!.logEvent!.bind(instance);
+    }
+    if (instanceName && instanceName !== 'default_instance') {
+      return undefined;
+    }
+    return isFunction(mp()?.logEvent) ? mp().logEvent.bind(mp()) : undefined;
+  }
+
   private logEventWithPrivateRuleAttributes(
     eventName: string,
     eventType: number,
     eventInfo: Record<string, unknown>,
     forwardingRuleAttributes: Record<string, unknown>,
   ): void {
-    const instance =
-      typeof mp().getInstance === 'function'
-        ? (mp().getInstance() as unknown as {
-            _logEventWithForwardingRuleAttributes?: (
-              name: string,
-              type: number,
-              info: Record<string, unknown>,
-              ruleAttributes: Record<string, unknown>,
-            ) => void;
-          })
-        : undefined;
+    const instance = this.getOwningInstance() as unknown as
+      | {
+          _logEventWithForwardingRuleAttributes?: (
+            name: string,
+            type: number,
+            info: Record<string, unknown>,
+            ruleAttributes: Record<string, unknown>,
+          ) => void;
+        }
+      | undefined;
 
     if (instance && typeof instance._logEventWithForwardingRuleAttributes === 'function') {
       instance._logEventWithForwardingRuleAttributes(eventName, eventType, eventInfo, forwardingRuleAttributes);
@@ -1336,11 +1396,15 @@ class RoktKit implements KitInterface {
 
     // Older core SDK versions evaluate conditional forwarding rules only against eventInfo,
     // so preserve the prior payload there to avoid reversing include/exclude rules.
-    mp().logEvent(eventName, eventType, forwardingRuleAttributes);
+    const logEvent = this.getOwningLogEvent();
+    if (logEvent) {
+      logEvent(eventName, eventType, forwardingRuleAttributes);
+    }
   }
 
   private logSelectPlacementsEvent(attributes: unknown): void {
-    if (!window.mParticle || typeof mp().logEvent !== 'function') {
+    const logEvent = this.getOwningLogEvent();
+    if (!window.mParticle || !logEvent) {
       return;
     }
 
@@ -1358,7 +1422,7 @@ class RoktKit implements KitInterface {
       }
     }
 
-    mp().logEvent(EVENT_NAME_SELECT_PLACEMENTS, EVENT_TYPE_OTHER, eventAttributes);
+    logEvent(EVENT_NAME_SELECT_PLACEMENTS, EVENT_TYPE_OTHER, eventAttributes);
   }
 
   private setRoktSessionId(sessionId: string): void {
@@ -1366,7 +1430,7 @@ class RoktKit implements KitInterface {
       return;
     }
     try {
-      const mpInstance = mp().getInstance();
+      const mpInstance = this.getOwningInstance();
       if (mpInstance && isFunction(mpInstance.setIntegrationAttribute)) {
         mpInstance.setIntegrationAttribute(moduleId, {
           roktSessionId: sessionId,
@@ -1381,7 +1445,12 @@ class RoktKit implements KitInterface {
     // The public mParticle.sessionManager facade exposes only getSession(), which already returns
     // the session id. getSessionId() lives on the internal _SessionManager and has never been
     // re-exported, so prefer it if a future core adds it and fall back to getSession() until then.
-    const sessionManager = mp()?.sessionManager;
+    const instanceName = this.getOwningInstanceName();
+    const instance = this.getOwningInstance();
+    const instanceSessionManager = instance?._SessionManager ?? instance?.sessionManager;
+    const sessionManager =
+      instanceSessionManager ??
+      (!instanceName || instanceName === 'default_instance' ? mp()?.sessionManager : undefined);
     const readSessionId = sessionManager?.getSessionId ?? sessionManager?.getSession;
     if (!isFunction(readSessionId)) {
       return undefined;
@@ -1394,8 +1463,16 @@ class RoktKit implements KitInterface {
     // The device application stamp (`das`) outlives the session id: core clears the session on
     // timeout, cross-tab rotation and endSession(), but never the device id, which lives in
     // localStorage/cookie for cookieExpiration days (365 by default) and survives login/logout.
-    // Read it per call anyway — a partner can reassign it at any time via setDeviceId().
+    // Read it per call anyway -- a partner can reassign it at any time via setDeviceId().
     if (this.isDeviceIdDisabled()) {
+      return undefined;
+    }
+    const instanceName = this.getOwningInstanceName();
+    const instance = this.getOwningInstance();
+    if (isFunction(instance?.getDeviceId)) {
+      return instance!.getDeviceId!() || undefined;
+    }
+    if (instanceName && instanceName !== 'default_instance') {
       return undefined;
     }
     return mp()?.getDeviceId?.() || undefined;
@@ -1441,12 +1518,43 @@ class RoktKit implements KitInterface {
       launcherPromise = window.Rokt!.createLauncher(options);
     }
 
+    const attachSeq = ++this._launcherAttachSeq;
+    const initStore = this._initStore;
+    const initManager = this._initManager;
+    const initRoktGen = this._initRoktGen;
+    const tearDownStaleLauncher = async (l: unknown): Promise<void> => {
+      try {
+        const fn = (l as { terminate?: () => Promise<void> | void } | null | undefined)?.terminate;
+        if (isFunction(fn)) await Promise.resolve(fn.call(l));
+      } catch {
+        return;
+      }
+    };
     return launcherPromise
       .then(async (launcher) => {
-        await registerLegacyExtensions([...legacyRoktExtensions], launcher);
+        if (attachSeq !== this._launcherAttachSeq || !this.isOwningInitCurrent(initStore, initManager, initRoktGen)) {
+          await tearDownStaleLauncher(launcher);
+          return;
+        }
+        try {
+          await registerLegacyExtensions([...legacyRoktExtensions], launcher);
+        } catch (err) {
+          if (attachSeq !== this._launcherAttachSeq || !this.isOwningInitCurrent(initStore, initManager, initRoktGen)) {
+            await tearDownStaleLauncher(launcher);
+            return;
+          }
+          throw err;
+        }
+        if (attachSeq !== this._launcherAttachSeq || !this.isOwningInitCurrent(initStore, initManager, initRoktGen)) {
+          await tearDownStaleLauncher(launcher);
+          return;
+        }
         this.initRoktLauncher(launcher);
       })
       .catch((err: unknown) => {
+        if (attachSeq !== this._launcherAttachSeq || !this.isOwningInitCurrent(initStore, initManager, initRoktGen)) {
+          return;
+        }
         const wasAttached = this._launcherAttachState.lifecycle === 'attached';
         markLauncherAttachFailed(this._launcherAttachState);
         if (!wasAttached) {
@@ -1476,7 +1584,19 @@ class RoktKit implements KitInterface {
     this.refreshConsentPrivacy();
     markLauncherAttached(this._launcherAttachState);
 
-    const roktFilters = mp().Rokt?.filters;
+    const roktManager = this.getOwningRoktManager();
+    const owningStore = this.getOwningInstance()?._Store;
+    const coreOptOutFn = (roktManager as (RoktManager & { _isOptedOut?: () => boolean }) | undefined)?._isOptedOut;
+    const coreOptedOut =
+      typeof coreOptOutFn === 'function'
+        ? Boolean(coreOptOutFn.call(roktManager))
+        : typeof owningStore?.isEnabled === 'boolean'
+          ? !owningStore.isEnabled
+          : undefined;
+    if (coreOptedOut !== undefined && coreOptedOut !== this._isOptedOut) {
+      this.setOptOut(coreOptedOut);
+    }
+    const roktFilters = roktManager?.filters;
 
     if (!roktFilters) {
       console.warn('Rokt Kit: No filters have been set.');
@@ -1488,8 +1608,13 @@ class RoktKit implements KitInterface {
       this.filters = roktFilters;
       if (!roktFilters.filteredUser) {
         console.warn('Rokt Kit: No filtered user has been set.');
-      } else {
+      } else if (this.isPlacementConsentAllowed()) {
+        const attachMpid = String(roktFilters.filteredUser.getMPID?.() ?? '');
+        if (attachMpid) this._userAttributesMpid = attachMpid;
+        this._needsWorkspaceSearch = false;
         this._workspaceSearchInFlightPromise = this.search(roktFilters.filteredUser);
+      } else {
+        this._needsWorkspaceSearch = true;
       }
     }
 
@@ -1499,7 +1624,7 @@ class RoktKit implements KitInterface {
     sendAdBlockMeasurementSignals(this.domain, this.integrationName);
 
     // Attaches the kit to the Rokt manager
-    mp().Rokt.attachKit(this);
+    roktManager?.attachKit(this);
     this.pushExitIntentExtensionConfig();
 
     this.flushPendingPreselectDispatches();
@@ -1541,15 +1666,19 @@ class RoktKit implements KitInterface {
       : undefined;
   }
 
-  // A guest often types their email after the trigger page view has queued for want of one, so a
-  // committed email input retries the queue. Only accounts with an entry that reads the form listen.
-  private armPreselectEmailInputListener(): void {
+  private disarmPreselectEmailInputListener(): void {
     if (this._preselectEmailInputListener) {
       document.removeEventListener('input', this._preselectEmailInputListener, true);
       document.removeEventListener('change', this._preselectEmailInputListener, true);
       document.removeEventListener('blur', this._preselectEmailInputListener, true);
       this._preselectEmailInputListener = undefined;
     }
+  }
+
+  // A guest often types their email after the trigger page view has queued for want of one, so a
+  // committed email input retries the queue. Only accounts with an entry that reads the form listen.
+  private armPreselectEmailInputListener(): void {
+    this.disarmPreselectEmailInputListener();
     if (!hasEmailInputEntry(this.accountId)) {
       return;
     }
@@ -1558,6 +1687,10 @@ class RoktKit implements KitInterface {
     // change. A blur drops a field no change committed and marks a committed one left mid-edit. The form's own
     // gates run before the changed field's value is read.
     this._preselectEmailInputListener = (event: Event): void => {
+      if (!this.isOwningInitCurrent(this._initStore, this._initManager, this._initRoktGen)) {
+        this.disarmPreselectEmailInputListener();
+        return;
+      }
       this.refreshConsentPrivacy();
       recordShopperInput(event);
       if (event.type !== 'change') return;
@@ -1581,7 +1714,7 @@ class RoktKit implements KitInterface {
 
   // A core released without the check reads false, so its page views are judged by their marker alone.
   private isAutoLogPageViewOn(): boolean {
-    const rokt = mp().Rokt as unknown as { isAutoLogPageViewEnabled?: () => boolean } | undefined;
+    const rokt = this.getOwningRoktManager() as unknown as { isAutoLogPageViewEnabled?: () => boolean } | undefined;
     try {
       return isFunction(rokt?.isAutoLogPageViewEnabled) && rokt!.isAutoLogPageViewEnabled!() === true;
     } catch {
@@ -1593,7 +1726,7 @@ class RoktKit implements KitInterface {
   // opt-out or privacy option suppresses it, and the browser supports the detector. A core released
   // without the check reads false, so its entries keep dispatchDelayMs.
   private isCheckoutIntentActive(): boolean {
-    const rokt = mp().Rokt as unknown as { isCheckoutIntentLive?: () => boolean } | undefined;
+    const rokt = this.getOwningRoktManager() as unknown as { isCheckoutIntentLive?: () => boolean } | undefined;
     try {
       return isFunction(rokt?.isCheckoutIntentLive) && rokt!.isCheckoutIntentLive!() === true;
     } catch {
@@ -1604,7 +1737,7 @@ class RoktKit implements KitInterface {
   // True when the core SDK gives link clicks no checkout intent because this connection does not receive Auto Link
   // Click events. A core released without the check reads false, and turns intent off entirely in that case.
   private isLinkIntentWithheld(): boolean {
-    const rokt = mp().Rokt as unknown as { areAutoLinkClicksForwarded?: () => boolean } | undefined;
+    const rokt = this.getOwningRoktManager() as unknown as { areAutoLinkClicksForwarded?: () => boolean } | undefined;
     try {
       return isFunction(rokt?.areAutoLinkClicksForwarded) && rokt!.areAutoLinkClicksForwarded!() === false;
     } catch {
@@ -1612,11 +1745,253 @@ class RoktKit implements KitInterface {
     }
   }
 
+  private createEmptySelection(): RoktSelection {
+    return {
+      close: () => {},
+      getPlacements: () => Promise.resolve([]),
+      on: () => ({ subscribe: () => ({ unsubscribe: () => {} }) }),
+      context: { sessionId: Promise.resolve('') },
+    } as unknown as RoktSelection;
+  }
+
+  private getOwningInstanceName(): string | undefined {
+    const selfAny = this as unknown as { _mpInstanceName?: string; _instanceName?: string };
+    const instanceName = selfAny._mpInstanceName || selfAny._instanceName;
+    return isString(instanceName) && instanceName.length > 0 ? instanceName : undefined;
+  }
+
+  private getOwningInstance(): OwningInstance | undefined {
+    const instanceName = this.getOwningInstanceName();
+    const getInstance = mp()?.getInstance as ((name?: string) => unknown) | undefined;
+    if (!isFunction(getInstance)) {
+      return undefined;
+    }
+    return (instanceName ? getInstance(instanceName) : getInstance()) as OwningInstance | undefined;
+  }
+
+  private isOwningInitCurrent(initStore?: unknown, initManager?: unknown, initRoktGen?: number): boolean {
+    if (!initStore && !initManager && initRoktGen === undefined) {
+      return true;
+    }
+    const live = this.getOwningInstance();
+    if (!live) {
+      return false;
+    }
+    if (initStore && live._Store !== initStore) {
+      return false;
+    }
+    if (initManager && live._CookieConsentManager !== initManager) {
+      return false;
+    }
+    if (initRoktGen !== undefined) {
+      const liveGen = (this.getOwningRoktManager() as ({ _s?: { initGeneration?: number } } & RoktManager) | undefined)?._s?.initGeneration;
+      if (liveGen !== initRoktGen) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private isOwnerStorageStillDisabled(initStore?: unknown, initManager?: unknown): boolean {
+    const live = this.getOwningInstance();
+    if (!live) {
+      return false;
+    }
+    if (this.isOwningInitCurrent(initStore, initManager)) {
+      return true;
+    }
+    const roktManager = this.getOwningRoktManager() as
+      | (RoktManager & { kit?: unknown; store?: unknown })
+      | undefined;
+    if (roktManager) {
+      if (roktManager.kit === this) {
+        return true;
+      }
+      if (live._Store && roktManager.store === live._Store) {
+        return false;
+      }
+    }
+    // Keep the storage block while a re-initialization's config fetch is still in flight
+    // before completeSDKInitialization loads config and detaches or replaces the Rokt kit.
+    const store = live._Store as { configurationLoaded?: boolean; isInitialized?: boolean } | undefined;
+    if (!store) {
+      return false;
+    }
+    return store.configurationLoaded !== undefined
+      ? store.configurationLoaded !== true
+      : store.isInitialized !== true;
+  }
+
+  private setOwnerDevicePersistenceDisabled(disabled: boolean): void {
+    const owner = this.getOwningInstanceName() || 'default_instance';
+    const live1 = this.getOwningInstance();
+    const live2 = this.getOwningInstance();
+    const initManager =
+      this._initManager ??
+      (live1?._CookieConsentManager && live1._CookieConsentManager === live2?._CookieConsentManager
+        ? live1._CookieConsentManager
+        : undefined);
+    const initStore =
+      this._initStore ?? (live1?._Store && live1._Store === live2?._Store ? live1._Store : undefined);
+    setDevicePersistenceDisabled(
+      disabled,
+      owner,
+      initStore || initManager ? () => this.isOwnerStorageStillDisabled(initStore, initManager) : undefined,
+    );
+  }
+
+  private getOwningCurrentUser(): OwningCurrentUser | null {
+    const instanceName = this.getOwningInstanceName();
+    const instance = this.getOwningInstance();
+    if (instance?.Identity && isFunction(instance.Identity.getCurrentUser)) {
+      return instance.Identity.getCurrentUser() ?? null;
+    }
+    // Never fall back to the default instance user for a non-default named instance.
+    if (instanceName && instanceName !== 'default_instance') {
+      return null;
+    }
+    return (mp()?.Identity?.getCurrentUser?.() as OwningCurrentUser | null | undefined) ?? null;
+  }
+
+  private getOwningRoktManager(): RoktManager | undefined {
+    const instanceName = this.getOwningInstanceName();
+    const instance = this.getOwningInstance();
+    if (instance?._RoktManager) {
+      return instance._RoktManager;
+    }
+    if (instanceName && instanceName !== 'default_instance') {
+      return undefined;
+    }
+    return mp()?.Rokt;
+  }
+
+  private getOwningActiveForwarders(): Array<{ name?: string }> {
+    const instanceName = this.getOwningInstanceName();
+    const instance = this.getOwningInstance();
+    if (Array.isArray(instance?._Store?.activeForwarders)) {
+      return instance!._Store!.activeForwarders;
+    }
+    if (isFunction(instance?._getActiveForwarders)) {
+      return instance!._getActiveForwarders!();
+    }
+    if (!instanceName || instanceName === 'default_instance') {
+      return mp()._getActiveForwarders();
+    }
+    return [];
+  }
+
+  private isInstanceOptedOut(instance: OwningInstance | undefined): boolean {
+    const roktManager = this.getOwningRoktManager() as (RoktManager & { _isOptedOut?: () => boolean }) | undefined;
+    if (typeof roktManager?._isOptedOut === 'function') {
+      return roktManager._isOptedOut() === true;
+    }
+    if (typeof instance?._Store?.isEnabled === 'boolean') {
+      return instance._Store.isEnabled === false;
+    }
+    return this._isOptedOut;
+  }
+
+  // Evaluates opt-out and consent filtering rules alone (never user-attribute or anonymous filters)
+  // so explicit selectPlacements calls enforce consent and opt-out without altering unrelated eligibility.
+  private isPlacementConsentAllowed(): boolean {
+    const instanceName = this.getOwningInstanceName();
+    const instance = this.getOwningInstance();
+    // Fail closed if a non-default named instance cannot be resolved.
+    if (instanceName && instanceName !== 'default_instance' && !instance) {
+      return false;
+    }
+    if (this.isInstanceOptedOut(instance)) {
+      return false;
+    }
+    const managerRules = (
+      instance as unknown as {
+        _RoktManager?: {
+          _getConsentRules?: () =>
+            | {
+                includeOnMatch?: boolean;
+                values?: Array<{ consentPurpose?: string; hasConsented?: boolean }>;
+              }
+            | null
+            | undefined;
+        };
+      }
+    )?._RoktManager?._getConsentRules?.();
+    const consentRules =
+      managerRules !== undefined
+        ? managerRules
+        : (
+            this as unknown as {
+              filteringConsentRuleValues?: {
+                includeOnMatch?: boolean;
+                values?: Array<{ consentPurpose?: string; hasConsented?: boolean }>;
+              };
+            }
+          ).filteringConsentRuleValues;
+    if (!consentRules || !Array.isArray(consentRules.values) || consentRules.values.length === 0) {
+      return true;
+    }
+    const currentUser = this.getOwningCurrentUser();
+    // Ensure consent evaluation and placement user data belong to the same user.
+    const filteredMpid = String(this.filters?.filteredUser?.getMPID?.() ?? '');
+    const currentMpid = String(currentUser?.getMPID?.() ?? '');
+    if (filteredMpid !== '' && filteredMpid !== currentMpid) {
+      return false;
+    }
+    if (isFunction(instance?._Consent?.isEnabledForUserConsent)) {
+      return instance!._Consent!.isEnabledForUserConsent!(consentRules, currentUser);
+    }
+    if (!currentUser || !isFunction(mp().generateHash)) {
+      return false;
+    }
+    const purposeHashes: Record<string, unknown> = {};
+    const consentState = currentUser.getConsentState?.() as
+      | {
+          getGDPRConsentState?: () => Record<string, { Consented?: boolean }>;
+          getCCPAConsentState?: () => { Consented?: boolean } | null;
+        }
+      | null
+      | undefined;
+    if (consentState) {
+      const gdprConsentState = consentState.getGDPRConsentState?.();
+      if (gdprConsentState) {
+        for (const purpose in gdprConsentState) {
+          if (Object.prototype.hasOwnProperty.call(gdprConsentState, purpose)) {
+            const purposeHash = String(mp().generateHash('1' + purpose));
+            purposeHashes[purposeHash] = gdprConsentState[purpose]?.Consented;
+          }
+        }
+      }
+      const ccpaConsentState = consentState.getCCPAConsentState?.();
+      if (ccpaConsentState) {
+        const purposeHash = String(mp().generateHash('2data_sale_opt_out'));
+        purposeHashes[purposeHash] = ccpaConsentState.Consented;
+      }
+    }
+    const isMatch = consentRules.values.some((consentRule) => {
+      const consentPurposeHash = consentRule.consentPurpose;
+      if (
+        typeof consentPurposeHash === 'string' &&
+        Object.prototype.hasOwnProperty.call(purposeHashes, consentPurposeHash)
+      ) {
+        return purposeHashes[consentPurposeHash] === consentRule.hasConsented;
+      }
+      return false;
+    });
+    return consentRules.includeOnMatch === isMatch;
+  }
+
   // Core gates every kit callback on opt-out and consent, but a DOM listener is called by the browser
   // directly, so it checks both itself.
   private isForwardingAllowed(): boolean {
-    const store = (mp().getInstance?.() as unknown as { _Store?: { isEnabled?: boolean } } | undefined)?._Store;
-    return store?.isEnabled !== false && mp()._getActiveForwarders().some((forwarder) => forwarder === this);
+    const instanceName = this.getOwningInstanceName();
+    const instance = this.getOwningInstance();
+    if (instanceName && instanceName !== 'default_instance' && !instance) {
+      return false;
+    }
+    if (this.isInstanceOptedOut(instance)) {
+      return false;
+    }
+    return this.getOwningActiveForwarders().some((forwarder) => forwarder === this);
   }
 
   // A call carrying a form email can wait on identity search or launcher setup. A skipped one costs only
@@ -1675,9 +2050,7 @@ class RoktKit implements KitInterface {
   }
 
   private fetchOptimizely(): Record<string, unknown> {
-    const forwarders = mp()
-      ._getActiveForwarders()
-      .filter((forwarder) => forwarder.name === 'Optimizely');
+    const forwarders = this.getOwningActiveForwarders().filter((forwarder) => forwarder.name === 'Optimizely');
 
     try {
       if (forwarders.length > 0 && window.optimizely) {
@@ -1705,7 +2078,7 @@ class RoktKit implements KitInterface {
 
   // What init launcherOptions already restrict today, with noDeviceId implying noTargeting and noFunctional.
   private getInitPrivacyFlags(): PrivacyFlags {
-    const options = (mp().Rokt?.launcherOptions || {}) as Record<string, unknown>;
+    const options = (this.getOwningRoktManager()?.launcherOptions || {}) as Record<string, unknown>;
     const isDeviceIdDisabled = this.isDeviceIdDisabled();
     return {
       noTargeting: options.noTargeting === true || isDeviceIdDisabled,
@@ -1716,7 +2089,7 @@ class RoktKit implements KitInterface {
 
   // Writes restricting flags into launcher options; an unrestricted flag goes back to its init value.
   private applyPrivacyFlagsToOptions(target: Record<string, unknown>, flags: PrivacyFlags): void {
-    const initOptions = (mp().Rokt?.launcherOptions || {}) as Record<string, unknown>;
+    const initOptions = (this.getOwningRoktManager()?.launcherOptions || {}) as Record<string, unknown>;
     for (const key of PRIVACY_FLAG_KEYS) {
       if (flags[key]) {
         target[key] = true;
@@ -1766,8 +2139,8 @@ class RoktKit implements KitInterface {
   }
 
   private applyConsentPrivacy(isInit: boolean): void {
-    const manager = mp().getInstance?.()?._CookieConsentManager;
-    const user = mp().Identity?.getCurrentUser?.() || null;
+    const manager = this.getOwningInstance()?._CookieConsentManager;
+    const user = this.getOwningCurrentUser();
     const derived: PrivacyFlags = { noTargeting: false, noFunctional: false, doNotShareOrSell: false };
     // Without a mapping, core's derived flags stay untouched unless an earlier mapping set them.
     if (this._consentMappings.length || this._hasDerivedPrivacyFlags) {
@@ -1799,7 +2172,9 @@ class RoktKit implements KitInterface {
     if (isInit) return;
 
     // Storage goes first: the $NoTargeting sync below fans out to forwarders and must not be able to skip it.
-    if (previous.noFunctional !== flags.noFunctional) setDevicePersistenceDisabled(flags.noFunctional);
+    if (previous.noFunctional !== flags.noFunctional) {
+      this.setOwnerDevicePersistenceDisabled(flags.noFunctional);
+    }
     if ((flags.noFunctional || flags.noTargeting) && !(previous.noFunctional || previous.noTargeting)) {
       removeKitStorageFromDevice();
     }
@@ -1878,7 +2253,7 @@ class RoktKit implements KitInterface {
   private isTargetingDisabled(): boolean {
     return (
       this._effectivePrivacyFlags?.noTargeting === true ||
-      (mp().Rokt?.launcherOptions as Record<string, unknown> | undefined)?.noTargeting === true ||
+      (this.getOwningRoktManager()?.launcherOptions as Record<string, unknown> | undefined)?.noTargeting === true ||
       this.isDeviceIdDisabled()
     );
   }
@@ -1886,14 +2261,14 @@ class RoktKit implements KitInterface {
   // Core's normalizeRoktLauncherOptions turns noDeviceId or noDeviceID into noDeviceId, noFunctional and
   // noTargeting, but an older core passes either spelling through as written, so the kit applies the same rule.
   private isDeviceIdDisabled(): boolean {
-    const launcherOptions = mp()?.Rokt?.launcherOptions as Record<string, unknown> | undefined;
+    const launcherOptions = this.getOwningRoktManager()?.launcherOptions as Record<string, unknown> | undefined;
     return launcherOptions?.noDeviceId === true || launcherOptions?.noDeviceID === true;
   }
 
   private isPreselectionPrivacyAllowed(): boolean {
     return (
       this._effectivePrivacyFlags?.doNotShareOrSell !== true &&
-      (mp().Rokt?.launcherOptions as Record<string, unknown> | undefined)?.doNotShareOrSell !== true &&
+      (this.getOwningRoktManager()?.launcherOptions as Record<string, unknown> | undefined)?.doNotShareOrSell !== true &&
       (navigator as Navigator & { globalPrivacyControl?: boolean }).globalPrivacyControl !== true
     );
   }
@@ -2034,7 +2409,7 @@ class RoktKit implements KitInterface {
         },
       };
       exitIntentOptions[EXIT_INTENT_ORIGIN_OPTION] = true;
-      const selection = mp().Rokt?.selectPlacements?.(exitIntentOptions);
+      const selection = this.getOwningRoktManager()?.selectPlacements?.(exitIntentOptions);
       void Promise.resolve(selection).catch(() => undefined);
       return true;
     } catch {
@@ -2113,9 +2488,21 @@ class RoktKit implements KitInterface {
     _trackerId: unknown,
     filteredUserAttributes?: Record<string, unknown>,
   ): string {
+    this._launcherAttachSeq += 1;
+    const initOwner1 = this.getOwningInstance();
+    const initOwner2 = this.getOwningInstance();
+    this._initStore = initOwner1?._Store && initOwner1._Store === initOwner2?._Store ? initOwner1._Store : undefined;
+    this._initManager =
+      initOwner1?._CookieConsentManager && initOwner1._CookieConsentManager === initOwner2?._CookieConsentManager
+        ? initOwner1._CookieConsentManager
+        : undefined;
+    this._initRoktGen = (this.getOwningRoktManager() as ({ _s?: { initGeneration?: number } } & RoktManager) | undefined)?._s?.initGeneration;
+    const initStore = this._initStore;
+    const initManager = this._initManager;
+    const initRoktGen = this._initRoktGen;
     const mappings = parseSettingsString<ConsentMapping>((settings as unknown as RoktKitSettings).consentMappingSDK);
     this._consentMappings = this.parseConsentMappings(mappings);
-    if (this._consentMappings.length && !isFunction(mp().getInstance?.()?._CookieConsentManager?.replaceDerivedFlags)) {
+    if (this._consentMappings.length && !isFunction(this.getOwningInstance()?._CookieConsentManager?.replaceDerivedFlags)) {
       this.warnConsentPrivacyOnce(
         'core_derived_flags',
         'Rokt Kit: consent mapping is configured but this mParticle SDK version cannot apply it',
@@ -2126,9 +2513,9 @@ class RoktKit implements KitInterface {
     // Applied before anything else, so nothing later in init can fail open.
     const isFunctionalStorageDisabled =
       this._effectivePrivacyFlags?.noFunctional === true ||
-      (mp().Rokt?.launcherOptions as Record<string, unknown> | undefined)?.noFunctional === true ||
+      (this.getOwningRoktManager()?.launcherOptions as Record<string, unknown> | undefined)?.noFunctional === true ||
       this.isDeviceIdDisabled();
-    setDevicePersistenceDisabled(isFunctionalStorageDisabled);
+    this.setOwnerDevicePersistenceDisabled(isFunctionalStorageDisabled);
     if (isFunctionalStorageDisabled || this.isTargetingDisabled()) {
       removeKitStorageFromDevice();
     } else {
@@ -2146,7 +2533,11 @@ class RoktKit implements KitInterface {
     const accountId = kitSettings.accountId;
     this._identityCallCount = 0;
     this._lastNonModifyCallCount = 0;
+    this._loginClearedGeneration = 0;
     this._isModifyIdentityCallInProgress = false;
+    this._needsWorkspaceSearch = false;
+    this._workspaceSearchSeq += 1;
+    this._userAttributesMpid = undefined;
     this._exitIntentEnabledForAccount = isExitIntentAccountOverrideEnabled(accountId);
     const exitIntentConfig = this._exitIntentEnabledForAccount ? this.getEffectiveExitIntentConfig(accountId) : null;
     if (this._exitIntentEnabledForAccount) {
@@ -2183,7 +2574,8 @@ class RoktKit implements KitInterface {
       ? kitSettings.workspaceIdSyncApiKey
       : undefined;
 
-    const domain = mp().Rokt?.domain;
+    const owningRoktManager = this.getOwningRoktManager();
+    const domain = owningRoktManager?.domain;
     const { roktExtensionsQueryParams, legacyRoktExtensions, loadThankYouElement } = extractRoktExtensionConfig(
       kitSettings.roktExtensions,
     );
@@ -2192,7 +2584,7 @@ class RoktKit implements KitInterface {
       roktExtensionsQueryParams,
     );
     const launcherOptions: Record<string, unknown> = {
-      ...((mp().Rokt?.launcherOptions as Record<string, unknown>) || {}),
+      ...((owningRoktManager?.launcherOptions as Record<string, unknown>) || {}),
     };
     if (this._effectivePrivacyFlags) this.applyPrivacyFlagsToOptions(launcherOptions, this._effectivePrivacyFlags);
     this.integrationName = generateIntegrationName(launcherOptions.integrationName as string | undefined);
@@ -2267,7 +2659,7 @@ class RoktKit implements KitInterface {
     }
 
     if (loadThankYouElement) {
-      mp().Rokt.flushOnShoppableAdsReadyMessageQueue?.(this);
+      this.getOwningRoktManager()?.flushOnShoppableAdsReadyMessageQueue?.(this);
       loadRoktScript(ROKT_THANK_YOU_ELEMENT_SCRIPT_ID, generateThankYouElementScript(domain), {
         onLoad: () => {
           this._isThankYouElementLoaded = true;
@@ -2287,6 +2679,9 @@ class RoktKit implements KitInterface {
       const launcherScriptUrl = generateLauncherScript(domain, effectiveRoktExtensionsQueryParams);
       const adoptedLauncherScript = loadRoktScript(ROKT_INTEGRATION_SCRIPT_ID, launcherScriptUrl, {
         onLoad: () => {
+          if (!this.isOwningInitCurrent(initStore, initManager, initRoktGen)) {
+            return;
+          }
           if (this.isLauncherReadyToAttach()) {
             // Consent may have changed while the script loaded.
             this.refreshConsentPrivacy();
@@ -2357,7 +2752,8 @@ class RoktKit implements KitInterface {
       return 'Kit not ready for forwarder: ' + name;
     }
 
-    if (isFunction(mp().Rokt?.setLocalSessionAttribute) && !isAutoClickEvent(event)) {
+    const owningRoktManager = this.getOwningRoktManager();
+    if (isFunction(owningRoktManager?.setLocalSessionAttribute) && !isAutoClickEvent(event)) {
       if (!isEmpty(this.placementEventAttributeMappingLookup)) {
         this.applyPlacementEventAttributeMapping(event);
       }
@@ -2365,7 +2761,7 @@ class RoktKit implements KitInterface {
       if (!isEmpty(this.placementEventMappingLookup)) {
         const hashedEvent = hashEventMessage(event.EventDataType, event.EventCategory, event.EventName ?? '');
         if (this.placementEventMappingLookup[String(hashedEvent)]) {
-          mp().Rokt.setLocalSessionAttribute?.(this.placementEventMappingLookup[String(hashedEvent)], true);
+          owningRoktManager!.setLocalSessionAttribute!(this.placementEventMappingLookup[String(hashedEvent)], true);
         }
       }
     }
@@ -2435,7 +2831,11 @@ class RoktKit implements KitInterface {
   }
 
   private handleIdentityComplete(user: IMParticleUser, callbackName: string): string {
+    if (callbackName !== 'onUserIdentified') {
+      this._needsWorkspaceSearch = false;
+    }
     this.userAttributes = this.withoutCarryDeniedAttributes(user.getAllUserAttributes());
+    this._userAttributesMpid = String(user?.getMPID?.() ?? '') || undefined;
     return 'Successfully called ' + callbackName + ' for forwarder: ' + name;
   }
 
@@ -2446,10 +2846,14 @@ class RoktKit implements KitInterface {
     } else {
       this._identityCallCount += 1;
       this._lastNonModifyCallCount = this._identityCallCount;
+      if (!this.isUserLoggedIn(user)) {
+        this._loginClearedGeneration += 1;
+      }
     }
     this.refreshConsentPrivacy();
     const filteredUser = user as FilteredUser;
     this.filters.filteredUser = filteredUser;
+    this._needsWorkspaceSearch = false;
     dropFormEmailHashOfOtherShopper(this.buildPreselectHost());
     this._workspaceSearchInFlightPromise = this.search(filteredUser);
     const result = this.handleIdentityComplete(user, 'onUserIdentified');
@@ -2464,12 +2868,25 @@ class RoktKit implements KitInterface {
   private search(filteredUser: FilteredUser): Promise<void> {
     const apiKey = this._workspaceIdSyncApiKey;
     if (!apiKey) {
+      this._workspaceSearchSeq += 1;
+      this._workspaceSearchInFlightPromise = null;
       this.userIdentifiedInWorkspace = false;
       this._workspaceLastSearchedIdentitiesKey = undefined;
       return Promise.resolve();
     }
-    const search = mp().Identity?.search;
+    if (this.isInstanceOptedOut(this.getOwningInstance())) {
+      this._needsWorkspaceSearch = true;
+      this._workspaceSearchSeq += 1;
+      this._workspaceSearchInFlightPromise = null;
+      this.userIdentifiedInWorkspace = false;
+      this._workspaceLastSearchedIdentitiesKey = undefined;
+      return Promise.resolve();
+    }
+    const owningIdentity = this.getOwningInstance()?.Identity as { search?: typeof window.mParticle.Identity.search } | undefined;
+    const search = typeof owningIdentity?.search === 'function' ? owningIdentity.search : mp().Identity?.search;
     if (typeof search !== 'function') {
+      this._workspaceSearchSeq += 1;
+      this._workspaceSearchInFlightPromise = null;
       this.userIdentifiedInWorkspace = false;
       this._workspaceLastSearchedIdentitiesKey = undefined;
       return Promise.resolve();
@@ -2495,6 +2912,8 @@ class RoktKit implements KitInterface {
 
     const identityKeys = Object.keys(knownIdentities);
     if (identityKeys.length === 0) {
+      this._workspaceSearchSeq += 1;
+      this._workspaceSearchInFlightPromise = null;
       this.userIdentifiedInWorkspace = false;
       this._workspaceLastSearchedIdentitiesKey = undefined;
       return Promise.resolve();
@@ -2520,12 +2939,16 @@ class RoktKit implements KitInterface {
     // dedupes.
     this.userIdentifiedInWorkspace = false;
     this._workspaceLastSearchedIdentitiesKey = identitiesKey;
+    const searchSeq = ++this._workspaceSearchSeq;
 
     return new Promise<void>((resolve) => {
       try {
         search(apiKey, knownIdentities as IUserIdentities, (result: WorkspaceIdSyncResult) => {
-          if (result?.httpCode === 200) {
-            this.userIdentifiedInWorkspace = true;
+          if (searchSeq === this._workspaceSearchSeq) {
+            this._workspaceSearchInFlightPromise = null;
+            if (result?.httpCode === 200) {
+              this.userIdentifiedInWorkspace = true;
+            }
           }
           resolve();
         });
@@ -2534,7 +2957,10 @@ class RoktKit implements KitInterface {
         // Dispatch failed — clear the cache so the same identifier set
         // can retry on the next identification rather than being stuck
         // behind a poisoned entry that short-circuits future searches.
-        this._workspaceLastSearchedIdentitiesKey = undefined;
+        if (searchSeq === this._workspaceSearchSeq) {
+          this._workspaceSearchInFlightPromise = null;
+          this._workspaceLastSearchedIdentitiesKey = undefined;
+        }
         resolve();
       }
     });
@@ -2544,20 +2970,52 @@ class RoktKit implements KitInterface {
     this._isModifyIdentityCallInProgress = false;
     this._identityCallCount += 1;
     this._lastNonModifyCallCount = this._identityCallCount;
+    if (!this.isUserLoggedIn(user)) {
+      this._loginClearedGeneration += 1;
+    }
     return this.handleIdentityComplete(user, 'onLoginComplete');
   }
 
-  public onLogoutComplete(user: IMParticleUser, _filteredIdentityRequest: unknown): string {
-    this._isModifyIdentityCallInProgress = false;
-    this._identityCallCount += 1;
-    this._lastNonModifyCallCount = this._identityCallCount;
+  private isUserLoggedIn(user?: IMParticleUser): boolean {
+    const liveUser = this.getOwningCurrentUser();
+    const hasUserFn = typeof user?.isLoggedIn === 'function';
+    const hasLiveFn = typeof liveUser?.isLoggedIn === 'function';
+    if (hasUserFn && user!.isLoggedIn!() !== true) {
+      return false;
+    }
+    if (hasLiveFn && liveUser!.isLoggedIn!() !== true) {
+      return false;
+    }
+    return hasUserFn || hasLiveFn;
+  }
+
+  private cancelPendingWaits(): void {
+    const cancelers = Array.from(this._waitCancelers);
+    this._waitCancelers.clear();
+    for (let i = 0; i < cancelers.length; i++) {
+      cancelers[i]();
+    }
+  }
+
+  private invalidateWorkspaceSearch(needsRestart: boolean): void {
+    this._workspaceSearchSeq += 1;
+    this.userIdentifiedInWorkspace = false;
+    this._workspaceSearchInFlightPromise = null;
+    this._workspaceLastSearchedIdentitiesKey = undefined;
+    if (needsRestart) this._needsWorkspaceSearch = true;
+  }
+
+  public onLogout(): void {
+    this._logoutGeneration += 1;
+    this._loginClearedGeneration += 1;
     // Anonymous sessions must not carry the previous user's match forward.
     // Clear the flag explicitly here. Also clear the identities cache so a
     // re-login (possibly with the same identifiers) dispatches a fresh
     // search rather than reusing a stale answer.
-    this.userIdentifiedInWorkspace = false;
-    this._workspaceSearchInFlightPromise = null;
-    this._workspaceLastSearchedIdentitiesKey = undefined;
+    this.invalidateWorkspaceSearch(false);
+    cancelScheduledPreselectDispatch(this._preselectState);
+    this._preselectState.pending = [];
+    this.cancelPendingWaits();
     // The mpid check at recovery time already stops a persisted preselect from firing for
     // the wrong user; clear eagerly too so it doesn't sit around waiting to be checked.
     if (this.accountId) {
@@ -2566,6 +3024,13 @@ class RoktKit implements KitInterface {
       clearPreselectArrivals(this.accountId);
       this.forgetCartAdd();
     }
+  }
+
+  public onLogoutComplete(user: IMParticleUser, _filteredIdentityRequest: unknown): string {
+    this._isModifyIdentityCallInProgress = false;
+    this._identityCallCount += 1;
+    this._lastNonModifyCallCount = this._identityCallCount;
+    this.onLogout();
     return this.handleIdentityComplete(user, 'onLogoutComplete');
   }
 
@@ -2573,10 +3038,100 @@ class RoktKit implements KitInterface {
     this._identityCallCount += 1;
     this._isModifyIdentityCallInProgress = true;
     // A modify that left the login flag set needs no exemption, so a failed call that clears it later still counts.
-    if (mp()?.Identity?.getCurrentUser?.()?.isLoggedIn?.() === true) {
+    if (this.getOwningCurrentUser()?.isLoggedIn?.() === true) {
       this._lastNonModifyCallCount = this._identityCallCount;
     }
     return this.handleIdentityComplete(user, 'onModifyComplete');
+  }
+
+  private restartSkippedWorkspaceSearch(): void {
+    if (
+      !this._needsWorkspaceSearch ||
+      !this.launcher ||
+      !this.filters?.filteredUser ||
+      !this.isPlacementConsentAllowed()
+    ) {
+      return;
+    }
+    const currentMpid = String(this.getOwningCurrentUser()?.getMPID?.() ?? '');
+    const filteredMpid = String(this.filters.filteredUser.getMPID?.() ?? '');
+    if (currentMpid && filteredMpid && currentMpid !== filteredMpid) {
+      return;
+    }
+    if (filteredMpid && this._userAttributesMpid !== filteredMpid) {
+      this.userAttributes = this.withoutCarryDeniedAttributes(
+        this.filters.filteredUser.getAllUserAttributes?.() || {},
+      );
+      this._userAttributesMpid = filteredMpid;
+    }
+    this._needsWorkspaceSearch = false;
+    this._workspaceSearchInFlightPromise = this.search(this.filters.filteredUser);
+  }
+
+  /**
+   * Invalidates pending waits when consent is revoked so a later re-grant requires a fresh call.
+   */
+  public onConsentRevoked(): void {
+    this._optOutGeneration += 1;
+    this.invalidateWorkspaceSearch(true);
+    cancelScheduledPreselectDispatch(this._preselectState);
+    this._preselectState.pending = [];
+    this.cancelPendingWaits();
+    if (this.accountId) {
+      clearPendingPreselect(this.accountId);
+      clearActivePreselects(this.accountId);
+      clearPreselectArrivals(this.accountId);
+      this.forgetCartAdd();
+    }
+  }
+
+  /**
+   * Releases listeners, waits, and device persistence ownership when core detaches this kit.
+   * Persisted preselect records are preserved here and cleared only on revocation, opt-out, or logout.
+   */
+  public onDetach(): void {
+    this._launcherAttachSeq += 1;
+    this._optOutGeneration += 1;
+    this.invalidateWorkspaceSearch(true);
+    cancelScheduledPreselectDispatch(this._preselectState);
+    this._preselectState.pending = [];
+    this.cancelPendingWaits();
+    this.disarmPreselectEmailInputListener();
+    this.onRouteChange = undefined;
+    this.onCheckoutIntent = undefined;
+    this.onPaymentPick = undefined;
+    const liveStore = this.getOwningInstance()?._Store as { configurationLoaded?: boolean } | undefined;
+    if (liveStore?.configurationLoaded !== false) {
+      this.setOwnerDevicePersistenceDisabled(false);
+    }
+    if (this.isKitReady() && isFunction(this.launcher?.terminate)) {
+      void Promise.resolve()
+        .then(() => this.terminate())
+        .catch(() => undefined);
+    }
+  }
+
+  /**
+   * Cancels any scheduled or pending pre-selection dispatches when the user opts out.
+   */
+  public setOptOut(isOptingOut: boolean): string {
+    this._isOptedOut = Boolean(isOptingOut);
+    if (isOptingOut) {
+      this._optOutGeneration += 1;
+      this.invalidateWorkspaceSearch(true);
+      cancelScheduledPreselectDispatch(this._preselectState);
+      this._preselectState.pending = [];
+      this.cancelPendingWaits();
+      if (this.accountId) {
+        clearPendingPreselect(this.accountId);
+        clearActivePreselects(this.accountId);
+        clearPreselectArrivals(this.accountId);
+        this.forgetCartAdd();
+      }
+    } else {
+      this.restartSkippedWorkspaceSearch();
+    }
+    return 'Successfully set opt out for forwarder: ' + name;
   }
 
   /**
@@ -2605,26 +3160,85 @@ class RoktKit implements KitInterface {
    */
   public selectPlacements(options: Record<string, unknown>): RoktSelection | Promise<RoktSelection> | undefined {
     this.refreshConsentPrivacy();
-    const callTimeUser = this.currentUserSnapshot();
-    const recreate = this.recreateLauncherIfTerminated();
-    if (recreate) {
-      const inFlight = this._workspaceSearchInFlightPromise;
-      const waitForSearch = inFlight
-        ? Promise.race([
-            inFlight,
-            new Promise<void>((resolve) => setTimeout(resolve, WORKSPACE_SEARCH_SELECT_TIMEOUT_MS)),
-          ])
-        : Promise.resolve();
-      return Promise.all([recreate, waitForSearch]).then(() =>
-        this._dispatchPlacements(options, callTimeUser),
-      ) as Promise<RoktSelection>;
+    if (!this.isPlacementConsentAllowed()) {
+      if (options) {
+        getPreselectRollback(options)?.();
+      }
+      if (options?.preselect === true) {
+        return undefined;
+      }
+      this.loggingService?.log({
+        message: 'Rokt Kit: Dropped a selectPlacements call because consent or opt-out disallows forwarding',
+        code: 'SELECT_PLACEMENTS_FORWARDING_DISALLOWED',
+      });
+      return this.createEmptySelection();
     }
-    if (this._workspaceSearchInFlightPromise) {
+    this.restartSkippedWorkspaceSearch();
+    const callTimeUser = this.currentUserSnapshot();
+    const callOptOutGeneration = this._optOutGeneration;
+    const callInst1 = this.getOwningInstance();
+    const callInst2 = this.getOwningInstance();
+    const callStore =
+      (callInst1?._Store && callInst1._Store === callInst2?._Store ? callInst1._Store : undefined) ?? this._initStore;
+    const callManager =
+      (callInst1?._CookieConsentManager && callInst1._CookieConsentManager === callInst2?._CookieConsentManager
+        ? callInst1._CookieConsentManager
+        : undefined) ?? this._initManager;
+    const callRoktGen =
+      (this.getOwningRoktManager() as ({ _s?: { initGeneration?: number } } & RoktManager) | undefined)?._s?.initGeneration ?? this._initRoktGen;
+    const recreate = this.recreateLauncherIfTerminated();
+    if (recreate || this._workspaceSearchInFlightPromise) {
+      const rawCallAttrs = this.filters?.filteredUser?.getAllUserAttributes?.();
+      const callFilteredAttrs = rawCallAttrs ? { ...rawCallAttrs } : undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let resolveCancel: (() => void) | undefined;
+      const cancelPromise = new Promise<void>((resolve) => {
+        resolveCancel = resolve;
+      });
+      this._waitCancelers.add(resolveCancel!);
+      const cleanup = (): void => {
+        this._waitCancelers.delete(resolveCancel!);
+        if (timer !== undefined) clearTimeout(timer);
+      };
       const inFlight = this._workspaceSearchInFlightPromise;
-      return Promise.race([
-        inFlight,
-        new Promise<void>((resolve) => setTimeout(resolve, WORKSPACE_SEARCH_SELECT_TIMEOUT_MS)),
-      ]).then(() => this._dispatchPlacements(options, callTimeUser)) as Promise<RoktSelection>;
+      const searchTimeout = inFlight
+        ? new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, WORKSPACE_SEARCH_SELECT_TIMEOUT_MS);
+          })
+        : undefined;
+      const raced = recreate
+        ? Promise.race([
+            inFlight ? Promise.all([recreate, Promise.race([inFlight, searchTimeout!])]) : recreate,
+            cancelPromise,
+          ])
+        : Promise.race([inFlight!, searchTimeout!, cancelPromise]);
+      return raced.then(
+        () => {
+          cleanup();
+          if (
+            !this.isOwningInitCurrent(callStore, callManager, callRoktGen) ||
+            this._optOutGeneration !== callOptOutGeneration
+          ) {
+            if (options) {
+              getPreselectRollback(options)?.();
+            }
+            if (options?.preselect === true) {
+              return undefined as unknown as RoktSelection;
+            }
+            return this.createEmptySelection();
+          }
+          return this._dispatchPlacements(
+            options,
+            callTimeUser,
+            callOptOutGeneration,
+            callFilteredAttrs,
+          ) as RoktSelection;
+        },
+        (err) => {
+          cleanup();
+          throw err;
+        },
+      );
     }
     return this._dispatchPlacements(options);
   }
@@ -2691,7 +3305,7 @@ class RoktKit implements KitInterface {
   }
 
   private isStillCurrentUser(mpid: string, requireLogin: boolean): boolean {
-    const currentUser = mp().Identity?.getCurrentUser?.() as FilteredUser | null | undefined;
+    const currentUser = this.getOwningCurrentUser();
     return (
       mpid !== '' &&
       String(this.filters?.filteredUser?.getMPID?.() ?? '') === mpid &&
@@ -2701,7 +3315,7 @@ class RoktKit implements KitInterface {
   }
 
   private currentUserSnapshot(): CallTimeUser {
-    const currentUser = mp()?.Identity?.getCurrentUser?.() as FilteredUser | null | undefined;
+    const currentUser = this.getOwningCurrentUser();
     return {
       mpid: String(currentUser?.getMPID?.() ?? ''),
       loggedIn: currentUser?.isLoggedIn?.() === true,
@@ -2709,14 +3323,16 @@ class RoktKit implements KitInterface {
         (value) => isString(value) && value !== '',
       ),
       identityCallCount: this._identityCallCount,
+      logoutGeneration: this._logoutGeneration,
+      loginClearedGeneration: this._loginClearedGeneration,
     };
   }
 
   // A modify response carries no login flag, so core can report the user as logged out after a modify while keeping
   // the MPID; exempt the cleared flag only when every identity callback since the snapshot was such a modify. A failed
   // identity call clears the flag without any kit callback, so a modify that left the flag set never takes it.
-  private hasUserChangedSince(callTime: CallTimeUser): boolean {
-    const currentUser = mp().Identity?.getCurrentUser?.() as FilteredUser | null | undefined;
+  private hasUserSnapshotChangedSince(callTime: CallTimeUser): boolean {
+    const currentUser = this.getOwningCurrentUser();
     const loginClearedByModify =
       this._identityCallCount > callTime.identityCallCount &&
       this._lastNonModifyCallCount <= callTime.identityCallCount;
@@ -2726,28 +3342,74 @@ class RoktKit implements KitInterface {
     );
   }
 
+  private hasUserChangedSince(callTime: CallTimeUser): boolean {
+    return callTime.logoutGeneration !== this._logoutGeneration || this.hasUserSnapshotChangedSince(callTime);
+  }
+
+  // Returns true only on a confirmed shopper change (MPID change from a logged-in user, MPID
+  // change from an identified or guest user whose carried email does not match the new user,
+  // explicit logout, or a completed non-modify identity callback that cleared login state).
+  // An email-driven MPID change from a guest or identified-but-not-logged-in user without logout
+  // keeps the same shopper, and a failed identity call such as HTTP 400 logout clears isLoggedIn
+  // without changing MPID or firing any kit identity callback, so neither is treated as a shopper
+  // switch for session ID persistence or engagement click logging.
+  private hasConfirmedUserChangedSince(
+    callTime: CallTimeUser,
+    carriedAttributes?: Record<string, unknown>,
+  ): boolean {
+    if (callTime.logoutGeneration !== this._logoutGeneration) {
+      return true;
+    }
+    const currentUser = this.getOwningCurrentUser();
+    if (String(currentUser?.getMPID?.() ?? '') !== callTime.mpid) {
+      if (callTime.loggedIn) {
+        return true;
+      }
+      if (carriedAttributes) {
+        if (!this.mayGoOutForNewUser(callTime, carriedAttributes)) {
+          return true;
+        }
+      } else if (callTime.hasIdentities) {
+        return true;
+      }
+    }
+    return (
+      callTime.loggedIn &&
+      callTime.loginClearedGeneration !== this._loginClearedGeneration &&
+      currentUser?.isLoggedIn?.() !== true
+    );
+  }
+
   // A call whose user changed while it waited goes out for the new user only when nothing it carries belongs to
   // someone else: its user had no identities and it carries no email, as when an anonymous shopper logs in, or the
   // new user holds every email form it carries, as when core identifies with a passed email that differs from the
   // user's. A logout during the wait drops the call even when the email or MPID survives the logout.
   private mayGoOutForNewUser(callTime: CallTimeUser, attributes: Record<string, unknown>): boolean {
-    const currentUser = mp().Identity?.getCurrentUser?.() as FilteredUser | null | undefined;
+    if (callTime.logoutGeneration !== this._logoutGeneration) {
+      return false;
+    }
+    const currentUser = this.getOwningCurrentUser();
     if (callTime.loggedIn && currentUser?.isLoggedIn?.() !== true) {
       return false;
     }
     const identities = (currentUser?.getUserIdentities?.()?.userIdentities || {}) as Record<string, unknown>;
     const hashedKey = this._mappedEmailSha256Key;
-    // Read the way core reads the hashed email it identifies with.
-    const hashedEmail = attributes[RoktKit.EMAIL_SHA256_KEY] || (hashedKey ? attributes[hashedKey] : undefined);
+    // Read the way core reads the hashed email it identifies with: only when hashedKey is set.
+    const hashedEmail = hashedKey
+      ? attributes[RoktKit.EMAIL_SHA256_KEY] || attributes[hashedKey]
+      : undefined;
     const carried: Array<[unknown, unknown]> = [];
     if (attributes.email) {
       carried.push([attributes.email, identities.email]);
     }
-    if (hashedEmail) {
-      carried.push([hashedEmail, hashedKey ? identities[hashedKey] : undefined]);
+    if (hashedEmail && hashedKey) {
+      carried.push([hashedEmail, identities[hashedKey]]);
     }
     if (carried.length === 0) {
-      return !callTime.hasIdentities;
+      if (attributes[RoktKit.EMAIL_SHA256_KEY]) {
+        return false;
+      }
+      return !callTime.hasIdentities && !callTime.loggedIn;
     }
     return carried.every(([value, held]) => isString(value) && value === held);
   }
@@ -2767,6 +3429,8 @@ class RoktKit implements KitInterface {
   private _dispatchPlacements(
     options: Record<string, unknown>,
     callTimeUser?: CallTimeUser,
+    callOptOutGeneration?: number,
+    callFilteredAttrs?: Record<string, unknown>,
   ): RoktSelection | Promise<RoktSelection> | undefined {
     this.refreshConsentPrivacy();
     // Undoes the fire's records if this call is dropped below.
@@ -2820,7 +3484,10 @@ class RoktKit implements KitInterface {
     }
     // The same rule holds for any call that waited: a logout or user switch during the wait would send, and log, the
     // old user's attributes as the new user's.
-    const userChanged = callTimeUser !== undefined && this.hasUserChangedSince(callTimeUser);
+    const snapshotChanged = callTimeUser !== undefined && this.hasUserSnapshotChangedSince(callTimeUser);
+    const userChanged =
+      callTimeUser !== undefined &&
+      (callTimeUser.logoutGeneration !== this._logoutGeneration || snapshotChanged);
     // The wait may have ended on the previous user's search, and its result lands in the one flag the kit keeps for
     // every user. A user with no identities has no search.
     const previousSearchMayHaveAnswered = userChanged && callTimeUser?.hasIdentities === true;
@@ -2839,7 +3506,20 @@ class RoktKit implements KitInterface {
         code: 'SELECT_PLACEMENTS_USER_CHANGED',
       });
       rollback?.();
-      return undefined;
+      return snapshotChanged ? undefined : this.createEmptySelection();
+    }
+    const optedOutDuringWait =
+      callOptOutGeneration !== undefined && callOptOutGeneration !== this._optOutGeneration;
+    if (optedOutDuringWait || !this.isPlacementConsentAllowed()) {
+      rollback?.();
+      if (options.preselect === true) {
+        return undefined;
+      }
+      this.loggingService?.log({
+        message: 'Rokt Kit: Dropped a selectPlacements call because consent or opt-out disallows forwarding',
+        code: 'SELECT_PLACEMENTS_FORWARDING_DISALLOWED',
+      });
+      return this.createEmptySelection();
     }
     const formEmail = isObject(transientOption) ? transientOption : undefined;
     const formEmailKey = formEmail && isString(formEmail.key) ? formEmail.key : undefined;
@@ -2857,6 +3537,21 @@ class RoktKit implements KitInterface {
         return this.dropPreselect(rollback, 'form_email_dropped', { cause: dropCause });
       }
     }
+    const filters = this.filters || {};
+    const userAttributeFilters = (filters.userAttributeFilters as string[]) || [];
+    const filteredUser = filters.filteredUser || null;
+    const mpid = filteredUser ? filteredUser.getMPID() : null;
+    const currentMpid = mpid ? String(mpid) : '';
+    if (this._userAttributesMpid && currentMpid && currentMpid !== this._userAttributesMpid) {
+      this.userAttributes = this.withoutCarryDeniedAttributes(
+        filteredUser?.getAllUserAttributes?.() || {},
+      );
+      this.invalidateWorkspaceSearch(false);
+      this._userAttributesMpid = currentMpid;
+    } else if (!this._userAttributesMpid && currentMpid) {
+      this._userAttributesMpid = currentMpid;
+    }
+
     const attributes = (options.attributes as Record<string, unknown>) || {};
     const cachedUserAttributes = this.withoutCarryDeniedAttributes(this.userAttributes);
     const placementAttributes: Record<string, unknown> = { ...cachedUserAttributes, ...attributes };
@@ -2868,11 +3563,6 @@ class RoktKit implements KitInterface {
       TIME_ON_SITE_KEYS.forEach((key) => delete placementAttributes[key]);
       Object.assign(placementAttributes, timeOnSite);
     }
-
-    const filters = this.filters || {};
-    const userAttributeFilters = (filters.userAttributeFilters as string[]) || [];
-    const filteredUser = filters.filteredUser || null;
-    const mpid = filteredUser ? filteredUser.getMPID() : null;
 
     let filteredAttributes: Record<string, unknown>;
 
@@ -2892,6 +3582,61 @@ class RoktKit implements KitInterface {
         persistedAttributes[formEmailKey] = cachedUserAttributes[formEmailKey];
       } else {
         delete persistedAttributes[formEmailKey];
+      }
+    }
+    const staleList = Array.isArray(options._staleAttrKeys) ? (options._staleAttrKeys as string[]) : [];
+    const hasWaitSnapshot = callFilteredAttrs !== undefined;
+    if (staleList.length || hasWaitSnapshot) {
+      const filteredProfile = filteredUser?.getAllUserAttributes?.();
+      const safeProfile = filteredProfile
+        ? this.withoutCarryDeniedAttributes(
+            filters?.filterUserAttributes
+              ? filters.filterUserAttributes(filteredProfile, userAttributeFilters)
+              : filteredProfile,
+          )
+        : undefined;
+      const safeCallProfile = callFilteredAttrs
+        ? this.withoutCarryDeniedAttributes(
+            filters?.filterUserAttributes
+              ? filters.filterUserAttributes(callFilteredAttrs, userAttributeFilters)
+              : callFilteredAttrs,
+          )
+        : undefined;
+      for (const key of Object.keys(persistedAttributes)) {
+        const lowerKey = key.toLowerCase();
+        const markedStale = staleList.indexOf(lowerKey) !== -1;
+        let changedDuringWait = false;
+        if (!markedStale && safeCallProfile !== undefined && safeProfile !== undefined) {
+          const callMatch = Object.keys(safeCallProfile).find((pk) => pk.toLowerCase() === lowerKey);
+          const liveMatch = Object.keys(safeProfile).find((pk) => pk.toLowerCase() === lowerKey);
+          const hadAtCall = callMatch !== undefined;
+          const hasNow = liveMatch !== undefined;
+          const callVal = hadAtCall ? safeCallProfile[callMatch!] : undefined;
+          const liveVal = hasNow ? safeProfile[liveMatch!] : undefined;
+          const sameVal =
+            callVal === liveVal ||
+            (Array.isArray(callVal) &&
+              Array.isArray(liveVal) &&
+              callVal.length === liveVal.length &&
+              callVal.every((v, idx) => v === liveVal[idx]));
+          if (hadAtCall !== hasNow || (hadAtCall && hasNow && !sameVal)) {
+            changedDuringWait = true;
+          }
+        }
+        if (markedStale || changedDuringWait) {
+          if (safeProfile !== undefined) {
+            const liveMatch = Object.keys(safeProfile).find((pk) => pk.toLowerCase() === lowerKey);
+            if (liveMatch !== undefined) {
+              persistedAttributes[key] = safeProfile[liveMatch];
+            } else {
+              delete persistedAttributes[key];
+            }
+          } else if (Object.prototype.hasOwnProperty.call(cachedUserAttributes, key)) {
+            persistedAttributes[key] = cachedUserAttributes[key];
+          } else {
+            delete persistedAttributes[key];
+          }
+        }
       }
     }
     this.userAttributes = persistedAttributes;
@@ -3013,8 +3758,22 @@ class RoktKit implements KitInterface {
       ...(cacheMatchValues ? { cacheMatchValues } : {}),
       ...(cacheMatchTokens ? { cacheMatchTokens } : {}),
     };
+    delete selectPlacementsOptions._staleAttrKeys;
 
     const snapshot = this.currentUserSnapshot();
+    const dispatchOptOutGeneration = this._optOutGeneration;
+    const dispatchInst1 = this.getOwningInstance();
+    const dispatchInst2 = this.getOwningInstance();
+    const dispatchStore =
+      (dispatchInst1?._Store && dispatchInst1._Store === dispatchInst2?._Store ? dispatchInst1._Store : undefined) ??
+      this._initStore;
+    const dispatchManager =
+      (dispatchInst1?._CookieConsentManager &&
+      dispatchInst1._CookieConsentManager === dispatchInst2?._CookieConsentManager
+        ? dispatchInst1._CookieConsentManager
+        : undefined) ?? this._initManager;
+    const dispatchRoktGen =
+      (this.getOwningRoktManager() as ({ _s?: { initGeneration?: number } } & RoktManager) | undefined)?._s?.initGeneration ?? this._initRoktGen;
     const dispatchUser =
       callTimeUser?.loggedIn && !userChanged && !snapshot.loggedIn
         ? { ...snapshot, loggedIn: true, identityCallCount: callTimeUser.identityCallCount }
@@ -3033,12 +3792,24 @@ class RoktKit implements KitInterface {
       // identities and its cached attributes. So it goes to a new user only when the dispatch user was anonymous,
       // not logged in and with no identities, as when an anonymous shopper logs in. A new user who holds the call's
       // email is not enough, unlike for a call that waited: the rest of the attributes would still be another user's.
-      if (this.hasUserChangedSince(dispatchUser) && (dispatchUser.loggedIn || dispatchUser.hasIdentities)) {
-        this.loggingService?.log({
-          message: 'Rokt Kit: Skipped the selectPlacements event because its user changed before the selection resolved',
-          code: 'SELECT_PLACEMENTS_EVENT_USER_CHANGED',
-        });
+      if (
+        !this.isOwningInitCurrent(dispatchStore, dispatchManager, dispatchRoktGen) ||
+        !this.isPlacementConsentAllowed() ||
+        this._optOutGeneration !== dispatchOptOutGeneration
+      ) {
         return;
+      }
+      if (this.hasUserChangedSince(dispatchUser)) {
+        if (dispatchUser.loggedIn || dispatchUser.hasIdentities) {
+          this.loggingService?.log({
+            message: 'Rokt Kit: Skipped the selectPlacements event because its user changed before the selection resolved',
+            code: 'SELECT_PLACEMENTS_EVENT_USER_CHANGED',
+          });
+          return;
+        }
+        if (dispatchUser.logoutGeneration !== this._logoutGeneration) {
+          return;
+        }
       }
       this.logSelectPlacementsEvent(selectPlacementsAttributes);
     };
@@ -3048,8 +3819,18 @@ class RoktKit implements KitInterface {
         if (isPreselect) {
           return;
         }
-        this.trackPlacementEngagement(sel);
-        return sel?.context?.sessionId?.then((sessionId) => this.setRoktSessionId(sessionId));
+        this.trackPlacementEngagement(sel, dispatchUser, dispatchOptOutGeneration, selectPlacementsAttributes);
+        return sel?.context?.sessionId?.then((sessionId) => {
+          if (
+            !this.isPlacementConsentAllowed() ||
+            !this.isOwningInitCurrent(dispatchStore, dispatchManager, dispatchRoktGen) ||
+            this._optOutGeneration !== dispatchOptOutGeneration ||
+            this.hasConfirmedUserChangedSince(dispatchUser, selectPlacementsAttributes)
+          ) {
+            return;
+          }
+          this.setRoktSessionId(sessionId);
+        });
       })
       .catch(() => undefined)
       .finally(logSelection);
@@ -3059,10 +3840,17 @@ class RoktKit implements KitInterface {
 
   // Logs each press of a placement's response buttons, and each close, as an auto button click. The
   // placement's frame keeps its buttons and text from the page, so only the response kind goes out.
-  private trackPlacementEngagement(selection: RoktSelection | undefined): void {
+  private trackPlacementEngagement(
+    selection: RoktSelection | undefined,
+    dispatchSnap?: CallTimeUser,
+    dispatchOptOutGen?: number,
+    dispatchAttrs?: Record<string, unknown>,
+  ): void {
     if (!selection || !isFunction(selection.on)) {
       return;
     }
+    const snap = dispatchSnap || this.currentUserSnapshot();
+    const optOutGen = dispatchOptOutGen ?? this._optOutGeneration;
     // Presses still waiting for a positive response, oldest first, per placement. A replay can deliver
     // several presses before their positive responses.
     const pending: Record<string, Array<ReturnType<typeof setTimeout>>> = {};
@@ -3070,7 +3858,7 @@ class RoktKit implements KitInterface {
       const timers = pending[placementId] || [];
       timers.splice(timers.indexOf(timer), 1);
       clearTimeout(timer);
-      this.logPlacementEngagement(placementId, response);
+      this.logPlacementEngagement(placementId, response, snap, optOutGen, dispatchAttrs);
     };
     const subscribe = (eventName: string, callback: (placementId: string, event?: RoktSelectionEvent) => void) => {
       try {
@@ -3081,7 +3869,7 @@ class RoktKit implements KitInterface {
     };
     subscribe('OFFER_ENGAGEMENT', (placementId) => {
       // A press made while clicks may not be logged is dropped, so a later opt-in can't log it.
-      if (!this.canLogPlacementClick()) {
+      if (!this.canLogPlacementClick(snap, optOutGen, dispatchAttrs)) {
         return;
       }
       const timer: ReturnType<typeof setTimeout> = setTimeout(
@@ -3100,7 +3888,7 @@ class RoktKit implements KitInterface {
     });
     subscribe('PLACEMENT_CLOSED', (placementId) => {
       (pending[placementId] || []).slice().forEach((timer) => settle(placementId, timer, 'negative'));
-      this.logPlacementEngagement(placementId, 'close');
+      this.logPlacementEngagement(placementId, 'close', snap, optOutGen, dispatchAttrs);
     });
     subscribe('LINK_ENGAGEMENT', (placementId, event) => {
       const domain = event?.body?.domain;
@@ -3109,17 +3897,37 @@ class RoktKit implements KitInterface {
         typeof domain === 'string' && domain.length <= 253 && LINK_DOMAIN.test(domain.toLowerCase())
           ? domain.toLowerCase()
           : undefined,
+        snap,
+        optOutGen,
+        dispatchAttrs,
       );
     });
   }
 
   // Checked when each click is logged, since the launcher calls back outside core's own gates.
-  private canLogPlacementClick(): boolean {
-    return this.isCheckoutIntentActive() && this.isForwardingAllowed() && isFunction(mp().logEvent);
+  private canLogPlacementClick(
+    dispatchSnap?: CallTimeUser,
+    dispatchOptOutGen?: number,
+    dispatchAttrs?: Record<string, unknown>,
+  ): boolean {
+    if (
+      (dispatchOptOutGen !== undefined && this._optOutGeneration !== dispatchOptOutGen) ||
+      (dispatchSnap && this.hasConfirmedUserChangedSince(dispatchSnap, dispatchAttrs))
+    ) {
+      return false;
+    }
+    return this.isCheckoutIntentActive() && this.isForwardingAllowed() && isFunction(this.getOwningLogEvent());
   }
 
-  private logPlacementEngagement(placementId: string, response: 'positive' | 'negative' | 'close'): void {
-    if (!this.canLogPlacementClick()) {
+  private logPlacementEngagement(
+    placementId: string,
+    response: 'positive' | 'negative' | 'close',
+    dispatchSnap?: CallTimeUser,
+    dispatchOptOutGen?: number,
+    dispatchAttrs?: Record<string, unknown>,
+  ): void {
+    const logEvent = this.getOwningLogEvent();
+    if (!this.canLogPlacementClick(dispatchSnap, dispatchOptOutGen, dispatchAttrs) || !logEvent) {
       return;
     }
     const attributes: Record<string, string | boolean> = {
@@ -3138,8 +3946,15 @@ class RoktKit implements KitInterface {
   }
 
   // A link pressed inside a placement, logged like an auto link click to another site.
-  private logPlacementLink(placementId: string, domain: string | undefined): void {
-    if (!this.canLogPlacementClick()) {
+  private logPlacementLink(
+    placementId: string,
+    domain: string | undefined,
+    dispatchSnap?: CallTimeUser,
+    dispatchOptOutGen?: number,
+    dispatchAttrs?: Record<string, unknown>,
+  ): void {
+    const logEvent = this.getOwningLogEvent();
+    if (!this.canLogPlacementClick(dispatchSnap, dispatchOptOutGen, dispatchAttrs) || !logEvent) {
       return;
     }
     const attributes: Record<string, string | boolean> = {

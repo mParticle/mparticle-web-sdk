@@ -16,6 +16,7 @@ import { Dictionary } from "../../src/utils";
 import IntegrationCapture from "../../src/integrationCapture";
 import { deleteAllCookies } from './utils';
 import { resetRouteChangeMonitor } from "../../src/routeChangeMonitor";
+import KitFilterHelper from "../../src/kitFilterHelper";
 
 const resolvePromise = () => new Promise(resolve => setTimeout(resolve, 0));
 
@@ -5539,6 +5540,231 @@ describe('checkout intent', () => {
             expect(logger.error).toHaveBeenCalledWith(
                 'RoktManager: Error in onPaymentPick: kit blew up'
             );
+        });
+    });
+
+    describe('dispatch-time opt-out, consent, and detach gates', () => {
+        const marketingHash = KitFilterHelper.hashConsentPurposeConditionalForwarding('1', 'marketing');
+        const marketingConsentRules = {
+            includeOnMatch: true,
+            values: [{ consentPurpose: marketingHash, hasConsented: true }],
+        };
+
+        const makeUser = (mpid: string, consented: boolean) =>
+            (({
+                getMPID: () => mpid,
+                getUserIdentities: () => ({ userIdentities: {} }),
+                setUserAttributes: jest.fn(),
+                getConsentState: () => ({
+                    getGDPRConsentState: () => ({ marketing: { Consented: consented } }),
+                    getCCPAConsentState: () => null,
+                }),
+            } as unknown) as IMParticleUser);
+
+        const makeSetup = (opts?: { isEnabled?: boolean; consented?: boolean; rules?: any }) => {
+            const manager = new RoktManager('dispatch-gate-test');
+            let user = makeUser('mpid-1', opts?.consented !== false);
+            const identityService = ({
+                getCurrentUser: jest.fn(() => user),
+                identify: jest.fn(),
+            } as unknown) as SDKIdentityApi;
+            const store = ({
+                isEnabled: opts?.isEnabled !== false,
+                identityCallInFlight: false,
+                SDKConfig: { isDevelopmentMode: false },
+                setRoktAccountId: jest.fn(),
+                setIntegrationName: jest.fn(),
+            } as unknown) as IStore;
+            const logger = {
+                error: jest.fn(),
+                warning: jest.fn(),
+                verbose: jest.fn(),
+                isVerbose: jest.fn().mockReturnValue(false),
+            };
+            const kit = ({
+                filters: {},
+                launcher: {},
+                selectPlacements: jest.fn().mockResolvedValue({ close: jest.fn() }),
+                setOptOut: jest.fn(),
+                onConsentRevoked: jest.fn(),
+                onDetach: jest.fn(),
+            } as unknown) as IRoktKit & {
+                setOptOut: jest.Mock;
+                onConsentRevoked: jest.Mock;
+                onDetach: jest.Mock;
+            };
+            const config = ({
+                settings: {},
+                userAttributeFilters: [],
+                filteringConsentRuleValues: opts?.rules,
+            } as unknown) as IKitConfigs;
+            manager.init(config, user, identityService, store, logger as any);
+            return {
+                manager,
+                store,
+                kit,
+                logger,
+                identityService,
+                setUser: (next: IMParticleUser) => {
+                    user = next;
+                },
+            };
+        };
+
+        it('drops selectPlacements at dispatch when opted out without calling kit or identify', async () => {
+            const { manager, kit, identityService } = makeSetup({ isEnabled: false });
+            manager.attachKit(kit);
+
+            const selection = await manager.selectPlacements({ attributes: { email: 'a@example.com' } });
+
+            expect(kit.selectPlacements).not.toHaveBeenCalled();
+            expect(identityService.identify).not.toHaveBeenCalled();
+            expect(kit.setOptOut).toHaveBeenCalledWith(true);
+            await expect(selection.getPlacements()).resolves.toEqual([]);
+        });
+
+        it('drops selectPlacements at dispatch when consent rules disallow the user and dispatches when consented', async () => {
+            const { manager, kit, setUser } = makeSetup({
+                consented: false,
+                rules: marketingConsentRules,
+            });
+            manager.attachKit(kit);
+
+            expect(kit.onConsentRevoked).toHaveBeenCalledTimes(1);
+            expect(manager._getConsentRules()).toEqual(marketingConsentRules);
+
+            const blocked = await manager.selectPlacements({ attributes: { email: 'a@example.com' } });
+            expect(kit.selectPlacements).not.toHaveBeenCalled();
+            await expect(blocked.getPlacements()).resolves.toEqual([]);
+
+            setUser(makeUser('mpid-1', true));
+            await manager.selectPlacements({ attributes: { email: 'a@example.com' } });
+            expect(kit.selectPlacements).toHaveBeenCalledTimes(1);
+        });
+
+        it('drops queued selectPlacements and notifies kit on _onOptOut, _onConsentChange, and _detach', async () => {
+            const { manager, kit, store, setUser } = makeSetup({
+                consented: true,
+                rules: marketingConsentRules,
+            });
+
+            const queuedOptOut = manager.selectPlacements({ attributes: { email: 'a@example.com' } });
+            store.isEnabled = false;
+            manager._onOptOut(true, true);
+            await expect((await queuedOptOut).getPlacements()).resolves.toEqual([]);
+            expect(manager._isOptedOut()).toBe(true);
+
+            store.isEnabled = true;
+            const queuedRevoke = manager.selectPlacements({ attributes: { email: 'b@example.com' } });
+            setUser(makeUser('mpid-1', false));
+            manager._onConsentChange('other-mpid');
+            expect(kit.onConsentRevoked).not.toHaveBeenCalled();
+            manager._onConsentChange('mpid-1');
+            await expect((await queuedRevoke).getPlacements()).resolves.toEqual([]);
+
+            setUser(makeUser('mpid-1', true));
+            manager.attachKit(kit);
+            const genBefore = (manager as any)._s.initGeneration;
+            setUser(makeUser('mpid-1', false));
+            manager._onConsentChange('other-mpid');
+            expect(kit.onConsentRevoked).not.toHaveBeenCalled();
+
+            manager._onConsentChange('mpid-1');
+            expect(kit.onConsentRevoked).toHaveBeenCalledTimes(1);
+
+            manager._onOptOut(true, true);
+            expect(kit.setOptOut).toHaveBeenCalledWith(true);
+
+            store.isEnabled = true;
+            store.identityCallInFlight = true;
+            setUser(makeUser('', true));
+            const queuedDetach = manager.selectPlacements({ attributes: { email: 'c@example.com' } });
+            manager._detach();
+            await expect((await queuedDetach).getPlacements()).resolves.toEqual([]);
+            expect(kit.onDetach).toHaveBeenCalledTimes(1);
+            expect(manager.kit).toBeNull();
+            expect(manager._getConsentRules()).toBeNull();
+            expect((manager as any)._s.initGeneration).toBe(genBefore + 1);
+            await expect(
+                (await manager.selectPlacements({ attributes: { email: 'd@example.com' } })).getPlacements()
+            ).resolves.toEqual([]);
+        });
+
+        it('keeps queued selectPlacements across denied-to-denied consent updates until consent is granted', async () => {
+            const { manager, kit, setUser } = makeSetup({
+                consented: false,
+                rules: marketingConsentRules,
+            });
+
+            const queued = manager.selectPlacements({ attributes: { email: 'pending@example.com' } });
+
+            // Default denied consent write on page load is not a revocation.
+            setUser(makeUser('mpid-1', false));
+            manager._onConsentChange('mpid-1');
+            expect(kit.onConsentRevoked).not.toHaveBeenCalled();
+
+            // Shopper grants consent and the kit initializes and attaches.
+            setUser(makeUser('mpid-1', true));
+            manager._onConsentChange('mpid-1');
+            manager.attachKit(kit);
+
+            await queued;
+            expect(kit.selectPlacements).toHaveBeenCalledTimes(1);
+            expect(kit.onConsentRevoked).not.toHaveBeenCalled();
+
+            // Revocation (allowed -> denied) notifies kit once; repeated denied updates do not.
+            setUser(makeUser('mpid-1', false));
+            manager._onConsentChange('mpid-1');
+            expect(kit.onConsentRevoked).toHaveBeenCalledTimes(1);
+            manager._onConsentChange('mpid-1');
+            expect(kit.onConsentRevoked).toHaveBeenCalledTimes(1);
+        });
+
+        it('drops a prior consented user queued placement on account switch to a denied user and keeps the new user queue', async () => {
+            const { manager, kit, setUser } = makeSetup({
+                consented: true,
+                rules: marketingConsentRules,
+            });
+
+            // Previous consented user queues a placement before kit attaches.
+            const queuedUser1 = manager.selectPlacements({ attributes: { email: 'user1@example.com' } });
+
+            // Switch to another user who starts denied; identity completion drops user 1's queued placement.
+            setUser(makeUser('mpid-2', false));
+            manager.onIdentityComplete();
+            await expect((await queuedUser1).getPlacements()).resolves.toEqual([]);
+
+            // User 2 queues a placement while denied and writes default denied consent; queue stays intact.
+            const queuedUser2 = manager.selectPlacements({ attributes: { email: 'user2@example.com' } });
+            manager._onConsentChange('mpid-2', false);
+
+            // Later user 2 grants consent and kit attaches; only user 2's placement dispatches.
+            setUser(makeUser('mpid-2', true));
+            manager._onConsentChange('mpid-2', false);
+            manager.attachKit(kit);
+
+            await queuedUser2;
+            expect(kit.selectPlacements).toHaveBeenCalledTimes(1);
+            expect(kit.selectPlacements).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    attributes: expect.objectContaining({ email: 'user2@example.com' }),
+                })
+            );
+            expect(kit.onConsentRevoked).not.toHaveBeenCalled();
+        });
+
+        it('drops a queued placement when setConsentState reports priorAllowed true before onIdentityComplete', async () => {
+            const { manager, setUser } = makeSetup({
+                consented: false,
+                rules: marketingConsentRules,
+            });
+
+            // Returning shopper with stored consent queues a placement and revokes consent in the login callback.
+            setUser(makeUser('mpid-returning', false));
+            const queued = manager.selectPlacements({ attributes: { email: 'returning@example.com' } });
+            manager._onConsentChange('mpid-returning', true);
+
+            await expect((await queued).getPlacements()).resolves.toEqual([]);
         });
     });
 });

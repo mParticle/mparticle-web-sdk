@@ -1252,6 +1252,12 @@ export default function mParticleInstance(this: IMParticleWebSDKInstance, instan
                 applyForwarderOptOut(self, forwarder, currentUser, isOptingOut);
             });
         }
+        if (self._RoktManager) {
+            self._RoktManager._onOptOut(
+                isOptingOut,
+                targetForwarders.indexOf(self._RoktManager.kit as any) === -1
+            );
+        }
     };
     /**
      * Set or remove the integration attributes for a given integration ID.
@@ -1532,6 +1538,7 @@ function completeSDKInitialization(apiKey, config, mpInstance) {
         resetButtonTrackingModule();
         mpInstance._RoktManager.setAutoButtonClicksForwarded(false);
         mpInstance._RoktManager.setAutoLinkClicksForwarded(false);
+        mpInstance._RoktManager._detach();
     } else {
         // Main SDK initialization flow
 
@@ -1594,6 +1601,8 @@ function completeSDKInitialization(apiKey, config, mpInstance) {
                 mpInstance._IntegrationCapture,
                 createRoktFilteredUser,
             );
+        } else {
+            mpInstance._RoktManager._detach();
         }
 
         // Checkout intent comes from the shopper's clicks, so it goes to the
@@ -1826,7 +1835,8 @@ function runPreConfigFetchInitialization(mpInstance, apiKey, config) {
         mpInstance._CookieConsentManager,
         mpInstance._instanceName === Constants.DefaultInstance
             ? mpInstance._preInit.readyQueue
-            : []
+            : [],
+        mpInstance._Store
     );
 
     // Check to see if localStorage is available before main configuration runs
