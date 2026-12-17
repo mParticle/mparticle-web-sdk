@@ -379,21 +379,32 @@ function checkCdnArchive(
 // Reads the packages in order and stops at the first one that differs. Each
 // npm view gets at most NPM_VIEW_TIMEOUT_MS, and no more than is left of
 // NPM_READ_MAX_MS from the start of the read. A package with no time left
-// reads unavailable without an npm view.
+// reads unavailable without an npm view. Packages that already matched in an
+// earlier retry are reused without re-reading npm so a slow registry still
+// makes progress across retries.
 function checkNpm(
     run: CommandRunner,
     metadata: CandidateMetadata,
-    now: () => number
+    now: () => number,
+    matched: Map<string, NpmPackageResult>
 ): NpmPackageResult[] {
     const readEnd = now() + NPM_READ_MAX_MS;
     const packages: NpmPackageResult[] = [];
     for (const item of metadata.packages) {
+        const previous = matched.get(item.name);
+        if (previous) {
+            packages.push(previous);
+            continue;
+        }
         const result = readNpmPackage(
             run,
             metadata.version,
             item,
             readEnd - now()
         );
+        if (result.status === 'match') {
+            matched.set(item.name, result);
+        }
         packages.push(result);
         if (result.status === 'differs') {
             break;
@@ -550,8 +561,9 @@ function checkParity(options: ParityOptions): ParityReport {
         const log = options.log || defaultLog;
         const deadline = now() + retrySeconds * 1000;
         let delay = NPM_RETRY_FIRST_DELAY_MS;
+        const matched = new Map<string, NpmPackageResult>();
         for (;;) {
-            packages = checkNpm(run, metadata, now);
+            packages = checkNpm(run, metadata, now, matched);
             npm = overallNpm(packages);
             npmReads++;
             if (npm === 'pass' || npm === 'fail' || problems.length > 0) {

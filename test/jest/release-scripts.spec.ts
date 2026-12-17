@@ -75,6 +75,7 @@ describe('kit release scripts', () => {
             expect(definition.jobs.release.env.GITHUB_TOKEN).toBe(
                 '${{ secrets.MP_SEMANTIC_RELEASE_BOT }}'
             );
+            expect(definition.jobs.release.env.TRACK).toBe('v2');
         } else if (step === 3) {
             const synchronize = definition.jobs['synchronize-branches'];
             expect(synchronize.env.GITHUB_TOKEN).toBe(

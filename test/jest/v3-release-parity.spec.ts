@@ -574,6 +574,54 @@ describe('V3 shadow release parity', () => {
             expect(report.npm).toBe('unavailable');
         });
 
+        it('keeps packages that already matched across retries under a slow registry', () => {
+            const packages = writePackages(LARGE_RELEASE_PACKAGES);
+            const timedOut = { status: -1, stdout: '', stderr: '' };
+            // Each npm view needs 25 s: four complete in the first 2-minute
+            // read, the fifth times out at its 20 s cap, and the sixth has no
+            // time left. The retry reuses the first four matches and reads
+            // only the fifth and sixth packages.
+            npmReplies = [
+                published(packages[0].npmIntegrity),
+                published(packages[1].npmIntegrity),
+                published(packages[2].npmIntegrity),
+                published(packages[3].npmIntegrity),
+                timedOut,
+                published(packages[4].npmIntegrity),
+                published(packages[5].npmIntegrity),
+            ];
+            onNpmView = timeoutMilliseconds => {
+                clock += Math.min(25_000, timeoutMilliseconds as number);
+            };
+            const report = checkWithin(600);
+            expect(report.npm).toBe('pass');
+            expect(report.npmReads).toBe(2);
+            expect(npmTimeouts).toEqual([
+                30_000,
+                30_000,
+                30_000,
+                30_000,
+                20_000,
+                30_000,
+                30_000,
+            ]);
+            expect(npmCalls.map(args => args[1])).toEqual(
+                [
+                    packages[0],
+                    packages[1],
+                    packages[2],
+                    packages[3],
+                    packages[4],
+                    packages[4],
+                    packages[5],
+                ].map(item => `${item.name}@${VERSION}`)
+            );
+            expect(sleeps).toEqual([15_000]);
+            expect(report.packages.map((item: any) => item.status)).toEqual(
+                packages.map(() => 'match')
+            );
+        });
+
         it('ends a hung registry read 2 minutes after the window with a parity result', () => {
             writePackages(LARGE_RELEASE_PACKAGES);
             // Every npm view runs to its timeout, which spawnSync reports as status -1.
