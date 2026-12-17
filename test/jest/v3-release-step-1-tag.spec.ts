@@ -141,7 +141,9 @@ describe('V3 Step 1: npm publish from the GitHub Release', () => {
         expect(scripts).not.toMatch(
             /\bnpm (ci|install|i|run|pack|version|exec)\b|\bnpx\b|\bpnpm\b|\byarn\b|\bgit (clone|checkout|fetch)\b|\bnode\b.*\bscripts\//
         );
-        const publishes = scripts.match(/npm publish[^\n]*/g) || [];
+        const publishes = (scripts.match(/^[ \t]*(?:if[ \t]+)?npm publish[^\n]*/gm) || []).map(line =>
+            line.trim().replace(/^if[ \t]+/, '')
+        );
         expect(publishes).toEqual([
             'npm publish "$DL/$FILE" --provenance --access public --tag "$DIST_TAG"; then',
         ]);
@@ -1314,21 +1316,105 @@ describe('V3 Step 1: publishing', () => {
         });
     });
 
-    itBash('fails the final check when a lagging package never appears before the deadline', () => {
+    itBash('warns without failing when lag-only packages published with exit 0 never appear before the deadline', () => {
         withFixture(fixture => {
             prepare(fixture);
             expect(publish(fixture, { LAG_READS: '999' }).status).toBe(0);
             fs.writeFileSync(fixture.sleepLog, '');
-            const checked = finalCheck(fixture, { LAG_READS: '999', FINAL_CHECK_TIMEOUT_SECONDS: '30' });
-            expect(checked.status).toBe(1);
+            const checked = finalCheck(fixture, {
+                LAG_READS: '999',
+                FINAL_CHECK_TIMEOUT_SECONDS: '30',
+            });
+            expect(checked.status).toBe(0);
+            expect(checked.output).toContain('::warning::');
             const slept = fs
                 .readFileSync(fixture.sleepLog, 'utf8')
                 .split('\n')
                 .filter(Boolean)
                 .reduce((sum, n) => sum + Number(n), 0);
+            expect(slept).toBeGreaterThanOrEqual(15);
             expect(slept).toBeLessThanOrEqual(30);
-            expect(slept).toBeGreaterThan(0);
+            const summary = fs.readFileSync(fixture.summary, 'utf8');
+            expect(summary).toContain('npm publish reported success; registry visibility and integrity not yet confirmed');
+        });
+    });
+
+    itBash('fails the final check when a non-zero publish recovered via version document still lags past the deadline', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            expect(publish(fixture, { LOSTANSWER: 'zeta', LAG_READS: '999' }).status).toBe(0);
+            fs.writeFileSync(fixture.sleepLog, '');
+            const checked = finalCheck(fixture, {
+                LAG_READS: '999',
+                LAG_ONLY: 'zeta',
+                FINAL_CHECK_TIMEOUT_SECONDS: '30',
+            });
+            expect(checked.status).toBe(1);
+            expect(checked.output).not.toContain('::warning::@mparticle/web-zeta-kit');
+            const slept = fs
+                .readFileSync(fixture.sleepLog, 'utf8')
+                .split('\n')
+                .filter(Boolean)
+                .reduce((sum, n) => sum + Number(n), 0);
+            expect(slept).toBeGreaterThanOrEqual(15);
+            expect(slept).toBeLessThanOrEqual(30);
             expect(fs.readFileSync(fixture.summary, 'utf8')).toContain('NOT PUBLISHED (missing)');
+        });
+    });
+
+    itBash('fails the final check when a package published in this run has an integrity mismatch, is missing after a publish error, was not published by this run, or when the registry is unreadable', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            expect(publish(fixture).status).toBe(0);
+            onRegistry(fixture, fixture.manifest.packages[2], 'sha512-other');
+            fs.writeFileSync(fixture.sleepLog, '');
+            const mismatch = finalCheck(fixture, {
+                FINAL_CHECK_TIMEOUT_SECONDS: '30',
+                DETERMINISTIC_CLOCK: '1',
+            });
+            expect(mismatch.status).toBe(1);
+            expect(mismatch.output).not.toContain('::warning::');
+            expect(fs.readFileSync(fixture.sleepLog, 'utf8')).toBe('');
+            expect(fs.readFileSync(fixture.summary, 'utf8')).toContain('NOT PUBLISHED (sha512-other)');
+        });
+        withFixture(fixture => {
+            prepare(fixture);
+            expect(publish(fixture, { FAILPKG: 'zeta', DETERMINISTIC_CLOCK: '1' }).status).toBe(1);
+            fs.writeFileSync(fixture.sleepLog, '');
+            const failedPublish = finalCheck(fixture, {
+                FINAL_CHECK_TIMEOUT_SECONDS: '30',
+                DETERMINISTIC_CLOCK: '1',
+            });
+            expect(failedPublish.status).toBe(1);
+            expect(failedPublish.output).not.toContain('::warning::');
+            expect(fs.readFileSync(fixture.sleepLog, 'utf8')).toBe('');
+            expect(fs.readFileSync(fixture.summary, 'utf8')).toContain('NOT PUBLISHED (missing)');
+        });
+        withFixture(fixture => {
+            prepare(fixture);
+            onRegistry(fixture, fixture.manifest.packages[0]);
+            onRegistry(fixture, fixture.manifest.packages[1]);
+            const notPublished = finalCheck(fixture, {
+                FINAL_CHECK_TIMEOUT_SECONDS: '30',
+                DETERMINISTIC_CLOCK: '1',
+            });
+            expect(notPublished.status).toBe(1);
+            expect(notPublished.output).not.toContain('::warning::');
+            expect(fs.readFileSync(fixture.sleepLog, 'utf8')).toBe('');
+            expect(fs.readFileSync(fixture.summary, 'utf8')).toContain('NOT PUBLISHED (missing)');
+        });
+        withFixture(fixture => {
+            prepare(fixture);
+            expect(publish(fixture).status).toBe(0);
+            fs.writeFileSync(fixture.sleepLog, '');
+            const unreadable = finalCheck(fixture, {
+                REGISTRY_DOWN: '1',
+                FINAL_CHECK_TIMEOUT_SECONDS: '30',
+                DETERMINISTIC_CLOCK: '1',
+            });
+            expect(unreadable.status).toBe(1);
+            expect(unreadable.output).not.toContain('::warning::');
+            expect(fs.readFileSync(fixture.summary, 'utf8')).toContain('NOT PUBLISHED (unreadable)');
         });
     });
 
@@ -1549,12 +1635,40 @@ describe('V3 Step 1: publishing', () => {
         });
     });
 
-    itBash('fails the final check when next does not name the version or a later one', () => {
+    itBash('warns on an older next dist-tag for a package published in this run, and fails on a newer or unexpected next', () => {
         withFixture(fixture => {
             prepare(fixture);
             expect(publish(fixture).status).toBe(0);
             const core = fixture.manifest.packages[1];
-            for (const next of ['3.4.0', '3.5.0-rc.1', 'none']) {
+            for (const next of ['3.4.0', '3.5.0-rc.1']) {
+                fs.writeFileSync(fixture.summary, '');
+                fs.writeFileSync(fixture.sleepLog, '');
+                fs.writeFileSync(
+                    path.join(fixture.reg, '@mparticle__web-sdk.json'),
+                    JSON.stringify({
+                        'dist-tags': { next },
+                        versions: { [core.version]: { dist: { integrity: core.integrity } } },
+                    })
+                );
+                const result = finalCheck(fixture, {
+                    FINAL_CHECK_TIMEOUT_SECONDS: '30',
+                });
+                expect(result.status).toBe(0);
+                expect(result.output).toContain('::warning::');
+                const slept = fs
+                    .readFileSync(fixture.sleepLog, 'utf8')
+                    .split('\n')
+                    .filter(Boolean)
+                    .reduce((sum, n) => sum + Number(n), 0);
+                expect(slept).toBeGreaterThanOrEqual(15);
+                expect(slept).toBeLessThanOrEqual(30);
+                expect(fs.readFileSync(fixture.summary, 'utf8')).toContain(
+                    'npm publish reported success; registry visibility and integrity not yet confirmed'
+                );
+            }
+            for (const next of ['3.6.0', 'none', 'not-a-version']) {
+                fs.writeFileSync(fixture.summary, '');
+                fs.writeFileSync(fixture.sleepLog, '');
                 fs.writeFileSync(
                     path.join(fixture.reg, '@mparticle__web-sdk.json'),
                     JSON.stringify({
@@ -1562,11 +1676,25 @@ describe('V3 Step 1: publishing', () => {
                         versions: { [core.version]: { dist: { integrity: core.integrity } } },
                     })
                 );
-                const result = finalCheck(fixture);
+                const result = finalCheck(fixture, {
+                    FINAL_CHECK_TIMEOUT_SECONDS: '30',
+                });
                 expect(result.status).toBe(1);
-                expect(fs.readFileSync(fixture.summary, 'utf8')).toContain('does not name this version or a later one');
+                expect(result.output).not.toContain('::warning::');
+                if (next !== 'none') {
+                    expect(fs.readFileSync(fixture.sleepLog, 'utf8')).toBe('');
+                }
+                expect(fs.readFileSync(fixture.summary, 'utf8')).toContain(
+                    `published, but next is ${next}, not ${core.version}`
+                );
             }
         });
+    });
+
+    it('keeps both registry reader steps identical across verify and publish jobs', () => {
+        expect(stepNamed('verify', 'Write the registry reader').run).toBe(
+            stepNamed('publish', 'Write the registry reader').run
+        );
     });
 
     itBash('fails the final check when the manifest lists no package', () => {

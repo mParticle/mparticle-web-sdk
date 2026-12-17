@@ -37,7 +37,9 @@ run-name: 'V3 Release - npm publish ${{ github.event.release.tag_name || inputs.
 # A package the registry already holds with the manifest's integrity is
 # skipped, so any re-run finishes a partly published release. At the end the
 # publish job lists, for every package in the manifest, whether the registry
-# shows the exact version and integrity, and fails if any does not.
+# shows the exact version and integrity, warns when a package whose npm publish
+# exited 0 in this run is still lagging on npm by the deadline, and fails on
+# any other mismatch or unreadable registry.
 #
 # Re-runs: because publish itself declares environment: npm-publish, every run
 # of publish — including "Re-run failed jobs", "Re-run all jobs" and a new
@@ -421,6 +423,19 @@ jobs:
                           echo "${TAG} names ${now} now; ${APPROVED_TAG_SHA} was approved" >&2
                           return 1
                       fi
+                  }
+                  # dist_tag_is_older CURRENT VERSION succeeds when CURRENT is a valid semver
+                  # version strictly below VERSION.
+                  dist_tag_is_older() {
+                      local current="$1" version="$2" cur_base ver_base
+                      [[ "$current" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || return 1
+                      cur_base="${current%%[+-]*}"
+                      ver_base="${version%%[+-]*}"
+                      if [ "$cur_base" = "$ver_base" ]; then
+                          [[ "${current%%+*}" == *-* ]] && [[ "${version%%+*}" != *-* ]]
+                          return
+                      fi
+                      [ "$(printf '%s\n%s\n' "$cur_base" "$ver_base" | sort -V | head -n 1)" = "$cur_base" ]
                   }
                   SH
             - name: Check the tag
@@ -970,6 +985,19 @@ jobs:
                           return 1
                       fi
                   }
+                  # dist_tag_is_older CURRENT VERSION succeeds when CURRENT is a valid semver
+                  # version strictly below VERSION.
+                  dist_tag_is_older() {
+                      local current="$1" version="$2" cur_base ver_base
+                      [[ "$current" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || return 1
+                      cur_base="${current%%[+-]*}"
+                      ver_base="${version%%[+-]*}"
+                      if [ "$cur_base" = "$ver_base" ]; then
+                          [[ "${current%%+*}" == *-* ]] && [[ "${version%%+*}" != *-* ]]
+                          return
+                      fi
+                      [ "$(printf '%s\n%s\n' "$cur_base" "$ver_base" | sort -V | head -n 1)" = "$cur_base" ]
+                  }
                   SH
             - name: Confirm the tag still names the approved commit
               id: tag
@@ -1181,8 +1209,8 @@ jobs:
                   source "$RUNNER_TEMP/registry.sh"
                   DL="$RUNNER_TEMP/release-assets"
                   MANIFEST="$DL/npm-manifest.json"
-                  PUBLISHED_FILE="$RUNNER_TEMP/published-packages.txt"
-                  : > "$PUBLISHED_FILE"
+                  PUBLISH_OUTCOMES_FILE="$RUNNER_TEMP/publish-outcomes.tsv"
+                  : > "$PUBLISH_OUTCOMES_FILE"
                   ROWS="$(jq -r '.packages | sort_by(.name != "@mparticle/web-sdk") | .[] | [.name, .version, .file, .integrity] | @tsv' "$MANIFEST")"
 
                   RELEASE_VERSION="$(jq -r '.version' "$MANIFEST")"
@@ -1238,6 +1266,7 @@ jobs:
                           STATE="$(registry_integrity "$VERSION")"
                           CURRENT="$(registry_dist_tag "$DIST_TAG")"
                           if [ "$STATE" = "$INTEGRITY" ]; then
+                              printf '%s\tskipped\n' "$NAME" >> "$PUBLISH_OUTCOMES_FILE"
                               echo "${NAME}@${VERSION} is already on npm with the same integrity; skipped"
                           elif [ "$STATE" != missing ]; then
                               echo "::error::${NAME}@${VERSION} is on npm with other bytes (${STATE}); it is not published again"
@@ -1255,7 +1284,7 @@ jobs:
                           else
                               echo "Publishing ${NAME}@${VERSION} with the ${DIST_TAG} dist-tag"
                               if npm publish "$DL/$FILE" --provenance --access public --tag "$DIST_TAG"; then
-                                  echo "$NAME" >> "$PUBLISHED_FILE"
+                                  printf '%s\texit0\n' "$NAME" >> "$PUBLISH_OUTCOMES_FILE"
                                   echo "${NAME}@${VERSION} published; final registry check will confirm"
                               else
                                   echo "npm reported an error for ${NAME}@${VERSION}; reading the version document before deciding"
@@ -1287,7 +1316,7 @@ jobs:
                                       sleep "$WAIT"
                                   done
                                   if [ "$STATE" = "$INTEGRITY" ]; then
-                                      echo "$NAME" >> "$PUBLISHED_FILE"
+                                      printf '%s\trecovered\n' "$NAME" >> "$PUBLISH_OUTCOMES_FILE"
                                       echo "${NAME}@${VERSION} is on npm with the manifest's integrity"
                                   else
                                       echo "::error::${NAME}@${VERSION} is not on npm with the manifest's integrity (registry: ${STATE})"
@@ -1297,6 +1326,7 @@ jobs:
                           fi
                       fi
                       if [ "$OUTCOME" = failed ]; then
+                          printf '%s\tfailed\n' "$NAME" >> "$PUBLISH_OUTCOMES_FILE"
                           FAILED=$((FAILED + 1))
                           if [ "$NAME" = "@mparticle/web-sdk" ]; then
                               echo "The core package failed; no kit was published"
@@ -1325,30 +1355,39 @@ jobs:
                   declare -A RESULTS=()
                   declare -A CURRENTS=()
                   declare -A CONFIRMED=()
+                  declare -A WARNABLE=()
+                  declare -A CAN_WARN=()
                   declare -A RETRY=()
-                  declare -A PUBLISHED_IN_RUN=()
-                  PUBLISHED_FILE="$RUNNER_TEMP/published-packages.txt"
-                  HAS_PUBLISHED_FILE=0
-                  if [ -f "$PUBLISHED_FILE" ]; then
-                      HAS_PUBLISHED_FILE=1
-                      while IFS= read -r PKG; do
-                          [ -n "$PKG" ] && PUBLISHED_IN_RUN["$PKG"]=1
-                      done < "$PUBLISHED_FILE"
+                  declare -A PUBLISH_OUTCOME=()
+                  PUBLISH_OUTCOMES_FILE="$RUNNER_TEMP/publish-outcomes.tsv"
+                  if [ -f "$PUBLISH_OUTCOMES_FILE" ]; then
+                      while IFS=$'\t' read -r PKG OUTCOME_VAL; do
+                          [ -n "$PKG" ] && PUBLISH_OUTCOME["$PKG"]="$OUTCOME_VAL"
+                      done < "$PUBLISH_OUTCOMES_FILE"
                   fi
                   while IFS=$'\t' read -r NAME VERSION INTEGRITY; do
                       RESULTS["$NAME"]="NOT CHECKED (deadline reached)"
                       CURRENTS["$NAME"]="unchecked"
                       CONFIRMED["$NAME"]=0
-                      if [ "$HAS_PUBLISHED_FILE" = 0 ] || [ -n "${PUBLISHED_IN_RUN[$NAME]:-}" ]; then
+                      WARNABLE["$NAME"]=0
+                      OUTCOME_VAL="${PUBLISH_OUTCOME[$NAME]:-}"
+                      if [ "$OUTCOME_VAL" = "exit0" ]; then
+                          CAN_WARN["$NAME"]=1
+                          RETRY["$NAME"]=1
+                      elif [ "$OUTCOME_VAL" = "recovered" ]; then
+                          CAN_WARN["$NAME"]=0
                           RETRY["$NAME"]=1
                       else
+                          CAN_WARN["$NAME"]=0
                           RETRY["$NAME"]=0
                       fi
                   done <<< "$ROWS"
-                  # npm's abbreviated packument CDN can lag a publish by a couple
-                  # of minutes: retry only packages this run published whose state
-                  # lag can explain (missing, unreadable, or dist-tag behind),
+                  # npm's abbreviated packument CDN can lag a publish past the
+                  # deadline: retry only packages this run published whose state
+                  # lag can explain (missing, unreadable, or an older dist-tag),
                   # within one shared deadline enforced on every sweep and read.
+                  # Only a package whose npm publish exited 0 in this run may
+                  # end as a warning on lag (missing or an older dist-tag).
                   DEADLINE=$((SECONDS + ${FINAL_CHECK_TIMEOUT_SECONDS:-300}))
                   PASS=1
                   while :; do
@@ -1371,17 +1410,51 @@ jobs:
                               CURRENT=unreadable
                           fi
                           CURRENTS["$NAME"]="$CURRENT"
-                          if [ "$STATE" = "$INTEGRITY" ] && dist_tag_names_it "$CURRENT" "$VERSION"; then
+                          WARNABLE["$NAME"]=0
+                          if [ "$STATE" = "$INTEGRITY" ] && [ "$CURRENT" = "$VERSION" ]; then
                               RESULTS["$NAME"]="published, same integrity"
                               CONFIRMED["$NAME"]=1
                               RETRY["$NAME"]=0
-                          elif [ "$STATE" = "$INTEGRITY" ]; then
-                              RESULTS["$NAME"]="published, but ${DIST_TAG} does not name this version or a later one"
+                          elif [ "$STATE" = "$INTEGRITY" ] && dist_tag_is_older "$CURRENT" "$VERSION"; then
+                              if [ "${CAN_WARN[$NAME]}" = 1 ]; then
+                                  RESULTS["$NAME"]="npm publish reported success; registry visibility and integrity not yet confirmed"
+                                  WARNABLE["$NAME"]=1
+                                  REMAINING_COUNT=$((REMAINING_COUNT + 1))
+                              else
+                                  RESULTS["$NAME"]="published, but ${DIST_TAG} is ${CURRENT}, not ${VERSION}"
+                                  if [ "${RETRY[$NAME]}" = 1 ]; then
+                                      REMAINING_COUNT=$((REMAINING_COUNT + 1))
+                                  fi
+                              fi
+                          elif [ "$STATE" = "$INTEGRITY" ] && [ "$CURRENT" = none ]; then
+                              RESULTS["$NAME"]="published, but ${DIST_TAG} is ${CURRENT}, not ${VERSION}"
                               if [ "${RETRY[$NAME]}" = 1 ]; then
                                   REMAINING_COUNT=$((REMAINING_COUNT + 1))
                               fi
-                          elif [ "$STATE" = missing ] || [ "$STATE" = unreadable ]; then
-                              RESULTS["$NAME"]="NOT PUBLISHED (${STATE})"
+                          elif [ "$STATE" = "$INTEGRITY" ]; then
+                              RESULTS["$NAME"]="published, but ${DIST_TAG} is ${CURRENT}, not ${VERSION}"
+                              RETRY["$NAME"]=0
+                          elif [ "$STATE" = missing ] && { [ "$CURRENT" = none ] || dist_tag_is_older "$CURRENT" "$VERSION"; }; then
+                              if [ "${CAN_WARN[$NAME]}" = 1 ]; then
+                                  RESULTS["$NAME"]="npm publish reported success; registry visibility and integrity not yet confirmed"
+                                  WARNABLE["$NAME"]=1
+                                  REMAINING_COUNT=$((REMAINING_COUNT + 1))
+                              else
+                                  RESULTS["$NAME"]="NOT PUBLISHED (missing)"
+                                  if [ "${RETRY[$NAME]}" = 1 ]; then
+                                      REMAINING_COUNT=$((REMAINING_COUNT + 1))
+                                  fi
+                              fi
+                          elif [ "$STATE" = missing ] && [ "$CURRENT" = "$VERSION" ]; then
+                              RESULTS["$NAME"]="NOT PUBLISHED (missing; ${DIST_TAG} is ${CURRENT})"
+                              if [ "${RETRY[$NAME]}" = 1 ]; then
+                                  REMAINING_COUNT=$((REMAINING_COUNT + 1))
+                              fi
+                          elif [ "$STATE" = missing ]; then
+                              RESULTS["$NAME"]="NOT PUBLISHED (missing; ${DIST_TAG} is ${CURRENT})"
+                              RETRY["$NAME"]=0
+                          elif [ "$STATE" = unreadable ]; then
+                              RESULTS["$NAME"]="NOT PUBLISHED (unreadable)"
                               if [ "${RETRY[$NAME]}" = 1 ]; then
                                   REMAINING_COUNT=$((REMAINING_COUNT + 1))
                               fi
@@ -1402,13 +1475,19 @@ jobs:
                       PASS=$((PASS + 1))
                   done
                   BAD=0
+                  WARNED=0
                   {
                       printf '## Registry after publishing\n\n| Package | Version | Registry | %s |\n| --- | --- | --- | --- |\n' "$DIST_TAG"
                   } >> "$GITHUB_STEP_SUMMARY"
                   while IFS=$'\t' read -r NAME VERSION INTEGRITY; do
                       RESULT="${RESULTS[$NAME]}"
                       CURRENT="${CURRENTS[$NAME]}"
-                      if [ "${CONFIRMED[$NAME]}" != 1 ]; then
+                      if [ "${CONFIRMED[$NAME]}" = 1 ]; then
+                          :
+                      elif [ "${WARNABLE[$NAME]}" = 1 ]; then
+                          WARNED=$((WARNED + 1))
+                          echo "::warning::${NAME}@${VERSION}: npm publish reported success; registry visibility and integrity not yet confirmed (${DIST_TAG}: ${CURRENT}). Re-check later with: npm view ${NAME}@${VERSION} dist.integrity"
+                      else
                           BAD=$((BAD + 1))
                       fi
                       printf '| `%s` | %s | %s | %s |\n' "$NAME" "$VERSION" "$RESULT" "$CURRENT" >> "$GITHUB_STEP_SUMMARY"
@@ -1417,7 +1496,11 @@ jobs:
                       echo "${BAD} package(s) are not on npm with the manifest's version and integrity"
                       exit 1
                   fi
-                  echo "Every package in the manifest is on npm with the manifest's version and integrity."
+                  if [ "$WARNED" -ne 0 ]; then
+                      echo "${WARNED} package(s) reported npm publish success, but registry visibility and integrity were not confirmed before the deadline."
+                  else
+                      echo "Every package in the manifest is on npm with the manifest's version and integrity."
+                  fi
 
             - name: Confirm the tag did not move while publishing
               if: ${{ !cancelled() && steps.assets.outcome == 'success' }}

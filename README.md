@@ -215,8 +215,15 @@ its workflows have been removed from this repository.
    `kits/publish-matrix.json` to npm `next` with provenance, skipping each
    package npm already holds with the same integrity. It never builds,
    installs dependencies or checks out the repository. At the end it checks
-   every package in the manifest against the registry and fails if any does
-   not match.
+   every package in the manifest against the registry, warns when a package
+   published with exit 0 in the run is still lagging on npm by the deadline,
+   and fails on any other mismatch or unreadable registry.
+
+A green Step 1 run with warnings means `npm publish` reported success for
+every warned package, but registry visibility and integrity were not confirmed
+in the run (for example when npm registry propagation exceeds the final
+check's 300-second deadline). Re-check each warned package later with
+`npm view <pkg>@<version> dist.integrity`.
 
 Step 1 trusts a Release because the release app created it and uploaded every
 asset, so no workflow in this repository may hold the release app's key; a
