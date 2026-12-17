@@ -72,10 +72,12 @@ export default function APIClient(
             ) as string);
             this.uploader = new BatchUploader(mpInstance, millis);
         }
-        this.uploader.queueEvent(event);
+        if (event) {
+            this.uploader.queueEvent(event);
 
-        // https://go.mparticle.com/work/SQDSDKS-6038
-        mpInstance._Persistence.update();
+            // https://go.mparticle.com/work/SQDSDKS-6038
+            mpInstance._Persistence.update();
+        }
     };
 
     this.processQueuedEvents = function() {

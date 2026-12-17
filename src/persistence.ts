@@ -7,7 +7,9 @@ import { MPID } from '@mparticle/web-sdk';
 import { CookieSyncDates } from './cookieSyncManager';
 import {
     isStoredRecordPurged,
+    minimizeConsent,
     restoreStoredRecord,
+    syncReducedUsers,
 } from './privacyTransitions';
 import { Dictionary, isObject, generateUniqueId } from './utils';
 import { IMParticleInstanceManager } from './sdkRuntimeModels';
@@ -274,7 +276,7 @@ export default function _Persistence(
         storage?: Storage
     ): boolean {
         const mParticleManager = getMParticleManager();
-        if (mParticleManager?._forceNoLocalStorage) {
+        if (mParticleManager && mParticleManager._forceNoLocalStorage) {
             return false;
         }
 
@@ -299,7 +301,12 @@ export default function _Persistence(
     // full record back if that has not succeeded yet.
     function isWriteBlocked(): boolean {
         const purged = isStoredRecordPurged(mpInstance);
-        if (!mpInstance._CookieConsentManager?.getNoFunctional()) {
+        if (
+            !(
+                mpInstance._CookieConsentManager &&
+                mpInstance._CookieConsentManager.getNoFunctional()
+            )
+        ) {
             if (purged) {
                 restoreStoredRecord(mpInstance);
             }
@@ -312,23 +319,6 @@ export default function _Persistence(
             self.storePrivacyChoices();
         }
         return true;
-    }
-
-    // Only the decisions are kept: the optional document, location and
-    // hardware id fields of each consent are left out.
-    function minimizeConsent(consentState: Dictionary): Dictionary {
-        const minimized: Dictionary = {};
-        for (const regulation in consentState) {
-            if (!isObject(consentState[regulation])) {
-                continue;
-            }
-            minimized[regulation] = {};
-            for (const purpose in consentState[regulation]) {
-                const consent = consentState[regulation][purpose] || {};
-                minimized[regulation][purpose] = { c: consent.c, ts: consent.ts };
-            }
-        }
-        return minimized;
     }
 
     function buildPrivacyChoices(): IPersistenceMinified | null {
@@ -1103,6 +1093,12 @@ export default function _Persistence(
             return;
         }
 
+        persistence = syncReducedUsers(
+            mpInstance,
+            persistence,
+            true
+        ) as IPersistenceMinified;
+
         let encodedPersistence = self.encodePersistence(
                 JSON.stringify(persistence)
             ),
@@ -1161,7 +1157,10 @@ export default function _Persistence(
             ? this.getLocalStorage()
             : this.getCookie();
 
-        return persistence;
+        return syncReducedUsers(
+            mpInstance,
+            persistence
+        ) as IPersistenceMinified | null;
     };
 
     // User records for reads and writes of one user's fields. While the stored

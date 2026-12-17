@@ -1741,4 +1741,261 @@ describe('mParticle.Rokt.setPrivacyControl', () => {
         expect(identityMethods).toContain('identify');
         expect(instance.Identity.getCurrentUser().getMPID()).toBe('mpid-1');
     });
+
+    it('defers $NoTargeting sync during initForwarders so kit init is not re-entered and emits the change event', async () => {
+        const instance = init();
+        await settle();
+        const sdk = mParticle.getInstance(instanceName);
+        const queueSpy = jest.spyOn(
+            instance._APIClient,
+            'queueEventForBatchUpload'
+        );
+
+        let initCalls = 0;
+        let inInitAttribute: unknown;
+        const kit = {
+            name: 'Rokt',
+            moduleId: 181,
+            initialized: false,
+            settings: { PriorityValue: 0 },
+            userIdentityFilters: [],
+            userAttributeFilters: [],
+            filteringConsentRuleValues: null,
+            filteringUserAttributeValue: null,
+            excludeAnonymousUser: false,
+            init: jest.fn(() => {
+                initCalls++;
+                consent(instance).replaceDerivedFlags({ noTargeting: true });
+                inInitAttribute = userAttributes(instance)[
+                    NO_TARGETING_ATTRIBUTE
+                ];
+            }),
+            setUserAttribute: jest.fn(),
+            removeUserAttribute: jest.fn(),
+        };
+        instance._Store.configuredForwarders = [kit as any];
+        instance._Store.activeForwarders = [];
+
+        // A consent-only update initializes the kit and enables noTargeting
+        // without any subsequent shopper event.
+        sdk.Identity.getCurrentUser().setConsentState(
+            sdk.Consent.createConsentState().addGDPRConsentState(
+                'marketing',
+                sdk.Consent.createGDPRConsent(false, 100)
+            )
+        );
+
+        expect(initCalls).toBe(1);
+        expect(kit.initialized).toBe(true);
+        expect(inInitAttribute).toBe(true);
+        expect(userAttributes(instance)[NO_TARGETING_ATTRIBUTE]).toBe(true);
+        expect(kit.setUserAttribute).toHaveBeenCalledWith(
+            NO_TARGETING_ATTRIBUTE,
+            true
+        );
+        const addEvents = queueSpy.mock.calls
+            .map(([ev]) => ev)
+            .filter(
+                ev =>
+                    ev &&
+                    ev.UserAttributeChanges &&
+                    ev.UserAttributeChanges.UserAttributeName ===
+                        NO_TARGETING_ATTRIBUTE
+            );
+        expect(addEvents).toHaveLength(1);
+        expect(addEvents[0].UserAttributeChanges).toEqual({
+            UserAttributeName: NO_TARGETING_ATTRIBUTE,
+            New: true,
+            Old: null,
+            Deleted: false,
+            IsNewAttribute: true,
+        });
+
+        // Subsequent changes still sync immediately.
+        consent(instance).replaceDerivedFlags({ noTargeting: false });
+        expect(userAttributes(instance)).not.toHaveProperty(
+            NO_TARGETING_ATTRIBUTE
+        );
+    });
+
+    it('flushes deferred $NoTargeting removal to active kits and the upload queue after initForwarders', async () => {
+        const instance = init();
+        await settle();
+
+        consent(instance).replaceDerivedFlags({ noTargeting: true });
+        expect(userAttributes(instance)[NO_TARGETING_ATTRIBUTE]).toBe(true);
+
+        const queueSpy = jest.spyOn(
+            instance._APIClient,
+            'queueEventForBatchUpload'
+        );
+
+        let initCalls = 0;
+        let inInitHasAttribute = true;
+        const kit = {
+            name: 'Rokt',
+            moduleId: 181,
+            initialized: false,
+            settings: { PriorityValue: 0 },
+            userIdentityFilters: [],
+            userAttributeFilters: [],
+            filteringConsentRuleValues: null,
+            filteringUserAttributeValue: null,
+            excludeAnonymousUser: false,
+            init: jest.fn(() => {
+                initCalls++;
+                consent(instance).replaceDerivedFlags({ noTargeting: false });
+                inInitHasAttribute = Object.prototype.hasOwnProperty.call(
+                    userAttributes(instance),
+                    NO_TARGETING_ATTRIBUTE
+                );
+            }),
+            setUserAttribute: jest.fn(),
+            removeUserAttribute: jest.fn(),
+        };
+        instance._Store.configuredForwarders = [kit as any];
+        instance._Store.activeForwarders = [];
+
+        instance._Forwarders.initForwarders(
+            {},
+            instance._APIClient.prepareForwardingStats
+        );
+
+        expect(initCalls).toBe(1);
+        expect(kit.initialized).toBe(true);
+        expect(inInitHasAttribute).toBe(false);
+        expect(userAttributes(instance)).not.toHaveProperty(
+            NO_TARGETING_ATTRIBUTE
+        );
+        expect(kit.removeUserAttribute).toHaveBeenCalledWith(
+            NO_TARGETING_ATTRIBUTE
+        );
+        const removeEvents = queueSpy.mock.calls
+            .map(([ev]) => ev)
+            .filter(
+                ev =>
+                    ev &&
+                    ev.UserAttributeChanges &&
+                    ev.UserAttributeChanges.UserAttributeName ===
+                        NO_TARGETING_ATTRIBUTE
+            );
+        expect(removeEvents).toHaveLength(1);
+        expect(removeEvents[0].UserAttributeChanges).toEqual({
+            UserAttributeName: NO_TARGETING_ATTRIBUTE,
+            New: null,
+            Old: 'true',
+            Deleted: true,
+            IsNewAttribute: false,
+        });
+    });
+
+    it('writes back only the current user plus global fields on noFunctional lift after a user switch', async () => {
+        const instance = init({
+            identifyRequest: { userIdentities: { email: 'first@example.com' } },
+        });
+        await settle();
+        const sdk = mParticle.getInstance(instanceName);
+        const firstUser = sdk.Identity.getCurrentUser();
+        firstUser.setUserAttribute('secret', 'user-1');
+        firstUser.setConsentState(
+            sdk.Consent.createConsentState().addGDPRConsentState(
+                'marketing',
+                sdk.Consent.createGDPRConsent(
+                    false,
+                    123,
+                    'doc-v1',
+                    'US',
+                    'hw-1'
+                )
+            )
+        );
+
+        consent(instance).setPageFlags({ noFunctional: true });
+
+        sdk.Identity.login({ userIdentities: { customerid: 'user-2' } });
+        await settle();
+        const secondUser = sdk.Identity.getCurrentUser();
+        expect(secondUser.getMPID()).toBe(mpidFor.login);
+        secondUser.setUserAttribute('plan', 'pro');
+
+        consent(instance).setPageFlags({ noFunctional: false });
+
+        const stored = storedRecord(instance);
+        expect(stored.cu).toBe(mpidFor.login);
+        expect(stored.gs).toBeDefined();
+        expect(stored[mpidFor.login].ua).toEqual({ plan: 'pro' });
+        expect(stored[mpidFor.identify]).toEqual({
+            con: {
+                gdpr: {
+                    marketing: { c: false, ts: 123 },
+                },
+            },
+        });
+        expect(stored[mpidFor.identify].ua).toBeUndefined();
+        expect(stored[mpidFor.identify].ui).toBeUndefined();
+
+        // Later writes on the current user must not restore the earlier user's functional fields.
+        secondUser.setUserAttribute('tier', 'gold');
+        const afterWrite = storedRecord(instance);
+        expect(afterWrite[mpidFor.identify]).toEqual({
+            con: {
+                gdpr: {
+                    marketing: { c: false, ts: 123 },
+                },
+            },
+        });
+        // In-memory record for the earlier user stays intact.
+        expect(sdk.Identity.getUser(mpidFor.identify).getAllUserAttributes()).toEqual({
+            secret: 'user-1',
+        });
+    });
+
+    it('loads stored batches and events into uploader memory before post-config noFunctional purge', async () => {
+        const storedEvent = {
+            EventName: 'queued-before-reload',
+            Timestamp: Date.now(),
+        };
+        const storedBatch = {
+            source_request_id: 'pre-purge-batch',
+            timestamp_unixtime_ms: Date.now(),
+            events: [{ event_type: 'custom_event', data: { event_name: 'stored-batch-event' } }],
+        };
+        sessionStorage.setItem(
+            `${storageName}-events`,
+            JSON.stringify([storedEvent])
+        );
+        localStorage.setItem(
+            `${storageName}-batches`,
+            JSON.stringify([storedBatch])
+        );
+
+        const instance = initDefaultWithQueue([
+            ['Rokt.setPrivacyControl', { noFunctional: true }],
+        ]);
+
+        expect(sessionStorage.getItem(`${storageName}-events`)).toBeNull();
+        expect(localStorage.getItem(`${storageName}-batches`)).toBeNull();
+        expect(instance._APIClient.uploader).toBeTruthy();
+        expect(
+            instance._APIClient.uploader.eventsQueuedForProcessing.map(
+                ev => ev.EventName
+            )
+        ).toContain('queued-before-reload');
+        expect(
+            instance._APIClient.uploader.batchesQueuedForProcessing.map(
+                batch => batch.source_request_id
+            )
+        ).toContain('pre-purge-batch');
+
+        // Running an upload tick with no current user uploads the recovered
+        // batch and keeps the recovered event queued until identity arrives.
+        await instance._APIClient.uploader.prepareAndUpload(false, false);
+        expect(uploadsOf('pre-purge-batch')).toBe(1);
+        expect(
+            instance._APIClient.uploader.eventsQueuedForProcessing.map(
+                ev => ev.EventName
+            )
+        ).toContain('queued-before-reload');
+        instance._APIClient.uploader.destroy();
+    });
 });

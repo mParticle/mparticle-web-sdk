@@ -17,7 +17,10 @@ import { IMParticleWebSDKInstance } from './mp-instance';
 import { appendUserInfo } from './user-utils';
 import { IntegrationAttributes } from './store';
 import { isIntegrationCaptureEnabled } from './integrationCapture';
-import { isFunctionalStorageRevoked } from './privacyTransitions';
+import {
+    isFunctionalStorageRevoked,
+    readStoredQueues,
+} from './privacyTransitions';
 
 // Retired uploaders whose failed batches wait, by SDK instance, for an
 // uploader of the same endpoint. Only privacy changes add to it.
@@ -103,26 +106,35 @@ export class BatchUploader {
         this.creationStore = mpInstance._Store;
 
         // When noFunctional is true, prevent events/batches storage
-        const noFunctional = mpInstance._CookieConsentManager?.getNoFunctional();
+        const noFunctional =
+            mpInstance._CookieConsentManager &&
+            mpInstance._CookieConsentManager.getNoFunctional();
         this.storageName = mpInstance._Store.storageName;
         this.storageSwitchedOff =
             !!noFunctional && isFunctionalStorageRevoked(mpInstance);
 
         if (this.offlineStorageEnabled && !noFunctional) {
             this.eventVault = new SessionStorageVault<SDKEvent[]>(
-                `${mpInstance._Store.storageName}-events`
+                `${this.storageName}-events`
             );
 
             this.batchVault = new LocalStorageVault<Batch[]>(
-                `${mpInstance._Store.storageName}-batches`
+                `${this.storageName}-batches`
             );
 
-            // Load Events from Session Storage in case we have any in storage.
-            // retrieve() returns null for empty/corrupt storage, so default to
-            // an empty array to keep the spread safe.
             this.eventsQueuedForProcessing.push(
-                ...(this.eventVault.retrieve() ?? [])
+                ...(this.eventVault.retrieve() || [])
             );
+        } else if (
+            this.offlineStorageEnabled &&
+            this.storageSwitchedOff &&
+            this.mpInstance._Helpers &&
+            this.mpInstance._Helpers.canLog()
+        ) {
+            const queues = readStoredQueues<SDKEvent, Batch>(this.storageName);
+            this.eventsQueuedForProcessing.push(...queues[0]);
+            this.batchesQueuedForProcessing.unshift(...queues[1]);
+            this.offlineStorageEnabled = false;
         }
 
         const { SDKConfig, devToken } = this.mpInstance._Store;
@@ -504,11 +516,17 @@ export class BatchUploader {
         // Fetch current user so that events can be grouped by MPID
         const currentUser = this.mpInstance.Identity.getCurrentUser();
 
-        const currentEvents: SDKEvent[] = this.eventsQueuedForProcessing;
+        const currentEvents: SDKEvent[] = currentUser
+            ? this.eventsQueuedForProcessing
+            : [];
 
-        this.eventsQueuedForProcessing = [];
+        if (currentUser) {
+            this.eventsQueuedForProcessing = [];
+        }
         if (this.offlineStorageEnabled && this.eventVault) {
-            this.eventVault.store([]);
+            this.eventVault.store(
+                this.storable(this.eventsQueuedForProcessing)
+            );
         }
 
         let newBatches: Batch[] = [];

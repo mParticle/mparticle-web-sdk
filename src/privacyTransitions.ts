@@ -1,32 +1,96 @@
 import { ICookieConsentFlags } from './cookieConsentManager';
-import { NO_TARGETING_ATTRIBUTE } from './constants';
+import Constants, { NO_TARGETING_ATTRIBUTE } from './constants';
+import { UserAttributes } from './identity-user-interfaces';
 import { isNoFunctionalWithoutId } from './identity-utils';
 import { IMParticleWebSDKInstance } from './mp-instance';
-import { Dictionary, hasOwnProp } from './utils';
+import { Dictionary, hasOwnProp, isObject } from './utils';
 import { DisabledVault, LocalStorageVault, SessionStorageVault } from './vault';
 
-// Stores whose suppressed initial identify waits for another identity request
-// to finish. Keyed by Store so a re-initialization drops the pending retry.
-const pendingIdentifyStores = new WeakMap<object, boolean>();
+interface INoTargetingSnapshot {
+    m: string;
+    h: boolean;
+    v?: UserAttributes[string];
+}
 
-// Stores whose functional storage a page or derived flag switched off. An
-// initialization restriction never adds a Store here.
-const revokedStores = new WeakSet<object>();
+// Internal per-Store privacy state:
+// p=pendingIdentify, d=forwardersInitDepth, s=pendingNoTargetingSync,
+// v=revoked, m=purgedAtMpid, r=reducedStorageUsers, w=restoring.
+interface IStorePrivacyState {
+    p?: boolean;
+    d?: number;
+    s?: INoTargetingSnapshot;
+    v?: boolean;
+    m?: string;
+    r?: Dictionary<boolean>;
+    w?: boolean;
+}
 
-// Stores whose stored record was replaced by the retained privacy choices.
-// Until the restriction is lifted, memory is the only full copy, so storage is
-// not read back into it.
-const purgedStores = new WeakSet<object>();
+const storeStates = new WeakMap<object, IStorePrivacyState>();
 
-// Stores whose full record is being written back, so the write it makes is
-// not taken for another retry.
-const restoringStores = new WeakSet<object>();
+function stateOf(
+    store: object | null | undefined,
+    create?: boolean
+): IStorePrivacyState | undefined {
+    if (!store) {
+        return undefined;
+    }
+    let state = storeStates.get(store);
+    if (!state && create) {
+        state = {};
+        storeStates.set(store, state);
+    }
+    return state;
+}
+
+export function trackForwardersInit(
+    mpInstance: IMParticleWebSDKInstance,
+    store: object | null | undefined,
+    delta: number
+): void {
+    const state = stateOf(store, delta > 0);
+    if (!state) {
+        return;
+    }
+    state.d = (state.d || 0) + delta;
+    if (state.d <= 0) {
+        state.d = 0;
+        const pending = state.s;
+        if (pending) {
+            delete state.s;
+            if (mpInstance._Store === store) {
+                attempt(() =>
+                    syncNoTargetingAttribute(mpInstance, false, pending)
+                );
+            }
+        }
+    }
+}
+
+/**
+ * Reduces a consent state object to its retained privacy decisions only,
+ * leaving out optional document, location and hardware id fields.
+ */
+export function minimizeConsent(consentState: Dictionary): Dictionary {
+    const minimized: Dictionary = {};
+    for (const regulation in consentState) {
+        if (!isObject(consentState[regulation])) {
+            continue;
+        }
+        minimized[regulation] = {};
+        for (const purpose in consentState[regulation]) {
+            const consent = consentState[regulation][purpose] || {};
+            minimized[regulation][purpose] = { c: consent.c, ts: consent.ts };
+        }
+    }
+    return minimized;
+}
 
 /** True while the stored record holds only the retained privacy choices. */
 export function isStoredRecordPurged(
     mpInstance: IMParticleWebSDKInstance
 ): boolean {
-    return !!mpInstance._Store && purgedStores.has(mpInstance._Store);
+    const state = stateOf(mpInstance._Store);
+    return !!(state && state.m !== undefined);
 }
 
 /**
@@ -36,7 +100,8 @@ export function isStoredRecordPurged(
 export function isFunctionalStorageRevoked(
     mpInstance: IMParticleWebSDKInstance
 ): boolean {
-    return !!mpInstance._Store && revokedStores.has(mpInstance._Store);
+    const state = stateOf(mpInstance._Store);
+    return !!(state && state.v);
 }
 
 // Each step is best effort: browser storage can be denied, and one failure
@@ -67,19 +132,13 @@ export function applyPrivacyFlagChange(
         return;
     }
 
+    const state = stateOf(store, true);
     const noFunctional = manager.getNoFunctional();
     if (noFunctional !== previous.noFunctional) {
-        if (noFunctional) {
-            // Keep a full copy in memory so it can be written back if the
-            // restriction is lifted on this page. While revoked, storage holds
-            // only the retained privacy choices and memory stays authoritative.
-            if (store.configurationLoaded) {
-                attempt(() => store.syncPersistenceData());
-            }
-            revokedStores.add(store);
-        } else {
-            revokedStores.delete(store);
+        if (noFunctional && store.configurationLoaded) {
+            attempt(() => store.syncPersistenceData());
         }
+        state.v = noFunctional;
         if (store.configurationLoaded) {
             if (noFunctional) {
                 disableFunctionalStorage(mpInstance);
@@ -87,24 +146,35 @@ export function applyPrivacyFlagChange(
                 enableFunctionalStorage(mpInstance);
             }
         } else if (noFunctional) {
-            // A re-initialization is loading its configuration, and the
-            // consumers it replaces keep running until it finishes. Stop them
-            // now, under the storage keys they were created with.
             suppressConsumers(mpInstance);
         } else {
             switchUploader(mpInstance, true);
         }
     }
 
-    // Forwarder and identity code runs here; a failure in one must not reach
-    // the setter's caller or skip the other.
     if (manager.getNoTargeting() !== previous.noTargeting) {
-        attempt(() => syncNoTargetingAttribute(mpInstance));
+        if (state.d > 0) {
+            attempt(() => deferNoTargetingSync(mpInstance, state));
+        } else {
+            attempt(() => syncNoTargetingAttribute(mpInstance));
+        }
     }
 
     if (previous.noFunctional && !noFunctional) {
         attempt(() => resumeSuppressedIdentify(mpInstance));
     }
+}
+
+function readStoredObjects<T>(vault: { retrieve(): T[] | null }): T[] {
+    const items = vault.retrieve();
+    return Array.isArray(items) ? items.filter(isObject) : [];
+}
+
+export function readStoredQueues<E, B>(storageName: string): [E[], B[]] {
+    return [
+        readStoredObjects(new SessionStorageVault<E[]>(`${storageName}-events`)),
+        readStoredObjects(new LocalStorageVault<B[]>(`${storageName}-batches`)),
+    ];
 }
 
 /**
@@ -122,6 +192,20 @@ export function applyRestrictionAfterConfiguration(
         isFunctionalStorageRevoked(mpInstance) &&
         !isStoredRecordPurged(mpInstance)
     ) {
+        const api = mpInstance._APIClient;
+        if (
+            api &&
+            !api.uploader &&
+            mpInstance._Helpers &&
+            mpInstance._Helpers.canLog()
+        ) {
+            attempt(() => {
+                const q = readStoredQueues(mpInstance._Store.storageName);
+                if (q[0].length || q[1].length) {
+                    api.queueEventForBatchUpload(null as any);
+                }
+            });
+        }
         disableFunctionalStorage(mpInstance);
     }
 }
@@ -134,7 +218,7 @@ function disableFunctionalStorage(mpInstance: IMParticleWebSDKInstance): void {
     // was stored before the change, keeping only the privacy choices: a
     // logging opt-out and the current user's consent state, so a restriction
     // derived from consent is derived again on the next page load.
-    purgedStores.add(store);
+    stateOf(store, true).m = store.mpid ? String(store.mpid) : '';
     attempt(() => new LocalStorageVault(storageName).purge());
     attempt(() => persistence.expireCookies(storageName));
     attempt(() => persistence.storePrivacyChoices());
@@ -157,16 +241,20 @@ function suppressConsumers(mpInstance: IMParticleWebSDKInstance): void {
         `${mpInstance._Store.storageName}-id-cache`,
         false
     );
-    attempt(() => cache?.purge());
+    if (cache) {
+        attempt(() => cache.purge());
+    }
     switchUploader(mpInstance, false);
-    attempt(() => mpInstance._timeOnSiteTimer?.clearStoredTime());
+    if (mpInstance._timeOnSiteTimer) {
+        attempt(() => mpInstance._timeOnSiteTimer.clearStoredTime());
+    }
 }
 
 function switchUploader(
     mpInstance: IMParticleWebSDKInstance,
     allowed: boolean
 ): void {
-    const uploader = mpInstance._APIClient?.uploader;
+    const uploader = mpInstance._APIClient && mpInstance._APIClient.uploader;
     if (uploader) {
         attempt(() => uploader.setFunctionalStorageAllowed(allowed));
     }
@@ -192,6 +280,69 @@ function enableFunctionalStorage(mpInstance: IMParticleWebSDKInstance): void {
     switchUploader(mpInstance, true);
 }
 
+function reduceEarlierUsers(
+    persistence: Dictionary,
+    currentMpid: string,
+    only?: Dictionary<boolean>,
+    collected?: Dictionary<boolean>
+): Dictionary {
+    const out: Dictionary = {};
+    for (const key in persistence) {
+        if (!hasOwnProp(persistence, key)) {
+            continue;
+        }
+        if (
+            !hasOwnProp(Constants.SDKv2NonMPIDCookieKeys, key) &&
+            (!currentMpid || key !== currentMpid) &&
+            (!only || only[key])
+        ) {
+            if (collected) {
+                collected[key] = true;
+            }
+            const con = persistence[key] && persistence[key].con;
+            if (isObject(con) && Object.keys(con).length) {
+                out[key] = { con: minimizeConsent(con) };
+            }
+        } else {
+            out[key] = persistence[key];
+        }
+    }
+    return out;
+}
+
+export function syncReducedUsers(
+    mpInstance: IMParticleWebSDKInstance,
+    persistence: Dictionary | null,
+    forStorage?: boolean
+): Dictionary | null {
+    const store = mpInstance._Store;
+    const state = stateOf(store);
+    const reduced = state && state.r;
+    if (!persistence || !reduced) {
+        return persistence;
+    }
+    if (forStorage) {
+        const mpid = store.mpid ? String(store.mpid) : '';
+        if (mpid && reduced[mpid]) {
+            delete reduced[mpid];
+            if (!Object.keys(reduced).length) {
+                delete state.r;
+                return persistence;
+            }
+        }
+        return reduceEarlierUsers(persistence, mpid, reduced);
+    }
+    const memory = store.persistenceData as Dictionary;
+    if (memory) {
+        for (const mpid in reduced) {
+            if (hasOwnProp(memory, mpid)) {
+                persistence[mpid] = memory[mpid];
+            }
+        }
+    }
+    return persistence;
+}
+
 /**
  * Writes the in-memory record back over the retained privacy choices. Memory
  * stays the full copy until storage holds that record, so a failed write
@@ -201,19 +352,35 @@ export function restoreStoredRecord(
     mpInstance: IMParticleWebSDKInstance
 ): void {
     const store = mpInstance._Store;
-    if (!store || restoringStores.has(store)) {
+    const state = stateOf(store, true);
+    if (!state || state.w) {
         return;
     }
-    restoringStores.add(store);
+    state.w = true;
     try {
+        const currentMpid = store.mpid ? String(store.mpid) : '';
+        const switchedUser =
+            state.m !== undefined && state.m !== currentMpid;
+        const memory = (store.persistenceData || {}) as Dictionary;
+        const reducedNow: Dictionary<boolean> = {};
+        const recordToStore = switchedUser
+            ? reduceEarlierUsers(memory, currentMpid, undefined, reducedNow)
+            : memory;
+
         attempt(() =>
-            mpInstance._Persistence.savePersistence(store.persistenceData)
+            mpInstance._Persistence.savePersistence(recordToStore as any)
         );
         if (isFullRecordStored(mpInstance)) {
-            purgedStores.delete(store);
+            if (switchedUser) {
+                for (const k in reducedNow) {
+                    (state.r || (state.r = {}))[k] = true;
+                }
+                store.nonCurrentUserMPIDs = {};
+            }
+            delete state.m;
         }
     } finally {
-        restoringStores.delete(store);
+        state.w = false;
     }
 }
 
@@ -256,24 +423,75 @@ function isEmptyField(value: unknown): boolean {
     );
 }
 
-function syncNoTargetingAttribute(mpInstance: IMParticleWebSDKInstance): void {
-    const manager = mpInstance._CookieConsentManager;
+function deferNoTargetingSync(
+    mpInstance: IMParticleWebSDKInstance,
+    state: IStorePrivacyState
+): void {
+    if (!state.s) {
+        state.s = { m: '', h: false };
+    }
     const user = mpInstance.Identity.getCurrentUser();
-    if (!user) {
-        // Login, logout and identify set it from the combined value.
+    const mpid = user ? user.getMPID() : '';
+    if (mpid && state.s.m !== mpid) {
+        const attributes = mpInstance._Store.getUserAttributes(mpid);
+        state.s = {
+            m: mpid,
+            h: hasOwnProp(attributes, NO_TARGETING_ATTRIBUTE),
+            v: attributes[NO_TARGETING_ATTRIBUTE],
+        };
+    }
+    syncNoTargetingAttribute(mpInstance, true);
+}
+
+function writeNoTargetingInStore(
+    mpInstance: IMParticleWebSDKInstance,
+    mpid: string,
+    present: boolean,
+    value?: UserAttributes[string]
+): void {
+    const attributes = mpInstance._Store.getUserAttributes(mpid);
+    const has = hasOwnProp(attributes, NO_TARGETING_ATTRIBUTE);
+    if (present ? has && attributes[NO_TARGETING_ATTRIBUTE] === value : !has) {
         return;
     }
-    manager.syncNoTargetingAttribute(user);
+    const next = { ...attributes };
+    if (present) {
+        next[NO_TARGETING_ATTRIBUTE] = value;
+    } else {
+        delete next[NO_TARGETING_ATTRIBUTE];
+    }
+    mpInstance._Store.setUserAttributes(mpid, next);
+}
 
-    // removeUserAttribute changes only a stored user record, which may not
-    // exist after functional storage was off. Remove it from memory as well.
-    if (!manager.getNoTargeting()) {
-        const mpid = user.getMPID();
-        const attributes = mpInstance._Store.getUserAttributes(mpid);
-        if (hasOwnProp(attributes, NO_TARGETING_ATTRIBUTE)) {
-            const remaining = { ...attributes };
-            delete remaining[NO_TARGETING_ATTRIBUTE];
-            mpInstance._Store.setUserAttributes(mpid, remaining);
+function syncNoTargetingAttribute(
+    mpInstance: IMParticleWebSDKInstance,
+    inStoreOnly?: boolean,
+    prior?: INoTargetingSnapshot
+): void {
+    const manager = mpInstance._CookieConsentManager;
+    const user = mpInstance.Identity.getCurrentUser();
+    if (!manager || !user) {
+        return;
+    }
+    const mpid = user.getMPID();
+    if (inStoreOnly) {
+        writeNoTargetingInStore(
+            mpInstance,
+            mpid,
+            manager.getNoTargeting(),
+            true
+        );
+        return;
+    }
+    if (prior && prior.m && prior.m === mpid) {
+        writeNoTargetingInStore(mpInstance, mpid, prior.h, prior.v);
+    }
+    try {
+        manager.syncNoTargetingAttribute(user);
+    } finally {
+        const noTargeting = manager.getNoTargeting();
+        if (!noTargeting || prior) {
+            writeNoTargetingInStore(mpInstance, mpid, noTargeting, true);
         }
     }
 }
@@ -290,7 +508,10 @@ export function resumeSuppressedIdentify(
     if (!store) {
         return;
     }
-    pendingIdentifyStores.delete(store);
+    const state = stateOf(store);
+    if (state) {
+        state.p = false;
+    }
 
     if (
         !store.configurationLoaded ||
@@ -304,7 +525,7 @@ export function resumeSuppressedIdentify(
     }
 
     if (store.identityCallInFlight) {
-        pendingIdentifyStores.set(store, true);
+        stateOf(store, true).p = true;
         return;
     }
 
@@ -321,8 +542,8 @@ export function resumeSuppressedIdentify(
 export function onIdentityRequestSettled(
     mpInstance: IMParticleWebSDKInstance
 ): void {
-    const store = mpInstance._Store;
-    if (store && pendingIdentifyStores.has(store)) {
+    const state = stateOf(mpInstance._Store);
+    if (state && state.p) {
         resumeSuppressedIdentify(mpInstance);
     }
 }

@@ -26,6 +26,7 @@ import {
 import { UserIdentities } from '@mparticle/web-sdk';
 import { IMParticleUser } from './identity-user-interfaces';
 import { IPixelConfiguration } from './cookieSyncManager';
+import { trackForwardersInit } from './privacyTransitions';
 
 const { Modify, Identify, Login, Logout } = Constants.IdentityMethods;
 
@@ -279,6 +280,9 @@ export default function Forwarders(
         userIdentities: UserIdentities,
         forwardingStatsCallback: forwardingStatsCallback
     ): void {
+        const store = mpInstance._Store;
+        trackForwardersInit(mpInstance, store, 1);
+        try {
         const passGeneration = ++initPassGeneration;
         const user = mpInstance.Identity.getCurrentUser();
         if (
@@ -538,6 +542,9 @@ export default function Forwarders(
             } else {
                 mpInstance._Store.activeForwarders = [];
             }
+        }
+        } finally {
+            trackForwardersInit(mpInstance, store, -1);
         }
     };
 
