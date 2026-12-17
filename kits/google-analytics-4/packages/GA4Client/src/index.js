@@ -58,6 +58,11 @@ var constructor = function() {
             typeof self._initGeneration === 'number'
                 ? self._initGeneration
                 : null;
+        self.common.ownerSubscriptionId =
+            typeof self.eventSubscriptionId !== 'undefined' &&
+            self.eventSubscriptionId !== null
+                ? self.eventSubscriptionId
+                : null;
         self.common.isInitialOptOut = Boolean(self._isInitialOptOut);
         self.common.initConsentUser =
             typeof self._initConsentUser !== 'undefined'

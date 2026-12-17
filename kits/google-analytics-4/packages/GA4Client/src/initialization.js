@@ -32,10 +32,27 @@ var initialization = {
 
         common.forwarderSettings = forwarderSettings;
         var hadStaleDeniedConsent = false;
+        var pendingDeniedProps = null;
         if (common.isInitialOptOut) {
             common.disableGaCollection();
-            common.retireObsoleteOwners();
+            common.retireObsoleteOwners(true);
+        }
+
+        if (forwarderSettings.consentMappingSDK) {
+            common.consentMappings = parseSettingsString(
+                forwarderSettings.consentMappingSDK
+            );
         } else {
+            // Ensures consent mappings is an empty array
+            // for future use
+            common.consentMappings = [];
+            common.consentPayloadDefaults = {};
+            common.consentPayloadAsString = '';
+        }
+        common.consentPayloadDefaults = common.consentHandler.getConsentSettings();
+
+        if (!common.isInitialOptOut) {
+            pendingDeniedProps = common.getPendingDeniedConsentProperties();
             common.clearGaDisableOwnership();
             hadStaleDeniedConsent = common.clearDeniedConsentOwnership();
             if (common.retireObsoleteOwners()) {
@@ -54,24 +71,57 @@ var initialization = {
             send_page_view: forwarderSettings.enablePageView === 'True',
         };
 
-        if (forwarderSettings.consentMappingSDK) {
-            common.consentMappings = parseSettingsString(
-                forwarderSettings.consentMappingSDK
-            );
-        } else {
-            // Ensures consent mappings is an empty array
-            // for future use
-            common.consentMappings = [];
-            common.consentPayloadDefaults = {};
-            common.consentPayloadAsString = '';
-        }
-
         window.dataLayer = window.dataLayer || [];
 
         window.gtag = function() {
             window.dataLayer.push(arguments);
         };
         gtag('js', new Date());
+
+        function getInitConsentState() {
+            return typeof common.initConsentUser !== 'undefined'
+                ? common.consentHandler.getUserConsentState(
+                      common.initConsentUser
+                  )
+                : common.consentHandler.getUserConsentState();
+        }
+
+        function sendInitDefaultConsent(
+            defaultConsentPayload,
+            updatedDefaultConsentPayload
+        ) {
+            // If a default consent payload exists (as selected in the mParticle UI), set it as the default
+            if (!common.isEmpty(defaultConsentPayload)) {
+                common.sendDefaultConsentPayloadToGoogle(defaultConsentPayload);
+                // If a default consent payload does not exist, but the user currently has updated their consent,
+                // send that as the default because a default must be sent
+            } else if (!common.isEmpty(updatedDefaultConsentPayload)) {
+                common.sendDefaultConsentPayloadToGoogle(
+                    updatedDefaultConsentPayload
+                );
+            }
+        }
+
+        var restoredConsentBeforeConfig = false;
+        if (hadStaleDeniedConsent && !common.isInitialOptOut) {
+            var preConfigDefaultPayload = common.cloneObject(
+                common.consentPayloadDefaults
+            );
+            var preConfigConsentState = getInitConsentState();
+            var preConfigUpdatedDefaultPayload = common.consentHandler.generateConsentStatePayloadFromMappings(
+                preConfigConsentState,
+                common.consentMappings
+            );
+            sendInitDefaultConsent(
+                preConfigDefaultPayload,
+                preConfigUpdatedDefaultPayload
+            );
+            common.sendRestoredConsentUpdate(
+                preConfigConsentState,
+                pendingDeniedProps
+            );
+            restoredConsentBeforeConfig = true;
+        }
 
         // Check to see if mParticle SDK is V2 because V1 does not have the
         // Identity API
@@ -116,38 +166,22 @@ var initialization = {
             isInitialized = true;
         }
 
-        common.consentPayloadDefaults = common.consentHandler.getConsentSettings();
-        var defaultConsentPayload = common.cloneObject(
-            common.consentPayloadDefaults
-        );
-        var updatedConsentState =
-            typeof common.initConsentUser !== 'undefined'
-                ? common.consentHandler.getUserConsentState(
-                      common.initConsentUser
-                  )
-                : common.consentHandler.getUserConsentState();
-        var updatedDefaultConsentPayload = common.consentHandler.generateConsentStatePayloadFromMappings(
-            updatedConsentState,
-            common.consentMappings
-        );
-
-        // If a default consent payload exists (as selected in the mParticle UI), set it as the default
-        if (!common.isEmpty(defaultConsentPayload)) {
-            common.sendDefaultConsentPayloadToGoogle(defaultConsentPayload);
-            // If a default consent payload does not exist, but the user currently has updated their consent,
-            // send that as the default because a default must be sent
-        } else if (!common.isEmpty(updatedDefaultConsentPayload)) {
-            common.sendDefaultConsentPayloadToGoogle(
+        if (!restoredConsentBeforeConfig) {
+            var defaultConsentPayload = common.cloneObject(
+                common.consentPayloadDefaults
+            );
+            var updatedConsentState = getInitConsentState();
+            var updatedDefaultConsentPayload = common.consentHandler.generateConsentStatePayloadFromMappings(
+                updatedConsentState,
+                common.consentMappings
+            );
+            sendInitDefaultConsent(
+                defaultConsentPayload,
                 updatedDefaultConsentPayload
             );
-        }
 
-        if (!common.isInitialOptOut) {
-            var sentConsentUpdate = common.maybeSendConsentUpdateToGoogle(
-                updatedConsentState
-            );
-            if (hadStaleDeniedConsent && !sentConsentUpdate) {
-                common.sendRestoredConsentUpdate(updatedConsentState);
+            if (!common.isInitialOptOut) {
+                common.maybeSendConsentUpdateToGoogle(updatedConsentState);
             }
         }
 
