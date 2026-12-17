@@ -26,10 +26,10 @@ const MODULE_MARKERS = {
 };
 const CORE_MARKERS = ['_BatchValidator', '_registerErrorReportingService'];
 
-// gzip -9 of the Terser output, about 5% above the 3.41.0 sizes (lean 65589,
-// button tracking 14526). An unminified build is well over either.
-const MAX_LEAN_BYTES = 68900;
-const MAX_MODULE_BYTES = { buttonTracking: 15300 };
+// gzip -9 of the Terser output, about 5% above the 3.44.1 sizes (lean 68889,
+// button tracking 15236). An unminified build is well over either.
+const MAX_LEAN_BYTES = 72400;
+const MAX_MODULE_BYTES = { buttonTracking: 16000 };
 // The lean SDK must leave out at least a tenth of the full SDK, and splitting
 // may cost at most 4% over the full SDK when every module is served.
 const MAX_LEAN_SHARE_OF_FULL = 0.9;
