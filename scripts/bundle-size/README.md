@@ -16,18 +16,20 @@ Edit `trackedBundles` in [`tracked-bundles.js`](./tracked-bundles.js), and make 
 scripts that already exist on every live base branch — the base side of a comparison is
 a commit that predates whatever you are adding.
 
-A bundle the base branch does not produce shows as `new`; one this branch does not
-produce shows as `not built`; one the base build should have produced but stopped
-before reaching shows as `base not built`.
+A bundle whose source directory does not exist on the base branch shows as `new` (or
+`n/a` when absent from this branch too); one this branch failed to produce shows as
+`not built`; one the base branch failed to produce shows as `base not built`.
 
-## Why the build script deletes before it builds
+## Why the build script deletes before and after failed builds
 
 Six of the seven tracked paths are committed to the repo, so every checkout already
 holds release-time copies. Both build steps in the workflow are `continue-on-error`, so
 the report is rendered even when a build fails — and it would measure those committed
-files and present them as this branch's sizes, usually as `no change`. That is the
-defect this check exists to catch, so `build-bundles.sh` removes every tracked path
-before installing, and a failure then shows up honestly as `not built`.
+files and present them as this branch's sizes, usually as `no change`. `build-bundles.sh`
+removes every tracked path before installing, runs each bundle build independently, and
+removes a bundle's output if its build step fails (for example when `check:ascii:dist`
+rejects a freshly written bundle), so a failure shows up honestly as `not built` without
+blocking unrelated bundles.
 
 ## Running it locally
 

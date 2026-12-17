@@ -10,10 +10,11 @@ const {
 // Identifies our own comment so repeated runs update one comment instead of piling up.
 const STICKY_MARKER = '<!-- bundle-size-report -->';
 
-const toSnapshot = ({ measured, missing, sha }) => ({
+const toSnapshot = ({ measured, missing, absent, sha }) => ({
     sha: sha || null,
     bundles: measured,
     missing: missing || [],
+    absent: absent || [],
 });
 
 const formatDelta = (currentBytes, baselineBytes) => {
@@ -38,7 +39,7 @@ const formatDelta = (currentBytes, baselineBytes) => {
     return `${sign}${formatKiB(Math.abs(deltaBytes))}${percent}`;
 };
 
-const buildReport = ({ measured, missing, baseline }) => {
+const buildReport = ({ measured, missing, absent, baseline }) => {
     const hasBaseline = Boolean(baseline);
     const baselineByPath = new Map(
         (baseline && baseline.bundles ? baseline.bundles : []).map(bundle => [
@@ -47,10 +48,15 @@ const buildReport = ({ measured, missing, baseline }) => {
         ])
     );
     const missingSet = new Set(missing);
+    const absentSet = new Set(absent);
     // A base build that stops partway leaves later bundles unbuilt; without this they
-    // would read as `new`, as if this PR had added them.
+    // would read as `new`, as if this PR had added them. Bundles recorded as absent do
+    // not exist on the base branch (e.g. kits/rokt on v2) and read as `new`.
     const baselineMissingSet = new Set(
         baseline && Array.isArray(baseline.missing) ? baseline.missing : []
+    );
+    const baselineAbsentSet = new Set(
+        baseline && Array.isArray(baseline.absent) ? baseline.absent : []
     );
 
     const rows = trackedBundles.map(tracked => {
@@ -61,12 +67,22 @@ const buildReport = ({ measured, missing, baseline }) => {
         const baselineGzipBytes = baselineBundle
             ? baselineBundle.gzipBytes
             : null;
-        const isMissing = missingSet.has(tracked.relativePath) || !current;
         const isBaselineMissing =
-            !baselineBundle && baselineMissingSet.has(tracked.relativePath);
+            !baselineBundle &&
+            baselineMissingSet.has(tracked.relativePath) &&
+            !baselineAbsentSet.has(tracked.relativePath);
+        const isAbsent =
+            !current &&
+            !baselineBundle &&
+            !isBaselineMissing &&
+            absentSet.has(tracked.relativePath);
+        const isMissing =
+            !isAbsent && (missingSet.has(tracked.relativePath) || !current);
 
         let delta;
-        if (isMissing) {
+        if (isAbsent) {
+            delta = 'n/a';
+        } else if (isMissing) {
             delta = 'not built';
         } else if (!hasBaseline) {
             delta = 'base unavailable';
@@ -212,12 +228,16 @@ const main = () => {
     // leave a previous run's sticky comment on the PR, looking current.
     let markdown;
     try {
-        const { measured, missing } = measureBundles(trackedBundles, cwd);
+        const { measured, missing, absent } = measureBundles(
+            trackedBundles,
+            cwd
+        );
 
         if (values.out) {
             const snapshot = toSnapshot({
                 measured,
                 missing,
+                absent,
                 sha: values['head-sha'],
             });
             writeFileSync(values.out, `${JSON.stringify(snapshot, null, 2)}\n`);
@@ -227,6 +247,7 @@ const main = () => {
             buildReport({
                 measured,
                 missing,
+                absent,
                 baseline: loadBaseline(values.baseline),
             }),
             {

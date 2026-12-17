@@ -1,4 +1,4 @@
-const { readFileSync } = require('fs');
+const { existsSync, readFileSync } = require('fs');
 const { resolve } = require('path');
 const { gzipSync } = require('zlib');
 
@@ -26,6 +26,7 @@ const trackedBundles = [
     {
         label: 'Rokt-Kit.iife.js',
         relativePath: 'kits/rokt/dist/Rokt-Kit.iife.js',
+        sourcePath: 'kits/rokt',
     },
 ];
 
@@ -39,11 +40,12 @@ const measureBundle = (relativePath, cwd = process.cwd()) => {
     };
 };
 
-// A bundle a branch never built is reported as missing rather than throwing, so a
-// base branch without kits/rokt still produces a usable report.
+// A bundle a branch never built is reported as absent (when its source directory does not
+// exist on that branch) or missing (when the build failed to produce it) rather than throwing.
 const measureBundles = (bundles = trackedBundles, cwd = process.cwd()) => {
     const measured = [];
     const missing = [];
+    const absent = [];
 
     for (const bundle of bundles) {
         let measurement;
@@ -51,7 +53,14 @@ const measureBundles = (bundles = trackedBundles, cwd = process.cwd()) => {
             measurement = measureBundle(bundle.relativePath, cwd);
         } catch (error) {
             if (error && error.code === 'ENOENT') {
-                missing.push(bundle.relativePath);
+                if (
+                    bundle.sourcePath &&
+                    !existsSync(resolve(cwd, bundle.sourcePath))
+                ) {
+                    absent.push(bundle.relativePath);
+                } else {
+                    missing.push(bundle.relativePath);
+                }
                 continue;
             }
             throw error;
@@ -65,7 +74,7 @@ const measureBundles = (bundles = trackedBundles, cwd = process.cwd()) => {
         });
     }
 
-    return { measured, missing };
+    return { measured, missing, absent };
 };
 
 module.exports = {

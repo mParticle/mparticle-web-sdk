@@ -20,23 +20,48 @@ node -e '
     [ -n "$bundle" ] && rm -f "$bundle"
 done
 
-npm ci
+failed=0
 
-npm run build:iife
-npm run build:npm
-npm run build:esm
-npm run build:stub
-npm run build:snippet:rokt
-npm run uglify
+run_build() {
+    local output="$1"
+    shift
+    if ! "$@"; then
+        echo "build-bundles.sh: failed: $*" >&2
+        rm -f "$output"
+        failed=1
+        return 1
+    fi
+}
 
-# kits/rokt only exists on the v3 branches; on a v2 base its row reports as not built.
+if npm ci; then
+    if run_build dist/mparticle.js npm run build:iife; then
+        run_build dist/mparticle.min.js npm run uglify || failed=1
+    fi
+    run_build dist/mparticle.common.js npm run build:npm || failed=1
+    run_build dist/mparticle.esm.js npm run build:esm || failed=1
+    run_build dist/mparticle.stub.js npm run build:stub || failed=1
+    run_build snippet.rokt.min.js npm run build:snippet:rokt || failed=1
+else
+    echo "build-bundles.sh: failed: npm ci" >&2
+    failed=1
+fi
+
+# kits/rokt only exists on the v3 branches; on a v2 base it is absent and reported as new.
 # Newer commits install every kit from the kits/ workspace lockfile; older bases still
 # carry a standalone kits/rokt lockfile.
 if [ -d kits/rokt ]; then
     if [ -f kits/package-lock.json ]; then
-        npm ci --prefix kits --ignore-scripts
+        kit_install=(npm ci --prefix kits --ignore-scripts)
     else
-        npm ci --prefix kits/rokt --ignore-scripts
+        kit_install=(npm ci --prefix kits/rokt --ignore-scripts)
     fi
-    npm run build --prefix kits/rokt
+    if "${kit_install[@]}"; then
+        run_build kits/rokt/dist/Rokt-Kit.iife.js npm run build --prefix kits/rokt || failed=1
+    else
+        echo "build-bundles.sh: failed: ${kit_install[*]}" >&2
+        rm -f kits/rokt/dist/Rokt-Kit.iife.js
+        failed=1
+    fi
 fi
+
+exit "$failed"

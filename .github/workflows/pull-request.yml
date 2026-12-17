@@ -682,7 +682,9 @@ jobs:
             group: bundle-size-comment-${{ github.event.pull_request.number }}
             cancel-in-progress: true
         # A bundle-size job superseded by a newer push must not post over the newer report.
-        if: ${{ !cancelled() && needs.bundle-size.result != 'cancelled' }}
+        # Fork PRs receive a read-only token, so skip commenting; the report is still in
+        # the bundle-size job's step summary.
+        if: ${{ !cancelled() && needs.bundle-size.result != 'cancelled' && github.event.pull_request.head.repo.full_name == github.repository }}
         needs: bundle-size
         permissions:
             pull-requests: write
@@ -707,6 +709,22 @@ jobs:
                       const STICKY_MARKER = '<!-- bundle-size-report -->';
 
                       const { owner, repo } = context.repo;
+                      const issue_number = context.payload.pull_request.number;
+                      const runHeadSha = context.payload.pull_request.head.sha;
+
+                      // Re-check the live PR head so a late-finishing run from an older
+                      // push cannot overwrite a newer commit's report.
+                      const { data: pullRequest } = await github.rest.pulls.get({
+                          owner,
+                          repo,
+                          pull_number: issue_number,
+                      });
+                      if (pullRequest.head?.sha !== runHeadSha) {
+                          core.info(
+                              `Skipping sticky comment: PR head is ${pullRequest.head?.sha}, run measured ${runHeadSha}.`
+                          );
+                          return;
+                      }
 
                       // The redirect in Render Report creates the file up front, so an
                       // empty file — not a missing one — is what a failure looks like.
@@ -725,7 +743,6 @@ jobs:
                                 `> The bundle size report could not be produced — see the [run](${runUrl}).`,
                                 '',
                             ].join('\n');
-                      const issue_number = context.payload.pull_request.number;
 
                       const comments = await github.paginate(github.rest.issues.listComments, {
                           owner,
