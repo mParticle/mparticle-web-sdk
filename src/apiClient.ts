@@ -4,6 +4,7 @@ import { BatchUploader } from './batchUploader';
 import { SDKEvent, SDKDataPlan } from './sdkRuntimeModels';
 import KitBlocker from './kitBlocking';
 import { Dictionary, isEmpty, parseNumber, extend, generateUniqueId } from './utils';
+import { normalizeIntegrationDelayTimeout } from './integrationDelayTimeout';
 import { MPForwarder } from './forwarders.interfaces';
 import { IMParticleUser, ISDKUserAttributes } from './identity-user-interfaces';
 import { AsyncUploader, FetchUploader, XHRUploader } from './uploaders';
@@ -113,7 +114,7 @@ export default function APIClient(
         }
 
         let forwarderEvent = event;
-        if (kitBlocker?.kitBlockingEnabled) {
+        if (kitBlocker && kitBlocker.kitBlockingEnabled) {
             forwarderEvent = kitBlocker.createBlockedEvent(event);
         }
         if (forwarderEvent) {
@@ -184,8 +185,16 @@ export default function APIClient(
             );
             store.eventQueue.push(event);
             if (store.requireDelay && integrationDelayTimer === undefined) {
-                const elapsed = now - store.integrationDelayTimeoutStart;
-                const remaining = store.SDKConfig.integrationDelayTimeout - elapsed;
+                const timeout = normalizeIntegrationDelayTimeout(
+                    store.SDKConfig.integrationDelayTimeout
+                );
+                const rawRemaining =
+                    timeout - (now - store.integrationDelayTimeoutStart);
+                const remaining = isFinite(rawRemaining)
+                    ? normalizeIntegrationDelayTimeout(
+                          Math.max(0, Math.ceil(rawRemaining))
+                      )
+                    : timeout;
                 integrationDelayTimer = setTimeout(() => {
                     integrationDelayTimer = undefined;
                     // If config is still loading, initialization and the
@@ -193,7 +202,7 @@ export default function APIClient(
                     if (mpInstance._Store === store && store.configurationLoaded) {
                         self.processQueuedEvents();
                     }
-                }, Math.ceil(remaining));
+                }, remaining);
             }
             return;
         }
@@ -268,7 +277,8 @@ export default function APIClient(
         } = mpInstance._Store.SDKConfig;
         const { devToken } = mpInstance._Store;
 
-        const uploadUrl: string = `https://${forwardingDomain}${devToken}/Forwarding`;
+        const uploadUrl: string =
+            'https://' + forwardingDomain + devToken + '/Forwarding';
 
         const uploader: AsyncUploader = window.fetch
             ? new FetchUploader(uploadUrl)

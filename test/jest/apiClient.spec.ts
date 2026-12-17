@@ -1,4 +1,5 @@
 import APIClient, { IAPIClient } from '../../src/apiClient';
+import Constants from '../../src/constants';
 import Events from '../../src/events';
 import Forwarders from '../../src/forwarders';
 import { getPrivateForwardingRuleAttributes } from '../../src/forwarder-utils';
@@ -7,6 +8,7 @@ import KitFilterHelper from '../../src/kitFilterHelper';
 import mParticleInstance, { IMParticleWebSDKInstance } from '../../src/mp-instance';
 import { SDKEvent } from '../../src/sdkRuntimeModels';
 import { EventType } from '../../src/types';
+import { normalizeIntegrationDelayTimeout } from '../../src/integrationDelayTimeout';
 
 describe('APIClient integration delay timeout', () => {
     const delay = 1000;
@@ -82,6 +84,75 @@ describe('APIClient integration delay timeout', () => {
 
         expect(upload).not.toHaveBeenCalled();
         expect(instance._Forwarders.sendEventToForwarders).toHaveBeenCalledWith(event);
+        expect(instance._Store.eventQueue).toEqual([]);
+    });
+
+    it.each([undefined, '', '   ', '5s', 'NaN', 'Infinity', NaN, Infinity, -Infinity])(
+        'falls back to the default timeout when integrationDelayTimeout is %p',
+        invalidTimeout => {
+            expect(normalizeIntegrationDelayTimeout(invalidTimeout)).toBe(
+                Constants.DefaultConfig.integrationDelayTimeout
+            );
+            instance._Store.SDKConfig.integrationDelayTimeout = invalidTimeout as unknown as number;
+            client.sendEventToServer(event);
+
+            jest.advanceTimersByTime(
+                Constants.DefaultConfig.integrationDelayTimeout - 1
+            );
+            expect(upload).not.toHaveBeenCalled();
+            expect(instance._Store.eventQueue).toEqual([event]);
+
+            jest.advanceTimersByTime(1);
+            expect(upload).toHaveBeenCalledTimes(1);
+            expect(upload).toHaveBeenCalledWith(event);
+            expect(instance._Store.eventQueue).toEqual([]);
+        }
+    );
+
+    it('releases immediately when integrationDelayTimeout is the numeric string "0"', () => {
+        expect(normalizeIntegrationDelayTimeout('0')).toBe(0);
+        instance._Store.SDKConfig.integrationDelayTimeout = '0' as unknown as number;
+
+        client.sendEventToServer(event);
+
+        expect(upload).toHaveBeenCalledTimes(1);
+        expect(upload).toHaveBeenCalledWith(event);
+        expect(instance._Store.eventQueue).toEqual([]);
+    });
+
+    it('preserves finite numeric string delays when scheduling integration delay timers', () => {
+        expect(normalizeIntegrationDelayTimeout('2000')).toBe(2000);
+        expect(normalizeIntegrationDelayTimeout(' 2000 ')).toBe(2000);
+        expect(normalizeIntegrationDelayTimeout('3000000000')).toBe(2147483647);
+
+        instance._Store.SDKConfig.integrationDelayTimeout = '2000' as unknown as number;
+        client.sendEventToServer(event);
+
+        jest.advanceTimersByTime(1999);
+        expect(upload).not.toHaveBeenCalled();
+        expect(instance._Store.eventQueue).toEqual([event]);
+
+        jest.advanceTimersByTime(1);
+        expect(upload).toHaveBeenCalledTimes(1);
+        expect(upload).toHaveBeenCalledWith(event);
+        expect(instance._Store.eventQueue).toEqual([]);
+    });
+
+    it('clamps integrationDelayTimeout above the 32-bit timer ceiling', () => {
+        const setTimeoutSpy = jest.spyOn(global, 'setTimeout');
+        expect(normalizeIntegrationDelayTimeout(3000000000)).toBe(2147483647);
+
+        instance._Store.SDKConfig.integrationDelayTimeout = 3000000000;
+        client.sendEventToServer(event);
+
+        expect(setTimeoutSpy).toHaveBeenCalledWith(
+            expect.any(Function),
+            2147483647
+        );
+
+        jest.advanceTimersByTime(2147483647);
+        expect(upload).toHaveBeenCalledTimes(1);
+        expect(upload).toHaveBeenCalledWith(event);
         expect(instance._Store.eventQueue).toEqual([]);
     });
 });

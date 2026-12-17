@@ -1,5 +1,6 @@
 import Types from './types';
 import Constants from './constants';
+import { normalizeIntegrationDelayTimeout } from './integrationDelayTimeout';
 import * as utils from './utils';
 import { Dictionary } from './utils';
 import Validators from './validators';
@@ -140,7 +141,9 @@ export default function Helpers(
                                 mParticleUser ||
                                 mpInstance.Identity.getCurrentUser();
                             const userDidNotChange =
-                                currentUser?.getMPID() === previousMpid;
+                                (currentUser
+                                    ? currentUser.getMPID()
+                                    : undefined) === previousMpid;
 
                             return userDidNotChange
                                 ? null
@@ -282,10 +285,10 @@ export default function Helpers(
         timeoutStart: number,
         now: number
     ): boolean {
-        if (
-            now - timeoutStart >=
+        const timeout = normalizeIntegrationDelayTimeout(
             mpInstance._Store.SDKConfig.integrationDelayTimeout
-        ) {
+        );
+        if (now - timeoutStart >= timeout) {
             return false;
         }
         for (const integration in delayedIntegrations) {

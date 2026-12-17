@@ -9,6 +9,7 @@ import {
 } from '@mparticle/web-sdk';
 import { IKitConfigs } from './configAPIClient';
 import Constants from './constants';
+import { normalizeIntegrationDelayTimeout } from './integrationDelayTimeout';
 import {
     IQueryParamAllowlist,
     parseQueryParamAllowlist,
@@ -334,10 +335,6 @@ export default function Store(
     this.SDKConfig = createSDKConfig(config);
 
     if (config) {
-        if (!config.hasOwnProperty('flags')) {
-            this.SDKConfig.flags = {};
-        }
-
         this.SDKConfig.flags = processFlags(config);
         this.SDKConfig.autoLogPageViewQueryParams = parseQueryParamAllowlist(
             config.autoLogPageViewQueryParams
@@ -400,13 +397,11 @@ export default function Store(
             this.SDKConfig.package = config.package;
         }
 
-        if (config.hasOwnProperty('integrationDelayTimeout')) {
-            this.SDKConfig.integrationDelayTimeout =
-                config.integrationDelayTimeout;
-        } else {
-            this.SDKConfig.integrationDelayTimeout =
-                Constants.DefaultConfig.integrationDelayTimeout;
-        }
+        this.SDKConfig.integrationDelayTimeout = normalizeIntegrationDelayTimeout(
+            config.hasOwnProperty('integrationDelayTimeout')
+                ? config.integrationDelayTimeout
+                : undefined
+        );
 
         if (config.hasOwnProperty('identifyRequest')) {
             this.SDKConfig.identifyRequest = config.identifyRequest;
@@ -427,10 +422,6 @@ export default function Store(
 
         if (config.hasOwnProperty('appVersion')) {
             this.SDKConfig.appVersion = config.appVersion;
-        }
-
-        if (config.hasOwnProperty('appName')) {
-            this.SDKConfig.appName = config.appName;
         }
 
         if (config.hasOwnProperty('sessionTimeout')) {
@@ -550,13 +541,10 @@ export default function Store(
         this.syncPersistenceData();
 
         if (this.persistenceData) {
-            if (isObject(this.persistenceData[mpid])) {
-                this.persistenceData[mpid][key] = value;
-            } else {
-                this.persistenceData[mpid] = {
-                    [key]: value,
-                };
+            if (!isObject(this.persistenceData[mpid])) {
+                this.persistenceData[mpid] = {};
             }
+            this.persistenceData[mpid][key] = value;
 
             // Clear out persistence attributes that are empty
             // so that we don't upload empty or undefined values
@@ -639,7 +627,7 @@ export default function Store(
         }
         // https://go.mparticle.com/work/SQDSDKS-6315
         const currentUser = mpInstance.Identity.getCurrentUser();
-        if (mpid === currentUser?.getMPID()) {
+        if (currentUser && mpid === currentUser.getMPID()) {
             // if the mpid is the current user, its last seen time is the current time
             return new Date().getTime();
         }
@@ -661,7 +649,11 @@ export default function Store(
 
     this.setLocalSessionAttribute = (key: string, value: AttributeValue) => {
         this.localSessionAttributes[key] = value;
-        this.persistenceData.gs.lsa = { ...(this.persistenceData.gs.lsa || {}), [key]: value };
+        const lsa: LocalSessionAttributes = {
+            ...(this.persistenceData.gs.lsa || {}),
+        };
+        lsa[key] = value;
+        this.persistenceData.gs.lsa = lsa;
         mpInstance._Persistence.savePersistence(this.persistenceData);
     }
 
@@ -701,7 +693,9 @@ export default function Store(
     };
 
     this.getTimeOnSite = () =>
-        mpInstance._timeOnSiteTimer?.getTimeInForeground();
+        mpInstance._timeOnSiteTimer
+            ? mpInstance._timeOnSiteTimer.getTimeInForeground()
+            : undefined;
 
     this.getTotalTimeOnSite = () =>
         this.sessionStartDate
@@ -763,12 +757,15 @@ export default function Store(
         if (workspaceToken) {
             this.SDKConfig.workspaceToken = workspaceToken;
             const { noFunctional } = normalizeRoktLauncherOptions(
-                config?.launcherOptions
+                config && config.launcherOptions
             );
             // This config's own restriction always applies. The live reader
             // adds page and derived restrictions without changing it.
             const isNoFunctional = (): boolean =>
-                !!mpInstance._CookieConsentManager?.getNoFunctional();
+                !!(
+                    mpInstance._CookieConsentManager &&
+                    mpInstance._CookieConsentManager.getNoFunctional()
+                );
             mpInstance._timeOnSiteTimer = new ForegroundTimer(
                 workspaceToken,
                 noFunctional,
@@ -879,7 +876,7 @@ function processCustomBaseUrls(config: SDKInitConfig): Dictionary<string> {
     // if a customer is using a snippet prior to 2.6.
     if (!isEmpty(config.domain)) {
         for (let pathKey in CNAMEUrlPaths) {
-            newBaseUrls[pathKey] = `${config.domain}${CNAMEUrlPaths[pathKey]}`;
+            newBaseUrls[pathKey] = config.domain + CNAMEUrlPaths[pathKey];
         }
 
         return newBaseUrls;
@@ -926,11 +923,9 @@ function processDirectBaseUrls(
         } else {
             const urlparts = defaultBaseUrls[baseUrlKey].split('.');
 
-            directBaseUrls[baseUrlKey] = [
-                urlparts[0],
-                routingPrefix,
-                ...urlparts.slice(1),
-            ].join('.');
+            directBaseUrls[baseUrlKey] = [urlparts[0], routingPrefix]
+                .concat(urlparts.slice(1))
+                .join('.');
         }
     }
 

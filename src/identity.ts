@@ -86,14 +86,16 @@ export default function Identity(
             );
 
             // Normalize convenience aliases (email_sha256 → other, mobile_sha256 → other2)
-            const cleanedIdentityApiData = removedFalsyIdentityData?.userIdentities
-                ? {
-                      ...removedFalsyIdentityData,
-                      userIdentities: normalizeUserIdentityKeys(
-                          removedFalsyIdentityData.userIdentities
-                      ),
-                  }
-                : removedFalsyIdentityData;
+            const cleanedIdentityApiData =
+                removedFalsyIdentityData &&
+                removedFalsyIdentityData.userIdentities
+                    ? {
+                          ...removedFalsyIdentityData,
+                          userIdentities: normalizeUserIdentityKeys(
+                              removedFalsyIdentityData.userIdentities
+                          ),
+                      }
+                    : removedFalsyIdentityData;
 
             const identityValidationResult = Validators.validateIdentities(
                 cleanedIdentityApiData,
@@ -256,7 +258,7 @@ export default function Identity(
 
         convertToNative: function(identityApiData: IdentityApiData): IIdentityNativeRequest | undefined {
             const nativeIdentityRequest = [];
-            if (identityApiData?.userIdentities) {
+            if (identityApiData && identityApiData.userIdentities) {
                 for (const key in identityApiData.userIdentities) {
                     if (identityApiData.userIdentities.hasOwnProperty(key)) {
                         nativeIdentityRequest.push({
@@ -591,9 +593,10 @@ export default function Identity(
                 mpid = currentUser.getMPID();
             }
             if (preProcessResult.valid) {
-                const newUserIdentities = identityApiData?.userIdentities
-                    ? preProcessResult.cleanedIdentities.userIdentities
-                    : {};
+                const newUserIdentities =
+                    identityApiData && identityApiData.userIdentities
+                        ? preProcessResult.cleanedIdentities.userIdentities
+                        : {};
                 const identityApiRequest = mpInstance._Identity.IdentityRequest.createModifyIdentityRequest(
                     currentUser
                         ? currentUser.getUserIdentities().userIdentities
@@ -1087,12 +1090,10 @@ export default function Identity(
                 }
 
                 if (mpInstance._Store.webviewBridgeEnabled) {
-                    if (mpInstance._Helpers.canLog()) {
-                        mpInstance._NativeSdkHelpers.sendToNative(
-                            Constants.NativeSdkPaths.RemoveUserAttribute,
-                            JSON.stringify({ key: key, value: null })
-                        );
-                    }
+                    mpInstance._NativeSdkHelpers.sendToNative(
+                        Constants.NativeSdkPaths.RemoveUserAttribute,
+                        JSON.stringify({ key: key, value: null })
+                    );
                 } else {
                     cookies = readStoredUsers();
 
@@ -1265,11 +1266,9 @@ export default function Identity(
                 mpInstance._SessionManager.resetSessionTimer();
 
                 if (mpInstance._Store.webviewBridgeEnabled) {
-                    if (mpInstance._Helpers.canLog()) {
-                        mpInstance._NativeSdkHelpers.sendToNative(
-                            Constants.NativeSdkPaths.RemoveAllUserAttributes
-                        );
-                    }
+                    mpInstance._NativeSdkHelpers.sendToNative(
+                        Constants.NativeSdkPaths.RemoveAllUserAttributes
+                    );
                 } else {
                     userAttributes = this.getAllUserAttributes();
 
@@ -1448,12 +1447,16 @@ export default function Identity(
                 'Parsing "' + method + '" identity response from server'
             );
 
-            identityApiResult = identityResponse.responseText ?? null;
+            identityApiResult =
+                identityResponse.responseText != null
+                    ? identityResponse.responseText
+                    : null;
 
             // A modify response carries no login flag, and a modify cannot log the user in or out.
             if (method !== Modify) {
                 mpInstance._Store.isLoggedIn =
-                    identityApiResult?.is_logged_in || false;
+                    (identityApiResult && identityApiResult.is_logged_in) ||
+                    false;
             }
 
             // https://go.mparticle.com/work/SQDSDKS-6504
@@ -1608,9 +1611,11 @@ export default function Identity(
                 // processQueuedEvents, draining the event queue. The
                 // attribute must be in the store before that happens so
                 // appendUserInfo picks it up.
-                mpInstance._CookieConsentManager?.syncNoTargetingAttribute(
-                    newUser
-                );
+                if (mpInstance._CookieConsentManager) {
+                    mpInstance._CookieConsentManager.syncNoTargetingAttribute(
+                        newUser
+                    );
+                }
 
                 // https://go.mparticle.com/work/SQDSDKS-6501
                 self.sendUserIdentityChangeEvent(
@@ -1650,7 +1655,9 @@ export default function Identity(
             mpInstance.Logger.verbose('Successfully parsed Identity Response');
 
             // https://go.mparticle.com/work/SQDSDKS-6654
-            mpInstance._APIClient?.processQueuedEvents();
+            if (mpInstance._APIClient) {
+                mpInstance._APIClient.processQueuedEvents();
+            }
         } catch (e) {
             if (lt) {
                 runLt(2);
@@ -1714,9 +1721,11 @@ export default function Identity(
                     isNewUserIdentityType,
                     currentUserInMemory
                 );
-                mpInstance._APIClient?.sendEventToServer(
-                    userIdentityChangeEvent as unknown as SDKEvent
-                );
+                if (mpInstance._APIClient) {
+                    mpInstance._APIClient.sendEventToServer(
+                        userIdentityChangeEvent as unknown as SDKEvent
+                    );
+                }
             }
         }
     };
@@ -1767,8 +1776,10 @@ export default function Identity(
             deleted,
             user
         );
-        if (userAttributeChangeEvent) {
-            mpInstance._APIClient?.sendEventToServer(userAttributeChangeEvent as unknown as SDKEvent);
+        if (userAttributeChangeEvent && mpInstance._APIClient) {
+            mpInstance._APIClient.sendEventToServer(
+                userAttributeChangeEvent as unknown as SDKEvent
+            );
         }
     };
 
@@ -1808,8 +1819,11 @@ export default function Identity(
         newUser: IMParticleUser,
         force?: boolean
     ): void {
-        if (force || hasMPIDAndUserLoginChanged(prevUser, newUser)) {
-            mpInstance._Forwarders?.initForwarders(
+        if (
+            (force || hasMPIDAndUserLoginChanged(prevUser, newUser)) &&
+            mpInstance._Forwarders
+        ) {
+            mpInstance._Forwarders.initForwarders(
                 newUser.getUserIdentities().userIdentities,
                 mpInstance._APIClient.prepareForwardingStats
             );
@@ -1821,11 +1835,13 @@ export default function Identity(
         method: IdentityAPIMethod
     ): void {
         // https://go.mparticle.com/work/SQDSDKS-6036
-        mpInstance._Forwarders?.setForwarderUserIdentities(
-            user.getUserIdentities().userIdentities
-        );
-        mpInstance._Forwarders?.setForwarderOnIdentityComplete(user, method);
-        mpInstance._Forwarders?.setForwarderOnUserIdentified(user);
+        if (mpInstance._Forwarders) {
+            mpInstance._Forwarders.setForwarderUserIdentities(
+                user.getUserIdentities().userIdentities
+            );
+            mpInstance._Forwarders.setForwarderOnIdentityComplete(user, method);
+            mpInstance._Forwarders.setForwarderOnUserIdentified(user);
+        }
     };
 }
 

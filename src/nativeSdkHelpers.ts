@@ -61,7 +61,11 @@ export default function NativeSdkHelpers(
         const iosBridgeName = iosBridgeNameBase + '_' + bridgeName + '_v2';
 
         // iOS v2 bridge
-        if (window.webkit?.messageHandlers?.hasOwnProperty(iosBridgeName)) {
+        if (
+            window.webkit &&
+            window.webkit.messageHandlers &&
+            window.webkit.messageHandlers.hasOwnProperty(iosBridgeName)
+        ) {
             return true;
         }
         // other iOS v2 bridge
@@ -159,15 +163,31 @@ export default function NativeSdkHelpers(
         }
     };
 
-    this.sendViaBridgeV1 = function(path: string, value: string): void {
-        const androidBridge = getAndroidBridge(androidBridgeNameBase);
-
+    function sendToAndroid(
+        bridgeName: string,
+        path: string,
+        value?: string
+    ): boolean {
+        const androidBridge = getAndroidBridge(bridgeName);
         if (androidBridge && androidBridge.hasOwnProperty(path)) {
             mpInstance.Logger.verbose(
                 Messages.InformationMessages.SendAndroid + path
             );
-            androidBridge[path](value);
-        } else if (mpInstance._Store.SDKConfig.isIOS) {
+            if (value === undefined) {
+                androidBridge[path]();
+            } else {
+                androidBridge[path](value);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    this.sendViaBridgeV1 = function(path: string, value: string): void {
+        if (sendToAndroid(androidBridgeNameBase, path, value)) {
+            return;
+        }
+        if (mpInstance._Store.SDKConfig.isIOS) {
             mpInstance.Logger.verbose(
                 Messages.InformationMessages.SendIOS + path
             );
@@ -194,17 +214,13 @@ export default function NativeSdkHelpers(
             return;
         }
 
-        const androidBridgeName =
-                androidBridgeNameBase + '_' + requiredWebviewBridgeName + '_v2',
-            androidBridge = getAndroidBridge(androidBridgeName),
-            iosBridgeName =
-                iosBridgeNameBase + '_' + requiredWebviewBridgeName + '_v2';
-        let iOSBridgeMessageHandler, iOSBridgeNonMessageHandler;
-
-        if (window.webkit?.messageHandlers?.[iosBridgeName]) {
-            iOSBridgeMessageHandler =
-                window.webkit.messageHandlers[iosBridgeName];
-        }
+        const iosBridgeName =
+            iosBridgeNameBase + '_' + requiredWebviewBridgeName + '_v2';
+        const iOSBridgeMessageHandler =
+            window.webkit &&
+            window.webkit.messageHandlers &&
+            window.webkit.messageHandlers[iosBridgeName];
+        let iOSBridgeNonMessageHandler;
 
         if (mpInstance.uiwebviewBridgeName === iosBridgeName) {
             iOSBridgeNonMessageHandler = getInstanceNamedValue(
@@ -213,11 +229,13 @@ export default function NativeSdkHelpers(
             );
         }
 
-        if (androidBridge && androidBridge.hasOwnProperty(path)) {
-            mpInstance.Logger.verbose(
-                Messages.InformationMessages.SendAndroid + path
-            );
-            androidBridge[path](value);
+        if (
+            sendToAndroid(
+                androidBridgeNameBase + '_' + requiredWebviewBridgeName + '_v2',
+                path,
+                value
+            )
+        ) {
             return;
         } else if (iOSBridgeMessageHandler) {
             mpInstance.Logger.verbose(

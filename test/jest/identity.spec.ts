@@ -14,6 +14,9 @@ import {
     SDKIdentityTypeEnum,
     IIdentityAPIIdentityChangeData,
 } from '../../src/identity.interfaces';
+import Constants from '../../src/constants';
+import Identity from '../../src/identity';
+import { IMParticleWebSDKInstance } from '../../src/mp-instance';
 import { hasExplicitIdentifier, isNoFunctionalWithoutId } from '../../src/identity-utils';
 import { IStore } from '../../src/store';
 import CookieConsentManager from '../../src/cookieConsentManager';
@@ -380,6 +383,35 @@ describe('Identity', () => {
                     _Store: withoutIdentifier,
                 })
             ).toBe(true);
+        });
+    });
+
+    describe('webview bridge attribute removal while opted out', () => {
+        it('sends removeUserAttribute and removeAllUserAttributes to native when canLog is false', () => {
+            const sendToNative = jest.fn();
+            const mpInstance = {
+                Logger: { error: jest.fn(), verbose: jest.fn(), warning: jest.fn() },
+                _Store: { webviewBridgeEnabled: true },
+                _SessionManager: { resetSessionTimer: jest.fn() },
+                _Helpers: { canLog: jest.fn().mockReturnValue(false) },
+                _NativeSdkHelpers: { sendToNative },
+            } as unknown as IMParticleWebSDKInstance;
+
+            const identity = new (Identity as any)(mpInstance);
+            const user = identity.mParticleUser('test-mpid', true);
+
+            user.removeUserAttribute('tier');
+            user.removeAllUserAttributes();
+
+            expect(sendToNative).toHaveBeenNthCalledWith(
+                1,
+                Constants.NativeSdkPaths.RemoveUserAttribute,
+                JSON.stringify({ key: 'tier', value: null })
+            );
+            expect(sendToNative).toHaveBeenNthCalledWith(
+                2,
+                Constants.NativeSdkPaths.RemoveAllUserAttributes
+            );
         });
     });
 });
