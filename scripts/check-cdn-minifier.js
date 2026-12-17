@@ -8,7 +8,12 @@ const path = require('path');
 const { TextDecoder } = require('util');
 const { spawnSync } = require('child_process');
 const { Linter } = require('eslint');
-const { smokeTest } = require('./smoke-cdn-minified');
+const {
+    smokeTest,
+    smokeModuleTest,
+    isLeanCore,
+    moduleNameForBundle,
+} = require('./smoke-cdn-minified');
 const { firstNonAsciiByte } = require('./check-ascii-dist');
 
 // NUglify writes string escapes back out as raw characters, and a page that is not UTF-8 then fails
@@ -174,6 +179,16 @@ async function main(bundles) {
     }
     const isCore = bundle => path.basename(bundle) === 'mparticle.js';
     const core = bundles.find(isCore);
+    const leanCore = bundles.find(isLeanCore);
+    const moduleBundles = bundles.filter(bundle =>
+        Boolean(moduleNameForBundle(bundle))
+    );
+    const read = (dir, bundle) => {
+        if (!bundle) {
+            return undefined;
+        }
+        return fs.readFileSync(path.join(dir, bundle), 'utf8');
+    };
     if (core) {
         try {
             checkShiftJisCore(fs.readFileSync(path.join(outputDir, core)));
@@ -183,13 +198,12 @@ async function main(bundles) {
             const prefix = 'CDN minifier Shift_JIS smoke test failed:';
             console.error(`${prefix} ${core}: ${error.message}`);
         }
-        const read = (dir, bundle) => {
-            if (!bundle) {
-                return undefined;
-            }
-            return fs.readFileSync(path.join(dir, bundle), 'utf8');
-        };
-        const kits = bundles.filter(bundle => bundle !== core);
+        const kits = bundles.filter(
+            bundle =>
+                bundle !== core &&
+                bundle !== leanCore &&
+                !moduleNameForBundle(bundle)
+        );
         for (const kit of [undefined, ...kits]) {
             const label = kit || core;
             const beforeCore = read('.', core);
@@ -231,6 +245,79 @@ async function main(bundles) {
                     }`
                 );
             }
+        }
+    }
+    if (leanCore) {
+        try {
+            checkShiftJisCore(fs.readFileSync(path.join(outputDir, leanCore)));
+            console.log(
+                `CDN minifier Shift_JIS smoke test passed: ${leanCore}`
+            );
+        } catch (error) {
+            failed = true;
+            const prefix = 'CDN minifier Shift_JIS smoke test failed:';
+            console.error(`${prefix} ${leanCore}: ${error.message}`);
+        }
+        const { errors, baselineErrors } = await smokeTest(
+            { core: read('.', leanCore) },
+            { core: read(outputDir, leanCore) }
+        );
+        if (baselineErrors.length > 0) {
+            failed = true;
+            console.error(
+                `CDN minifier smoke test failed: ${leanCore} throws before minification: ${baselineErrors.join(
+                    ', '
+                )}`
+            );
+        }
+        if (errors.length > 0) {
+            failed = true;
+            console.error(
+                `CDN minifier smoke test failed: ${leanCore} only after minification: ${errors.join(
+                    ', '
+                )}`
+            );
+        }
+        if (baselineErrors.length === 0 && errors.length === 0) {
+            console.log(`CDN minifier smoke test passed: ${leanCore}`);
+        }
+    }
+    for (const moduleBundle of moduleBundles) {
+        if (!leanCore) {
+            failed = true;
+            console.error(
+                `CDN minifier smoke test failed: ${moduleBundle} requires mparticle.lean.js in the same run`
+            );
+            continue;
+        }
+        const { beforeErrors, afterErrors } = await smokeModuleTest(
+            { core: read('.', leanCore), module: read('.', moduleBundle) },
+            {
+                core: read(outputDir, leanCore),
+                module: read(outputDir, moduleBundle),
+            },
+            moduleNameForBundle(moduleBundle)
+        );
+        if (beforeErrors.length > 0) {
+            failed = true;
+            console.error(
+                `CDN minifier smoke test failed: ${moduleBundle} before minification: ${beforeErrors.join(
+                    ', '
+                )}`
+            );
+        }
+        if (afterErrors.length > 0) {
+            failed = true;
+            console.error(
+                `CDN minifier smoke test failed: ${moduleBundle} after minification: ${afterErrors.join(
+                    ', '
+                )}`
+            );
+        }
+        if (beforeErrors.length === 0 && afterErrors.length === 0) {
+            console.log(
+                `CDN minifier smoke test passed: ${moduleBundle} (with ${leanCore} and tracking scenario)`
+            );
         }
     }
     return failed ? 1 : 0;

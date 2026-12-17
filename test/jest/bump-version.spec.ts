@@ -13,7 +13,7 @@ const repositoryRoot = path.join(__dirname, '../..');
 const OLD = '3.900.0';
 const NEW = '3.900.1';
 
-interface VersionFile {
+interface IVersionFile {
     path: string;
     fields: string[][];
 }
@@ -178,7 +178,7 @@ describe('scripts/bump-version.sh', () => {
         const result = bump(NEW, 'patch');
 
         expect(result.status).toBe(0);
-        const files: VersionFile[] = versionFiles();
+        const files: IVersionFile[] = versionFiles();
         expect(changedFiles(before, snapshot(mirror))).toEqual(
             [...files.map(file => file.path), 'VERSION'].sort()
         );
@@ -203,7 +203,7 @@ describe('scripts/bump-version.sh', () => {
     });
 
     it('changes only the version fields of each file', () => {
-        const files: VersionFile[] = versionFiles();
+        const files: IVersionFile[] = versionFiles();
         const before = files.map(file =>
             fs.readFileSync(path.join(mirror, file.path), 'utf8')
         );
@@ -305,6 +305,8 @@ describe('scripts/bump-version.sh', () => {
 //                               bundle and the kit manifests were written
 //   STUB_NPM_REWRITE_KIT=<kit>  that kit's build also adds a line to its own
 //                               package.json
+//   STUB_NPM_STRAY_FILE=<path>  that kit's build creates a stray file outside dist/
+//   STUB_NPM_MODIFY_FILE=<path> that kit's build modifies an existing non-version file
 const NPM_STAND_IN = `#!/bin/sh
 target=.
 if [ "\${2:-}" = --prefix ]; then target="$3"; fi
@@ -325,6 +327,13 @@ case "$1" in
         grep -m 1 '"version"' "$target/package.json" > "$target/dist/bundle.js"
         if [ "$target" = "\${STUB_NPM_REWRITE_KIT:-}" ]; then
             echo >> "$target/package.json"
+        fi
+        if [ "$target" = . ] && [ -n "\${STUB_NPM_STRAY_FILE:-}" ]; then
+            mkdir -p "$(dirname "$STUB_NPM_STRAY_FILE")"
+            echo "stray output" > "$STUB_NPM_STRAY_FILE"
+        fi
+        if [ "$target" = . ] && [ -n "\${STUB_NPM_MODIFY_FILE:-}" ]; then
+            echo "stray modification" >> "$STUB_NPM_MODIFY_FILE"
         fi
         ;;
 esac
@@ -549,5 +558,80 @@ describe('scripts/bump-version.sh with the build', () => {
             new RegExp(`^M\\s+${KIT_MANIFEST}$`, 'm')
         );
         expect(checkout()).toEqual(before);
+    }, 120000);
+
+    it('undoes stray added and modified files outside dist while preserving recovery copies when the build fails the diff check', () => {
+        const sourceFixture = 'src/stray-rollback-fixture.ts';
+        const originalBytes = Buffer.from('export const marker = "before";\n');
+        fs.mkdirSync(path.join(mirror, 'src'), { recursive: true });
+        fs.writeFileSync(path.join(mirror, sourceFixture), originalBytes);
+        git('add', sourceFixture);
+        git('commit', '-q', '-m', 'add source fixture outside version backup');
+
+        const before = checkout();
+        const beforeIndex = git('ls-files', '--stage');
+
+        const result = bump(
+            {
+                STUB_NPM_STRAY_FILE: 'stray-dir/stray.txt',
+                STUB_NPM_MODIFY_FILE: sourceFixture,
+            },
+            NEW,
+            'patch'
+        );
+
+        const recoveryMatch = result.stderr.match(
+            /^Preserved stray working files before rollback in: (.+)$/m
+        );
+        const recoveryDir = recoveryMatch ? recoveryMatch[1].trim() : null;
+        try {
+            expect(result.status).toBe(1);
+            expect(result.stderr).toContain(
+                'The build changed files outside dist/ and kits/**/dist'
+            );
+            expect(result.stderr).toMatch(/^A\s+stray-dir\/stray\.txt$/m);
+            expect(result.stderr).toMatch(
+                /^M\s+src\/stray-rollback-fixture\.ts$/m
+            );
+            expect(
+                fs.existsSync(path.join(mirror, 'stray-dir/stray.txt'))
+            ).toBe(false);
+            expect(
+                fs.readFileSync(path.join(mirror, sourceFixture)).equals(
+                    originalBytes
+                )
+            ).toBe(true);
+            expect(git('ls-files', '--stage')).toBe(beforeIndex);
+            expect(checkout()).toEqual(before);
+
+            expect(recoveryDir).not.toBeNull();
+            const expectedRecoveryRoot = fs.realpathSync(
+                path.resolve(
+                    mirror,
+                    git('rev-parse', '--git-path', 'bump-version-stray').trim()
+                )
+            );
+            expect(
+                fs
+                    .realpathSync(recoveryDir as string)
+                    .startsWith(`${expectedRecoveryRoot}${path.sep}`)
+            ).toBe(true);
+            expect(
+                fs.readFileSync(
+                    path.join(recoveryDir as string, 'stray-dir/stray.txt'),
+                    'utf8'
+                )
+            ).toBe('stray output\n');
+            expect(
+                fs.readFileSync(
+                    path.join(recoveryDir as string, sourceFixture),
+                    'utf8'
+                )
+            ).toBe('export const marker = "before";\nstray modification\n');
+        } finally {
+            if (recoveryDir && fs.existsSync(recoveryDir)) {
+                fs.rmSync(recoveryDir, { force: true, recursive: true });
+            }
+        }
     }, 120000);
 });

@@ -17,7 +17,10 @@
 # A run that fails or is interrupted after step 1 began puts back what it changed: the files of step 1, VERSION and
 # the bundle folders return to their content from before the run, and the git index is not touched. So a failed run
 # leaves no diff, and the same command can be run again once the cause is fixed. The copies it restores from are
-# taken when the run starts, so edits that were already in those files are kept, and no other file is put back.
+# taken when the run starts, so edits that were already in those files are kept. If the build changes files outside
+# dist/ and kits/**/dist, those stray working-tree changes are copied into a recovery directory under the repository's
+# git metadata (`git rev-parse --git-path bump-version-stray`, printed to stderr) before being removed or restored to
+# their pre-build content, and the run fails.
 # Installed dependencies (node_modules, which git ignores) stay.
 #
 # It needs Node at the major version in .nvmrc, npm, and the npm registry package-lock.json names. Dependencies are
@@ -90,6 +93,7 @@ bundle_folders() {
 saved=""
 wrote=false
 built=false
+stray_restore_failed=false
 
 save_version_files() {
   # Every check step 1 makes is made here, so a refused version or file stops the run with nothing written.
@@ -123,6 +127,7 @@ restore() {
       cp -p "$saved/before/$file" "$file" || return 1
     fi
   done < "$saved/files"
+  [ "$stray_restore_failed" = false ] || return 1
 }
 
 finish() {
@@ -153,9 +158,150 @@ tree_on_disk() {
   GIT_INDEX_FILE="$saved/index" git write-tree
 }
 
+undo_stray_changes() {
+  base_tree="$1"
+  after_tree="$2"
+  restore_index="$saved/restore-index"
+  preexisting_ignored="$saved/preexisting-ignored"
+  recovery_root="$(git rev-parse --git-path bump-version-stray)" || return 1
+  node - "$base_tree" "$after_tree" "$restore_index" "$preexisting_ignored" "$recovery_root" <<'EOF'
+const fs = require('fs');
+const path = require('path');
+const { execFileSync } = require('child_process');
+
+const [
+  baseTree,
+  afterTree,
+  restoreIndex,
+  preexistingIgnoredFile,
+  recoveryRoot,
+] = process.argv.slice(2);
+const preexistingIgnored = new Set(
+  fs.readFileSync(preexistingIgnoredFile, 'utf8').split('\0').filter(Boolean)
+);
+const raw = execFileSync(
+  'git',
+  [
+    'diff',
+    '--relative',
+    '--name-status',
+    '--no-renames',
+    '-z',
+    baseTree,
+    afterTree,
+    '--',
+    '.',
+    ':(exclude)dist',
+    ':(exclude,glob)kits/**/dist/**',
+  ],
+  { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024 }
+);
+
+const tokens = raw.toString('utf8').split('\0');
+const env = { ...process.env, GIT_INDEX_FILE: restoreIndex };
+const addedEntries = [];
+const restoreEntries = [];
+for (let i = 0; i + 1 < tokens.length; i += 2) {
+  const status = tokens[i];
+  const relPath = tokens[i + 1];
+  if (!status || !relPath) {
+    continue;
+  }
+  if (status === 'A') {
+    addedEntries.push({ status, relPath });
+  } else {
+    restoreEntries.push({ status, relPath });
+  }
+}
+addedEntries.sort(
+  (a, b) => b.relPath.split('/').length - a.relPath.split('/').length
+);
+const hasSymlinkAncestor = relPath => {
+  const parts = relPath.split('/');
+  let current = '';
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    current = current ? path.join(current, parts[i]) : parts[i];
+    if (fs.lstatSync(current).isSymbolicLink()) {
+      return true;
+    }
+  }
+  return false;
+};
+
+let recoveryDir = null;
+let preservedCount = 0;
+const preservePath = relPath => {
+  try {
+    fs.lstatSync(relPath);
+  } catch (error) {
+    if (error && error.code === 'ENOENT') {
+      return;
+    }
+    throw error;
+  }
+  if (!recoveryDir) {
+    const resolvedRecoveryRoot = path.resolve(recoveryRoot);
+    fs.mkdirSync(resolvedRecoveryRoot, { recursive: true });
+    recoveryDir = fs.mkdtempSync(path.join(resolvedRecoveryRoot, 'run-'));
+  }
+  const dest = path.join(recoveryDir, relPath);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.cpSync(relPath, dest, {
+    recursive: true,
+    verbatimSymlinks: true,
+    preserveTimestamps: true,
+  });
+  preservedCount += 1;
+};
+
+let hadError = false;
+for (const { relPath } of addedEntries) {
+  try {
+    if (!preexistingIgnored.has(relPath)) {
+      if (hasSymlinkAncestor(relPath)) {
+        throw new Error(`refusing to remove path through symlink ancestor: ${relPath}`);
+      }
+      preservePath(relPath);
+      fs.rmSync(relPath, { force: true, recursive: true });
+    }
+  } catch (error) {
+    hadError = true;
+    console.error(`Failed to restore ${relPath}: ${error.message}`);
+  }
+}
+for (const { status, relPath } of restoreEntries) {
+  try {
+    preservePath(relPath);
+    if (status === 'T') {
+      fs.rmSync(relPath, { force: true, recursive: true });
+    }
+    execFileSync(
+      'git',
+      ['--literal-pathspecs', 'checkout', baseTree, '--', relPath],
+      { env }
+    );
+  } catch (error) {
+    hadError = true;
+    console.error(`Failed to restore ${relPath}: ${error.message}`);
+  }
+}
+if (recoveryDir && preservedCount > 0) {
+  console.error(
+    `Preserved stray working files before rollback in: ${recoveryDir}`
+  );
+} else if (recoveryDir) {
+  fs.rmSync(recoveryDir, { force: true, recursive: true });
+}
+if (hadError) {
+  process.exit(1);
+}
+EOF
+}
+
 build_bundles() {
   if [ "$in_git" = true ]; then
     before="$(tree_on_disk)"
+    git ls-files --others --ignored --exclude-standard -z -- . > "$saved/preexisting-ignored"
   fi
 
   echo "---------- Begin install dependencies ----------"
@@ -167,10 +313,13 @@ build_bundles() {
     # Step 1 already wrote every version, so the build may change only the bundles. The two trees are compared by
     # content, so a second change to a file step 1 had already changed is seen too.
     after="$(tree_on_disk)"
-    changed="$(git diff --name-status "$before" "$after" -- . ':(exclude)dist' ':(exclude,glob)kits/**/dist/**')"
+    changed="$(git diff --relative --name-status --no-renames "$before" "$after" -- . ':(exclude)dist' ':(exclude,glob)kits/**/dist/**')"
     if [ -n "$changed" ]; then
       echo "The build changed files outside dist/ and kits/**/dist:" >&2
       printf '%s\n' "$changed" >&2
+      if ! undo_stray_changes "$before" "$after"; then
+        stray_restore_failed=true
+      fi
       fail "check scripts/set-release-version.js against the kit release inventory"
     fi
   fi

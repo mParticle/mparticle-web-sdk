@@ -59,17 +59,15 @@ const HTTP_OR_HTTPS_URL_PATTERN = /^https?:\/\//i;
 const HOSTED_GIT_HTTPS_REPO_PATTERN =
     /^https?:\/\/(?:www\.)?(?:github\.com|gitlab\.com|bitbucket\.org)\/[^/#?\s]+\/[^/#?\s]+(?:\.git)?(?:[#?].*)?$/i;
 const SCP_GIT_SPEC_PATTERN =
-    /^(?:[^@/\s]+@)?[a-z0-9.-]+\.[a-z]{2,}:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:#.*)?$/i;
+    /^(?:[^@/\s]+@)?[a-z0-9.-]+\.[a-z]{2,}:\/?[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*(?:#.*)?$/i;
 const PROTOCOL_RELATIVE_URL_PATTERN = /^\/\//;
 const RELATIVE_OR_LOCAL_PATH_PATTERN = /^(?:\.\.?(?:\/|\\)|\/(?!\/)|~\/)/;
 const URL_SCHEME_PATTERN = /^[a-z][a-z0-9+.-]*:/i;
 const BARE_GITHUB_SHORTHAND_PATTERN =
     /^(?!\.\.?(?:\/|$))[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:#.*)?$/;
-// Lockfile resolved entries must point to tarballs on registry.npmjs.org.
-// Allow http://registry.npmjs.org/ alongside https://registry.npmjs.org/ because
-// kits/package-lock.json records some legacy http:// registry tarball URLs.
+// Lockfile resolved entries must point to HTTPS tarballs on registry.npmjs.org.
 const NPM_REGISTRY_RESOLVED_URL_PATTERN =
-    /^https?:\/\/registry\.npmjs\.org\/[^?#\s]+\.tgz(?:[#?].*)?$/i;
+    /^https:\/\/registry\.npmjs\.org\/[^?#\s]+\.tgz(?:[#?].*)?$/i;
 
 function normalizeSpecCandidate(rawSpec: string, pkgName?: string): string {
     const trimmed = rawSpec.trim();
@@ -165,7 +163,7 @@ function isNpmRegistryResolvedUrl(rawResolved: string): boolean {
     try {
         const parsed = new URL(trimmed);
         return (
-            (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+            parsed.protocol === 'https:' &&
             parsed.hostname.toLowerCase() === 'registry.npmjs.org' &&
             parsed.port === '' &&
             parsed.username === '' &&
@@ -177,7 +175,10 @@ function isNpmRegistryResolvedUrl(rawResolved: string): boolean {
     }
 }
 
-function isLocalOrRelativeLockfileResolved(rawResolved: string): boolean {
+function isLocalOrRelativeLockfileResolved(
+    rawResolved: string,
+    isLink = false
+): boolean {
     if (typeof rawResolved !== 'string') {
         return false;
     }
@@ -192,19 +193,27 @@ function isLocalOrRelativeLockfileResolved(rawResolved: string): boolean {
         return true;
     }
     if (
+        isLink &&
         !URL_SCHEME_PATTERN.test(trimmed) &&
-        !SCP_GIT_SPEC_PATTERN.test(trimmed)
+        !SCP_GIT_SPEC_PATTERN.test(trimmed) &&
+        !trimmed.includes('#')
     ) {
         return true;
     }
     return false;
 }
 
-function isAllowedLockfileResolvedUrl(rawResolved: string): boolean {
-    return (
-        isLocalOrRelativeLockfileResolved(rawResolved) ||
-        isNpmRegistryResolvedUrl(rawResolved)
-    );
+function isAllowedLockfileResolvedUrl(
+    rawResolved: string,
+    isLink = false
+): boolean {
+    if (isNpmRegistryResolvedUrl(rawResolved)) {
+        return true;
+    }
+    if (isLocalOrRelativeLockfileResolved(rawResolved, isLink)) {
+        return true;
+    }
+    return false;
 }
 
 function readJson(relativePath: string) {
@@ -255,8 +264,7 @@ function walkLockfileV1Dependencies(
         const entryPath = `${prefix}[${pkgName}]`;
         if (
             typeof info.resolved === 'string' &&
-            !isLocalOrRelativeLockfileResolved(info.resolved) &&
-            !isNpmRegistryResolvedUrl(info.resolved)
+            !isAllowedLockfileResolvedUrl(info.resolved, false)
         ) {
             hits.push(`${entryPath}.resolved=${info.resolved}`);
         }
@@ -307,10 +315,29 @@ function collectLockfileDisallowedEntries(
             )) {
                 hits.push(`packages[${pkgPath}].${field}=${value}`);
             }
+            const resolvedKey =
+                typeof info.resolved === 'string' ? info.resolved.trim() : '';
+            const targetRecord =
+                resolvedKey &&
+                Object.prototype.hasOwnProperty.call(
+                    lockfile.packages,
+                    resolvedKey
+                )
+                    ? lockfile.packages[resolvedKey]
+                    : null;
+            const hasLocalPackageRecord =
+                info.link === true &&
+                Boolean(
+                    targetRecord &&
+                        typeof targetRecord === 'object' &&
+                        targetRecord.link !== true
+                );
             if (
                 typeof info.resolved === 'string' &&
-                !isLocalOrRelativeLockfileResolved(info.resolved) &&
-                !isNpmRegistryResolvedUrl(info.resolved)
+                !isAllowedLockfileResolvedUrl(
+                    info.resolved,
+                    hasLocalPackageRecord
+                )
             ) {
                 hits.push(`packages[${pkgPath}].resolved=${info.resolved}`);
             }
@@ -375,6 +402,9 @@ describe('Kit manifests and lockfiles avoid git, tarball URL, and non-registry d
         'https://github.com/mparticle/mparticle-sdk-javascript.git',
         'https://git.example.com/mparticle/mparticle-sdk-javascript.git#main',
         'git@github.com:mparticle/mparticle-sdk-javascript.git',
+        'git@gitlab.com:group/subgroup/mparticle-sdk-javascript.git',
+        'git@git.example.com:mparticle-sdk-javascript.git',
+        'git@git.example.com:/org/mparticle-sdk-javascript.git',
         'npm:mparticle-sdk-javascript@github:mparticle/mparticle-sdk-javascript',
         'npm:@mparticle/web-sdk@github:mparticle/mparticle-sdk-javascript',
         'mparticle-sdk-javascript@github:mparticle/mparticle-sdk-javascript',
@@ -416,7 +446,6 @@ describe('Kit manifests and lockfiles avoid git, tarball URL, and non-registry d
     const allowedRegistryLockfileResolvedUrls = [
         'https://registry.npmjs.org/@mparticle/web-sdk/-/web-sdk-2.25.3.tgz',
         'https://registry.npmjs.org/@mparticle/web-kit-wrapper/-/web-kit-wrapper-1.0.0-rc9.tgz',
-        'http://registry.npmjs.org/browserify-aes/-/browserify-aes-1.2.0.tgz',
         'https://REGISTRY.NPMJS.ORG/@mparticle/web-sdk/-/web-sdk-2.25.3.tgz',
     ];
 
@@ -425,10 +454,16 @@ describe('Kit manifests and lockfiles avoid git, tarball URL, and non-registry d
         'file:../packages/AdobeClient',
         './local-package',
         '../packages/AdobeClient',
-        'packages/foo',
+        '/tmp/local-package',
     ];
 
     const disallowedLockfileResolvedUrls = [
+        'http://registry.npmjs.org/browserify-aes/-/browserify-aes-1.2.0.tgz',
+        'http://registry.npmjs.org/xmlbuilder/-/xmlbuilder-8.2.2.tgz',
+        'owner/repo',
+        'owner/repo#6f2e1eb9d1c8ad50f8d8b037d2d70032ef455879',
+        'packages/foo',
+        'git@gitlab.com:group/subgroup/repo.git',
         'https://codeload.github.com/mparticle/mparticle-sdk-javascript/tar.gz/main',
         'https://github.com/mparticle/mparticle-sdk-javascript/archive/refs/heads/main.tar.gz',
         'https://github.com/mparticle/mparticle-sdk-javascript.git',
@@ -605,6 +640,17 @@ describe('Kit manifests and lockfiles avoid git, tarball URL, and non-registry d
             });
         }
 
+        expect(isAllowedLockfileResolvedUrl('packages/foo', true)).toBe(true);
+        expect(isAllowedLockfileResolvedUrl('owner/repo#main', true)).toBe(
+            false
+        );
+        expect(
+            isAllowedLockfileResolvedUrl(
+                'git@gitlab.com:group/subgroup/repo.git',
+                true
+            )
+        ).toBe(false);
+
         const baseKitLockfile = readJson('kits/package-lock.json');
         const fixturePackagesLockfile = {
             ...baseKitLockfile,
@@ -671,6 +717,23 @@ describe('Kit manifests and lockfiles avoid git, tarball URL, and non-registry d
                     resolved:
                         'https://registry.npmjs.org:443/@mparticle/web-sdk/-/web-sdk-2.25.3.tgz',
                 },
+                'node_modules/http-registry-tarball': {
+                    version: '8.2.2',
+                    resolved:
+                        'http://registry.npmjs.org/xmlbuilder/-/xmlbuilder-8.2.2.tgz',
+                },
+                'node_modules/schemeless-github-shorthand': {
+                    version: '1.0.0',
+                    resolved: 'owner/repo#6f2e1eb9d1c8ad50f8d8b037d2d70032ef455879',
+                },
+                'node_modules/multi-segment-scp': {
+                    version: '1.0.0',
+                    resolved: 'git@gitlab.com:group/subgroup/repo.git',
+                },
+                'node_modules/dangling-link-shorthand': {
+                    resolved: 'owner/repo',
+                    link: true,
+                },
             },
         };
 
@@ -682,6 +745,10 @@ describe('Kit manifests and lockfiles avoid git, tarball URL, and non-registry d
             'packages[node_modules/linked-mirror-tarball].resolved=https://packages.example.com/x.tgz',
             'packages[node_modules/protocol-relative-tarball].resolved=//packages.example.com/x.tgz',
             'packages[node_modules/explicit-port-tarball].resolved=https://registry.npmjs.org:443/@mparticle/web-sdk/-/web-sdk-2.25.3.tgz',
+            'packages[node_modules/http-registry-tarball].resolved=http://registry.npmjs.org/xmlbuilder/-/xmlbuilder-8.2.2.tgz',
+            'packages[node_modules/schemeless-github-shorthand].resolved=owner/repo#6f2e1eb9d1c8ad50f8d8b037d2d70032ef455879',
+            'packages[node_modules/multi-segment-scp].resolved=git@gitlab.com:group/subgroup/repo.git',
+            'packages[node_modules/dangling-link-shorthand].resolved=owner/repo',
         ]);
     });
 

@@ -28,6 +28,16 @@ describe('escapeNonAsciiPlugin', () => {
         );
     });
 
+    it('escapes a non-ASCII character after an even run of backslashes', () => {
+        const eAcute = String.fromCharCode(0x00e9);
+        expect(escapeNonAscii(`const a = '\\\\${eAcute}';`)).toBe(
+            "const a = '\\\\\\u00E9';"
+        );
+        expect(escapeNonAscii(`const b = '\\\\\\\\${eAcute}';`)).toBe(
+            "const b = '\\\\\\\\\\u00E9';"
+        );
+    });
+
     it('transforms rollup chunks through renderChunk', () => {
         const plugin = escapeNonAsciiPlugin();
         const output = plugin.renderChunk?.(

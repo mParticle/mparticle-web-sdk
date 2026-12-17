@@ -24,7 +24,10 @@ const defaultBabel = babel({
     inputSourceMap: false,
 });
 
-function iifeBuild(input, file) {
+function iifeBuild(input, file, saveUnminified = false) {
+    const outputPlugins = saveUnminified
+        ? [saveUnminifiedPlugin, terser({ format: { ascii_only: true } })]
+        : [terser({ format: { ascii_only: true } })];
     return {
         input,
         output: {
@@ -32,7 +35,7 @@ function iifeBuild(input, file) {
             file,
             format: 'iife',
             name: 'mParticle',
-            plugins: [terser({ format: { ascii_only: true } })],
+            plugins: outputPlugins,
         },
         plugins: [
             defaultBabel,
@@ -126,7 +129,8 @@ const builds = {
     ),
     modularLean: iifeBuild(
         'src/mparticle-lean.ts',
-        'test/modular/mparticle.lean.js'
+        'test/modular/mparticle.lean.js',
+        true
     ),
     modularButtonTracking: {
         ...iifeBuild(
@@ -138,7 +142,10 @@ const builds = {
             format: 'iife',
             strict: false,
             sourcemap: false,
-            plugins: [terser({ format: { ascii_only: true } })],
+            plugins: [
+                saveUnminifiedPlugin,
+                terser({ format: { ascii_only: true } }),
+            ],
         },
     },
     stub: {

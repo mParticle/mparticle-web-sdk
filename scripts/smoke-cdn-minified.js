@@ -3,6 +3,12 @@
 // Runs a bundle and its CDN-minified copy through the same calls and reports
 // error types only the minified copy produces. Messages are not compared,
 // because minification renames the identifiers they quote.
+//
+// Usage: node scripts/smoke-cdn-minified.js <bundle.js>...
+// Every *.unminified baseline under the working tree (including baselines
+// written by `npm run build:modular` under cdn-minifier-input/test/modular/)
+// must match a bundle passed on the command line. Clear stale baselines in
+// cdn-minifier-input/ before running a core-only or subset smoke check.
 
 const SETTLE_MS = 200;
 const ATTACH_MS = 50;
@@ -41,10 +47,30 @@ function introducedUndeclaredNames(original, minified) {
 }
 
 const VITE_BUNDLES = new Set(['Rokt-Kit.iife.js', 'RoktPayPlus-Kit.iife.js']);
+const LEAN_CORE_BASENAME = 'mparticle.lean.js';
+const MODULE_BUNDLES = {
+    'mparticle.buttonTracking.js': 'buttonTracking',
+};
 
 function isViteBundle(bundle) {
     const path = require('path');
     return Boolean(bundle) && VITE_BUNDLES.has(path.basename(bundle));
+}
+
+function isLeanCore(bundle) {
+    const path = require('path');
+    return Boolean(bundle) && path.basename(bundle) === LEAN_CORE_BASENAME;
+}
+
+function moduleNameForBundle(bundle) {
+    if (!bundle) {
+        return undefined;
+    }
+    const path = require('path');
+    const base = path.basename(bundle);
+    return Object.prototype.hasOwnProperty.call(MODULE_BUNDLES, base)
+        ? MODULE_BUNDLES[base]
+        : undefined;
 }
 
 function readUnminified(bundle) {
@@ -446,6 +472,163 @@ async function roktCheckoutMisses(copy) {
     return Array.from(new Set(misses));
 }
 
+const MODULE_TRACKING_PAGE =
+    '<!doctype html><html><body>' +
+    '<button type="button" id="smoke-btn">Place order</button>' +
+    '</body></html>';
+
+async function moduleTrackingMisses(leanCore, moduleCode, moduleName) {
+    const vm = require('vm');
+    const { JSDOM, VirtualConsole } = require('jsdom');
+    const misses = [];
+    const loggedEvents = [];
+    const virtualConsole = new VirtualConsole();
+    virtualConsole.on('error', () => misses.push('console.error'));
+    const dom = new JSDOM(MODULE_TRACKING_PAGE, {
+        runScripts: 'outside-only',
+        url: 'https://example.com/checkout',
+        pretendToBeVisual: true,
+        virtualConsole,
+        beforeParse(window) {
+            window.XMLHttpRequest = class {
+                open(method, url) {
+                    this.url = url;
+                }
+                send() {
+                    if (/\/identify$/.test(this.url)) {
+                        setTimeout(() => {
+                            this.readyState = 4;
+                            this.status = 200;
+                            this.responseText = '{"mpid":"1"}';
+                            this.onreadystatechange();
+                        }, 0);
+                    }
+                }
+                setRequestHeader() {}
+                getResponseHeader() {
+                    return null;
+                }
+                abort() {}
+            };
+            window.navigator.sendBeacon = () => true;
+            window.WebSocket = class {
+                send() {}
+                close() {}
+            };
+        },
+    });
+    const window = dom.window;
+    const document = window.document;
+    const name = error => (error && error.name) || 'Error';
+    window.addEventListener('error', event =>
+        misses.push(`uncaught ${name(event.error)}`)
+    );
+    const onRejection = reason => misses.push(`unhandled ${name(reason)}`);
+    process.on('unhandledRejection', onRejection);
+
+    const dispatchAsShopper = (target, event) => {
+        const impl = Object.getOwnPropertySymbols(event).find(
+            symbol => symbol.description === 'impl'
+        );
+        let trusted = true;
+        Object.defineProperty(event[impl], 'isTrusted', {
+            get: () => trusted,
+            set() {},
+        });
+        target.dispatchEvent(event);
+        if (event.isTrusted !== true) {
+            misses.push(`${event.type} was not trusted`);
+        }
+        trusted = false;
+    };
+
+    try {
+        const vmContext = dom.getInternalVMContext();
+        vm.runInContext(leanCore, vmContext);
+        if (
+            !window.mParticle ||
+            typeof window.mParticle._registerModule !== 'function'
+        ) {
+            misses.push('lean core missing _registerModule');
+            return misses;
+        }
+        const registered = [];
+        const registerModule = window.mParticle._registerModule;
+        window.mParticle._registerModule = (modName, mod) => {
+            registered.push(modName);
+            return registerModule.call(window.mParticle, modName, mod);
+        };
+        vm.runInContext(moduleCode, vmContext);
+        if (!registered.includes(moduleName)) {
+            misses.push(`module ${moduleName} did not register`);
+            return misses;
+        }
+
+        window.mParticle.init('smoke-test-key', {
+            isDevelopmentMode: true,
+            requestConfig: false,
+            flags: { autoButtonTracking: 'True' },
+        });
+        const trackerReady = await until(() =>
+            Boolean(window.__mpBtn__ && window.__mpBtn__.tracker)
+        );
+        if (!trackerReady) {
+            misses.push('button tracker never attached');
+            return misses;
+        }
+        const instance = window.mParticle.getInstance();
+        const events = instance && instance._Events;
+        if (!events || typeof events.logEvent !== 'function') {
+            misses.push('instance._Events.logEvent missing');
+            return misses;
+        }
+        const originalLogEvent = events.logEvent.bind(events);
+        events.logEvent = (event, eventOptions, capturedAt) => {
+            loggedEvents.push(event);
+            return originalLogEvent(event, eventOptions, capturedAt);
+        };
+
+        const button = document.getElementById('smoke-btn');
+        dispatchAsShopper(
+            button,
+            new window.MouseEvent('click', { bubbles: true })
+        );
+        const tracked = await until(() =>
+            loggedEvents.some(
+                event =>
+                    event &&
+                    event.name === 'Auto Button Click' &&
+                    event.data &&
+                    event.data.is_auto_button_click === true
+            )
+        );
+        if (!tracked) {
+            misses.push('button click was not tracked');
+        }
+        await settle(SETTLE_MS);
+    } catch (error) {
+        misses.push(`threw ${name(error)}`);
+    } finally {
+        process.off('unhandledRejection', onRejection);
+        window.close();
+    }
+    return Array.from(new Set(misses));
+}
+
+async function smokeModuleTest(original, minified, moduleName) {
+    const beforeErrors = await moduleTrackingMisses(
+        original.core,
+        original.module,
+        moduleName
+    );
+    const afterErrors = await moduleTrackingMisses(
+        minified.core,
+        minified.module,
+        moduleName
+    );
+    return { beforeErrors, afterErrors };
+}
+
 async function smokeTest(original, minified) {
     const before = await outcomes(original.core, original.kit);
     const after = await outcomes(minified.core, minified.kit);
@@ -506,17 +689,25 @@ function baselinesWithoutBundles(bundles) {
 
 async function main(bundles) {
     if (bundles.length === 0) {
-        console.error('usage: smoke-cdn-minified.js <bundle.js>...');
+        console.error(
+            'usage: smoke-cdn-minified.js <bundle.js>... (every *.unminified baseline under cdn-minifier-input/ must be included, or cleared before a subset run)'
+        );
         return 2;
     }
 
     const fs = require('fs');
     const path = require('path');
     let failed = false;
-    for (const baseline of baselinesWithoutBundles(bundles)) {
+    const staleBaselines = baselinesWithoutBundles(bundles);
+    for (const baseline of staleBaselines) {
         failed = true;
         console.error(
             `CDN minifier check failed: ${baseline} has no minified bundle in this run`
+        );
+    }
+    if (staleBaselines.length > 0) {
+        console.error(
+            'Pass those bundles too, or remove stale *.unminified files from cdn-minifier-input/ before running a subset check.'
         );
     }
     for (const bundle of bundles) {
@@ -554,11 +745,18 @@ async function main(bundles) {
     const core = bundles.find(
         bundle => path.basename(bundle) === 'mparticle.js'
     );
+    const leanCore = bundles.find(isLeanCore);
+    const moduleBundles = bundles.filter(bundle =>
+        Boolean(moduleNameForBundle(bundle))
+    );
+    const kits = bundles.filter(
+        bundle =>
+            bundle !== core &&
+            bundle !== leanCore &&
+            !moduleNameForBundle(bundle)
+    );
     if (core) {
-        for (const kit of [
-            undefined,
-            ...bundles.filter(bundle => bundle !== core),
-        ]) {
+        for (const kit of [undefined, ...kits]) {
             const label = kit || core;
             let originalCore;
             let originalKit;
@@ -633,6 +831,93 @@ async function main(bundles) {
             }
         }
     }
+    if (leanCore) {
+        let originalLean;
+        try {
+            originalLean = readOriginal(leanCore);
+        } catch (error) {
+            failed = true;
+            console.error(
+                `CDN minifier smoke test failed: ${leanCore} ${error.message}`
+            );
+            originalLean = undefined;
+        }
+        if (originalLean !== undefined) {
+            const { errors, baselineErrors } = await smokeTest(
+                { core: originalLean },
+                { core: readMinified(leanCore) }
+            );
+            if (baselineErrors.length > 0) {
+                failed = true;
+                console.error(
+                    `CDN minifier smoke test failed: ${leanCore} throws before minification: ${baselineErrors.join(
+                        ', '
+                    )}`
+                );
+            }
+            if (errors.length > 0) {
+                failed = true;
+                console.error(
+                    `CDN minifier smoke test failed: ${leanCore} only after minification: ${errors.join(
+                        ', '
+                    )}`
+                );
+            }
+            if (baselineErrors.length === 0 && errors.length === 0) {
+                console.log(`CDN minifier smoke test passed: ${leanCore}`);
+            }
+        }
+    }
+    for (const moduleBundle of moduleBundles) {
+        if (!leanCore) {
+            failed = true;
+            console.error(
+                `CDN minifier smoke test failed: ${moduleBundle} requires ${LEAN_CORE_BASENAME} in the same run`
+            );
+            continue;
+        }
+        let originalLean;
+        let originalModule;
+        try {
+            originalLean = readOriginal(leanCore);
+            originalModule = readOriginal(moduleBundle);
+        } catch (error) {
+            failed = true;
+            console.error(
+                `CDN minifier smoke test failed: ${moduleBundle} ${error.message}`
+            );
+            continue;
+        }
+        const { beforeErrors, afterErrors } = await smokeModuleTest(
+            { core: originalLean, module: originalModule },
+            {
+                core: readMinified(leanCore),
+                module: readMinified(moduleBundle),
+            },
+            moduleNameForBundle(moduleBundle)
+        );
+        if (beforeErrors.length > 0) {
+            failed = true;
+            console.error(
+                `CDN minifier smoke test failed: ${moduleBundle} before minification: ${beforeErrors.join(
+                    ', '
+                )}`
+            );
+        }
+        if (afterErrors.length > 0) {
+            failed = true;
+            console.error(
+                `CDN minifier smoke test failed: ${moduleBundle} after minification: ${afterErrors.join(
+                    ', '
+                )}`
+            );
+        }
+        if (beforeErrors.length === 0 && afterErrors.length === 0) {
+            console.log(
+                `CDN minifier smoke test passed: ${moduleBundle} (with ${leanCore} and tracking scenario)`
+            );
+        }
+    }
     return failed ? 1 : 0;
 }
 
@@ -650,6 +935,9 @@ if (require.main === module) {
 
 module.exports = {
     smokeTest,
+    smokeModuleTest,
+    isLeanCore,
+    moduleNameForBundle,
     main,
     undeclaredNames,
     introducedUndeclaredNames,

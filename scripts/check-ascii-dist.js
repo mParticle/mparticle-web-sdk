@@ -46,6 +46,77 @@ function nonAsciiValues(code, fileName) {
     return found;
 }
 
+// Returns "line N: text" for every non-comment token or non-comment trivia gap whose source text
+// has a byte above 0x7F (including RegularExpressionLiteral). Comments never count.
+function nonAsciiRawTokens(code, fileName) {
+    const sourceFile = ts.createSourceFile(
+        fileName,
+        code,
+        ts.ScriptTarget.Latest,
+        true
+    );
+    const triviaScanner = ts.createScanner(ts.ScriptTarget.Latest, false);
+    const found = [];
+    let previousEnd = 0;
+
+    const checkTrivia = end => {
+        if (end <= previousEnd) {
+            return;
+        }
+        const gap = code.slice(previousEnd, end);
+        if (!hasNonAscii(gap)) {
+            return;
+        }
+        triviaScanner.setText(gap);
+        for (
+            let kind = triviaScanner.scan();
+            kind !== ts.SyntaxKind.EndOfFileToken;
+            kind = triviaScanner.scan()
+        ) {
+            if (
+                kind === ts.SyntaxKind.SingleLineCommentTrivia ||
+                kind === ts.SyntaxKind.MultiLineCommentTrivia
+            ) {
+                continue;
+            }
+            const tokenText = triviaScanner.getTokenText();
+            if (hasNonAscii(tokenText)) {
+                const pos = previousEnd + triviaScanner.getTokenPos();
+                const { line } = sourceFile.getLineAndCharacterOfPosition(pos);
+                found.push(`line ${line + 1}: ${tokenText.slice(0, 80)}`);
+            }
+        }
+    };
+
+    const visit = node => {
+        if (ts.isJSDoc(node)) {
+            return;
+        }
+        const children = node.getChildren(sourceFile);
+        if (children.length > 0) {
+            for (const child of children) {
+                visit(child);
+            }
+            return;
+        }
+        const start = node.getStart(sourceFile);
+        const end = node.getEnd();
+        if (start >= end) {
+            return;
+        }
+        checkTrivia(start);
+        previousEnd = end;
+        const raw = code.slice(start, end);
+        if (hasNonAscii(raw)) {
+            const { line } = sourceFile.getLineAndCharacterOfPosition(start);
+            found.push(`line ${line + 1}: ${raw.slice(0, 80)}`);
+        }
+    };
+    visit(sourceFile);
+    checkTrivia(code.length);
+    return found;
+}
+
 function firstNonAsciiByte(bytes) {
     return bytes.findIndex(byte => byte > 0x7f);
 }
@@ -99,4 +170,4 @@ if (require.main === module) {
     process.exit(main(process.argv.slice(2)));
 }
 
-module.exports = { nonAsciiValues, firstNonAsciiByte };
+module.exports = { nonAsciiValues, nonAsciiRawTokens, firstNonAsciiByte };

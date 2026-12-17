@@ -1,6 +1,8 @@
-// Parses each shipped source file with TypeScript and checks every code token for raw non-ASCII, so a
-// "//" or "/*" inside a string, template or regex literal is still read as code, not a comment.
-// test/jest/asciiSource.spec.ts covers the same files with a line-based scan; this one is token-exact
+// Parses each shipped source file with TypeScript and checks every code token and non-comment trivia
+// gap for raw non-ASCII, so a "//" or "/*" inside a string, template or regex literal is still read
+// as code, not a comment. test/jest/asciiSource.spec.ts covers the same source directories using the
+// TypeScript AST value and raw-token scans in scripts/check-ascii-dist.js (which also catch \uXXXX
+// string escapes NUglify would unescape); this spec performs an independent raw-token and trivia scan
 // and needs no git, so it also runs where git is masked.
 import * as fs from 'fs';
 import * as path from 'path';

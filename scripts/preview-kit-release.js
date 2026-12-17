@@ -26,6 +26,34 @@ function runNpm(args, cwd) {
     });
 }
 
+function installAndBuildKits(worktreePath, buildPaths, runNpmFn = runNpm) {
+    const hasKitWorkspace = fs.existsSync(
+        path.join(worktreePath, 'kits', 'package.json')
+    );
+    if (hasKitWorkspace) {
+        runNpmFn(['ci', '--prefix', 'kits', '--ignore-scripts'], worktreePath);
+    }
+
+    for (const buildPath of buildPaths) {
+        if (
+            !hasKitWorkspace ||
+            fs.existsSync(
+                path.join(worktreePath, buildPath, 'package-lock.json')
+            )
+        ) {
+            runNpmFn(
+                ['ci', '--prefix', buildPath, '--ignore-scripts'],
+                worktreePath
+            );
+        }
+        fs.rmSync(path.join(worktreePath, buildPath, 'dist'), {
+            force: true,
+            recursive: true,
+        });
+        runNpmFn(['run', 'build', '--prefix', buildPath], worktreePath);
+    }
+}
+
 function previewKitRelease(version, distTag) {
     validateVersion(version);
     if (distTag !== 'next') {
@@ -60,14 +88,7 @@ function previewKitRelease(version, distTag) {
         prepareKitRelease(version);
         const inventory = loadReleaseInventory();
 
-        for (const buildPath of inventory.buildPaths) {
-            runNpm(['ci', '--prefix', buildPath], worktreePath);
-            fs.rmSync(path.join(worktreePath, buildPath, 'dist'), {
-                force: true,
-                recursive: true,
-            });
-            runNpm(['run', 'build', '--prefix', buildPath], worktreePath);
-        }
+        installAndBuildKits(worktreePath, inventory.buildPaths);
 
         const packageArtifacts = packKitArtifacts(
             inventory,
@@ -103,5 +124,6 @@ if (require.main === module) {
 }
 
 module.exports = {
+    installAndBuildKits,
     previewKitRelease,
 };

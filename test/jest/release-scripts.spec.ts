@@ -34,6 +34,7 @@ const {
     waitForPublishedCore,
 } = require('../../scripts/publish-kits');
 const {
+    installAndBuildKits,
     previewKitRelease,
 } = require('../../scripts/preview-kit-release');
 
@@ -3066,6 +3067,112 @@ describe('kit release scripts', () => {
         expect(() => previewKitRelease('3.0.1', 'latest')).toThrow(
             'V3 kit previews require npm dist-tag next'
         );
+    });
+
+    it('installs the kit workspace once and runs per-kit npm ci only where a package-lock.json exists', () => {
+        const tempDir = fs.mkdtempSync(
+            path.join(os.tmpdir(), 'mparticle-preview-install-')
+        );
+        try {
+            fs.mkdirSync(path.join(tempDir, 'kits', 'rokt', 'dist'), {
+                recursive: true,
+            });
+            fs.mkdirSync(
+                path.join(
+                    tempDir,
+                    'kits',
+                    'google-analytics-4',
+                    'packages',
+                    'GA4Client',
+                    'dist'
+                ),
+                { recursive: true }
+            );
+            fs.writeFileSync(
+                path.join(tempDir, 'kits', 'package.json'),
+                '{"workspaces":["rokt"]}\n'
+            );
+            fs.writeFileSync(
+                path.join(
+                    tempDir,
+                    'kits',
+                    'google-analytics-4',
+                    'packages',
+                    'GA4Client',
+                    'package-lock.json'
+                ),
+                '{}\n'
+            );
+
+            const calls: Array<{ args: string[]; cwd: string }> = [];
+            installAndBuildKits(
+                tempDir,
+                ['kits/rokt', 'kits/google-analytics-4/packages/GA4Client'],
+                (args: string[], cwd: string) => {
+                    calls.push({ args, cwd });
+                    if (args[0] === 'run' && args[1] === 'build') {
+                        const distDir = path.join(cwd, args[3], 'dist');
+                        expect(fs.existsSync(distDir)).toBe(false);
+                        fs.mkdirSync(distDir, { recursive: true });
+                        fs.writeFileSync(
+                            path.join(distDir, 'bundle.js'),
+                            'built\n'
+                        );
+                    }
+                }
+            );
+
+            expect(calls).toEqual([
+                {
+                    args: ['ci', '--prefix', 'kits', '--ignore-scripts'],
+                    cwd: tempDir,
+                },
+                {
+                    args: ['run', 'build', '--prefix', 'kits/rokt'],
+                    cwd: tempDir,
+                },
+                {
+                    args: [
+                        'ci',
+                        '--prefix',
+                        'kits/google-analytics-4/packages/GA4Client',
+                        '--ignore-scripts',
+                    ],
+                    cwd: tempDir,
+                },
+                {
+                    args: [
+                        'run',
+                        'build',
+                        '--prefix',
+                        'kits/google-analytics-4/packages/GA4Client',
+                    ],
+                    cwd: tempDir,
+                },
+            ]);
+            expect(
+                fs.readFileSync(
+                    path.join(tempDir, 'kits', 'rokt', 'dist', 'bundle.js'),
+                    'utf8'
+                )
+            ).toBe('built\n');
+            expect(
+                fs.readFileSync(
+                    path.join(
+                        tempDir,
+                        'kits',
+                        'google-analytics-4',
+                        'packages',
+                        'GA4Client',
+                        'dist',
+                        'bundle.js'
+                    ),
+                    'utf8'
+                )
+            ).toBe('built\n');
+        } finally {
+            fs.rmSync(tempDir, { force: true, recursive: true });
+        }
     });
 
     it('validates every publishable package at the core version', () => {

@@ -1,4 +1,8 @@
-const { nonAsciiValues, firstNonAsciiByte } = require('../../scripts/check-ascii-dist');
+const {
+    nonAsciiValues,
+    nonAsciiRawTokens,
+    firstNonAsciiByte,
+} = require('../../scripts/check-ascii-dist');
 const { nonAsciiAfterMinification } = require('../../scripts/check-cdn-minifier');
 
 // Built from a backslash so this file stays ASCII and the code under test holds a real escape.
@@ -48,6 +52,25 @@ describe('nonAsciiValues', () => {
         expect(nonAsciiValues(code, 'source.ts')).toEqual([
             `line 1: '${WO}'`,
         ]);
+    });
+});
+
+describe('nonAsciiRawTokens', () => {
+    it('flags raw non-ASCII bytes in regex literals, tokens, and non-comment trivia', () => {
+        const nbsp = String.fromCharCode(0xa0);
+        const code = `// ${WO}\nconst r = /${WO}/;\nconst${nbsp}x = '${WO}';`;
+
+        expect(nonAsciiRawTokens(code, 'source.ts')).toEqual([
+            `line 2: /${WO}/`,
+            `line 3: ${nbsp}`,
+            `line 3: '${WO}'`,
+        ]);
+    });
+
+    it('allows ASCII Unicode escapes in regex literals and non-ASCII comments', () => {
+        const code = `/** ${WO} */\n// ${WO}\nconst r = /[${BS}u2019${BS}u2018]/g;`;
+
+        expect(nonAsciiRawTokens(code, 'source.ts')).toEqual([]);
     });
 });
 

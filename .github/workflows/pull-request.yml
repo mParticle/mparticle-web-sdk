@@ -35,6 +35,14 @@ jobs:
             - name: Run Build IIFE
               run: npm run build:iife
 
+            - name: Run Build Modular
+              run: npm run build:modular
+
+            - name: Collect modular bundles for the CDN minifier check
+              run: |
+                  mkdir -p cdn-minifier-input/test/modular
+                  cp test/modular/mparticle.lean.js test/modular/mparticle.buttonTracking.js cdn-minifier-input/test/modular/
+
             - name: Display Bundle Diff, but Fancy!
               run: git diff --unified=3 dist/mparticle.js | npx --yes diff-so-fancy@1.4.12
 
@@ -272,13 +280,13 @@ jobs:
             - name: Smoke-test minified CDN bundles
               working-directory: cdn-minifier-input
               run: |
-                  { echo dist/mparticle.js; find kits -name '*.iife.js'; } |
+                  { echo dist/mparticle.js; echo test/modular/mparticle.lean.js; echo test/modular/mparticle.buttonTracking.js; find kits -name '*.iife.js'; } |
                   xargs node ../scripts/smoke-cdn-minified.js
 
             - name: Check bundles survive the CDN minifier
               working-directory: cdn-minifier-input
               run: |
-                  { echo dist/mparticle.js; find kits -name '*.iife.js'; } |
+                  { echo dist/mparticle.js; echo test/modular/mparticle.lean.js; echo test/modular/mparticle.buttonTracking.js; find kits -name '*.iife.js'; } |
                   xargs node ../scripts/check-cdn-minifier.js
 
     # Report-only: core and the Rokt kit as the CDN serves them, for this pull request merged onto its base and for
