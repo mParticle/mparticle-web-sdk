@@ -99,10 +99,13 @@ export function isIntentTriggerEvent(event: SDKEvent): boolean {
   return intentKindOf(event) !== undefined;
 }
 
+let intentPathSeq = 0;
+
 export function recordPreselectIntentPath(pathname: string, since = Date.now()): void {
   pathname = stripTrailingSlash(pathname);
   if (intentPathHistory[intentPathHistory.length - 1]?.pathname === pathname) return;
-  intentPathHistory.push({ pathname, since });
+  intentPathSeq += 1;
+  intentPathHistory.push({ pathname, since, seq: intentPathSeq });
   if (intentPathHistory.length > 8) intentPathHistory.shift();
   observedIntentKinds.clear();
 }

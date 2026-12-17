@@ -7696,10 +7696,14 @@ describe('Rokt Forwarder', () => {
       });
       describe('for an entry with alternate target pages', () => {
         const preselectIdentifiers = () => preselectCalls().map((options) => options.identifier);
-        it('sets the pick against the one the call used, not one left from before the page view', async () => {
+        it('sets the pick against the one the call used, not one left from an earlier visit', async () => {
           await reinit(buildSettings({ alternateTargetPageIdentifiers: { byPaymentPick: { apple_pay: 'ap-page' } } }));
           pick('apple_pay');
           await vi.advanceTimersByTimeAsync(10);
+          window.history.replaceState({}, '', '/elsewhere');
+          kit.process({ EventDataType: 3, EventName: 'page view', EventAttributes: {} });
+          await vi.advanceTimersByTimeAsync(1);
+          window.history.replaceState({}, '', '/intent-checkout');
           kit.process({ EventDataType: 3, EventName: 'page view', EventAttributes: {} });
           await vi.advanceTimersByTimeAsync(1);
           emit('commit');
@@ -16005,37 +16009,50 @@ describe('Rokt Forwarder', () => {
         expect(selectPlacementsCalls[0].attributes.email).toBe('guest@example.com');
       });
 
-      it.each([
-        {
-          label: 'after the user opts out',
-          suppress: () => ((window as any).mParticle.getInstance = () => ({ _Store: { isEnabled: false } })),
-        },
-        {
-          label: 'once consent drops the kit',
-          suppress: () => ((window as any).mParticle._getActiveForwarders = () => []),
-        },
-        {
-          label: 'under do-not-share-or-sell',
-          suppress: () => ((window as any).mParticle.Rokt.launcherOptions = { doNotShareOrSell: true }),
-        },
-        {
-          label: 'when this connection filters out the Email identity',
-          suppress: () => ((window as any).mParticle.forwarder.userIdentityFilters = [7]),
-        },
-      ])('never reads a changed text field $label', async ({ suppress }) => {
+      it.each(
+        [
+          {
+            label: 'after the user opts out',
+            suppress: () => ((window as any).mParticle.getInstance = () => ({ _Store: { isEnabled: false } })),
+          },
+          {
+            label: 'once consent drops the kit',
+            suppress: () => ((window as any).mParticle._getActiveForwarders = () => []),
+          },
+          {
+            label: 'under do-not-share-or-sell',
+            suppress: () => ((window as any).mParticle.Rokt.launcherOptions = { doNotShareOrSell: true }),
+          },
+          {
+            label: 'when this connection filters out the Email identity',
+            suppress: () => ((window as any).mParticle.forwarder.userIdentityFilters = [7]),
+          },
+          {
+            label: 'outside an enabled checkout route',
+            suppress: () => window.history.replaceState({}, '', '/elsewhere'),
+          },
+        ].flatMap((entry) => [
+          { ...entry, fieldLabel: 'text', type: 'text', autocomplete: false },
+          { ...entry, fieldLabel: 'email', type: 'email', autocomplete: false },
+          { ...entry, fieldLabel: 'autocomplete="email"', type: 'text', autocomplete: true },
+        ]),
+      )('never reads a changed $fieldLabel field $label', async ({ suppress, type, autocomplete }) => {
+        const savedPath = window.location.pathname;
         firePreselectPageview();
         expect((window as any).mParticle.forwarder._preselectState.pending).toHaveLength(1);
-        const text = document.createElement('input');
-        text.type = 'text';
-        document.body.appendChild(text);
+        const field = document.createElement('input');
+        field.type = type;
+        if (autocomplete) field.setAttribute('autocomplete', 'email');
+        document.body.appendChild(field);
         const read = vi.fn(() => 'guest@example.com');
-        Object.defineProperty(text, 'value', { get: read, configurable: true });
+        Object.defineProperty(field, 'value', { get: read, configurable: true });
         suppress();
         try {
-          shopperChange(text);
+          shopperChange(field);
           await new Promise((resolve) => setTimeout(resolve, 0));
         } finally {
-          text.remove();
+          field.remove();
+          window.history.replaceState({}, '', savedPath);
           delete (window as any).mParticle.Rokt.launcherOptions;
           (window as any).mParticle.forwarder.userIdentityFilters = [];
         }
@@ -16045,25 +16062,27 @@ describe('Rokt Forwarder', () => {
       });
 
       it.each([
-        { label: 'an email, while it waits on another attribute', attributes: { email: 'event@example.com' } },
-        { label: 'a hashed email', attributes: { emailsha256: 'abc123' } },
-      ])('never reads a changed text field when the queued page view carries $label', async ({ attributes }) => {
+        { label: 'an email, while it waits on another attribute', attributes: { email: 'event@example.com' }, type: 'text' },
+        { label: 'a hashed email', attributes: { emailsha256: 'abc123' }, type: 'text' },
+        { label: 'an email, while it waits on another attribute', attributes: { email: 'event@example.com' }, type: 'email' },
+        { label: 'a hashed email', attributes: { emailsha256: 'abc123' }, type: 'email' },
+      ])('never reads a changed $type field when the queued page view carries $label', async ({ attributes, type }) => {
         const entry = PRESELECTION_CONFIG[PRESELECTION_CONFIG.length - 1];
         const savedKeys = entry.attributeKeys;
         entry.attributeKeys = ['email', 'loyaltyTier'];
-        const text = document.createElement('input');
-        text.type = 'text';
+        const field = document.createElement('input');
+        field.type = type;
         const read = vi.fn(() => 'guest@example.com');
-        Object.defineProperty(text, 'value', { get: read, configurable: true });
+        Object.defineProperty(field, 'value', { get: read, configurable: true });
         try {
           firePreselectPageview(attributes);
           expect((window as any).mParticle.forwarder._preselectState.pending).toHaveLength(1);
-          document.body.appendChild(text);
+          document.body.appendChild(field);
 
-          shopperChange(text);
+          shopperChange(field);
           await new Promise((resolve) => setTimeout(resolve, 0));
         } finally {
-          text.remove();
+          field.remove();
           entry.attributeKeys = savedKeys;
         }
 

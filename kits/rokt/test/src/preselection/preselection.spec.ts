@@ -26,6 +26,7 @@ import {
   maybeFirePreselectForCartPageView,
   isPreselectCartAttributeKey,
   withoutPreselectCartGateAttribute,
+  canReadFormEmailInput,
   isReadableFormEmailChange,
   recordShopperInput,
   isPreselectAttributeKey,
@@ -143,7 +144,8 @@ const buildEvent = (eventAttributes: Record<string, unknown> = {}): SDKEvent =>
 // The kit's listener sees a shopper's typing or autofill as a trusted event; jsdom cannot dispatch one.
 const shopperEvent = (target: EventTarget | null, type = 'change') =>
   ({ type, isTrusted: true, target }) as unknown as Event;
-const shopperTouch = (target: EventTarget, type = 'change') => recordShopperInput(shopperEvent(target, type));
+const shopperTouch = (target: EventTarget, type = 'change', canReadValue = false, mpid: string | null = null) =>
+  recordShopperInput(shopperEvent(target, type), canReadValue, mpid);
 
 // jsdom marks every dispatched event untrusted. This one stays trusted through its whole propagation, the way a
 // browser carries a shopper's typing or autofill past document capture listeners and on to the field. A script
@@ -1729,14 +1731,16 @@ describe('preselection', () => {
       });
 
       it.each([
-        ['leave it out', [ATTRIBUTE_KEY]],
-        ['list it', [ATTRIBUTE_KEY, TARGET_ATTRIBUTE]],
-      ])('falls back to the saved value when the event gives it an empty value and attributeKeys %s', (_, keys) => {
+        ['', 'leave it out', [ATTRIBUTE_KEY]],
+        ['', 'list it', [ATTRIBUTE_KEY, TARGET_ATTRIBUTE]],
+        ['  ', 'leave it out', [ATTRIBUTE_KEY]],
+        ['  ', 'list it', [ATTRIBUTE_KEY, TARGET_ATTRIBUTE]],
+      ])('falls back to the saved value when the event gives it %j and attributeKeys %s', (blank, _, keys) => {
         mockConfig.current[0].dispatchDelayMs = undefined;
         mockConfig.current[0].attributeKeys = keys;
         host.userAttributes = { [ATTRIBUTE_KEY]: 'gold', [TARGET_ATTRIBUTE]: 'group-a' };
 
-        maybeFirePreselect(state, host, buildEvent({ [TARGET_ATTRIBUTE]: '' }), PATHNAME);
+        maybeFirePreselect(state, host, buildEvent({ [TARGET_ATTRIBUTE]: blank }), PATHNAME);
 
         expect(selectPlacementsCalls).toHaveLength(1);
         expect(selectPlacementsCalls[0].identifier).toBe('group-a');
@@ -1749,7 +1753,57 @@ describe('preselection', () => {
       it.each([
         ['missing', undefined],
         ['empty', ''],
-        ['blank', '   '],
+        ['whitespace-only', '   '],
+      ])('requeues and flushes once the attribute arrives when the value is %s', (_, value) => {
+        mockConfig.current[0].dispatchDelayMs = undefined;
+        host.isCheckoutIntentActive = () => false;
+        host.userAttributes = {
+          [ATTRIBUTE_KEY]: 'gold',
+          ...(value !== undefined ? { [TARGET_ATTRIBUTE]: value } : {}),
+        };
+
+        maybeFirePreselect(state, host, buildEvent(), PATHNAME);
+
+        expect(selectPlacementsCalls).toHaveLength(0);
+        expect(recordPreselectFired).not.toHaveBeenCalled();
+        expect(setActivePreselect).not.toHaveBeenCalled();
+        expect(state.pending).toHaveLength(1);
+        expect(state.pending[0].waitingFor).toBe('attribute');
+        expect(loggedDiagnostics).toContainEqual(
+          expect.objectContaining({
+            code: 'PRESELECT_MISSED',
+            message: expect.stringContaining(`[reason=missing_attribute:${TARGET_ATTRIBUTE}]`),
+          }),
+        );
+
+        host.userAttributes[TARGET_ATTRIBUTE] = 'group-a';
+        flushPendingPreselectDispatches(state, host, PATHNAME);
+
+        expect(selectPlacementsCalls).toHaveLength(1);
+        expect(selectPlacementsCalls[0].identifier).toBe('group-a');
+        expect(selectPlacementsCalls[0][PRESELECT_ENTRY_OPTION]).toBe(TARGET_PAGE_IDENTIFIER);
+      });
+
+      it('clears a stale persisted snapshot when a newer pre-launcher trigger on the same route is missing the target attribute', () => {
+        host.isKitReady = () => false;
+        host.userAttributes = { [ATTRIBUTE_KEY]: 'gold', [TARGET_ATTRIBUTE]: 'group-a' };
+
+        maybeFirePreselect(state, host, buildEvent(), PATHNAME);
+        expect(setPendingPreselect).toHaveBeenCalledTimes(1);
+
+        vi.mocked(getPendingPreselect).mockReturnValue({
+          expiresAt: Date.now() + 60_000,
+          pathname: PATHNAME,
+          identifier: TARGET_PAGE_IDENTIFIER,
+          attributes: { [ATTRIBUTE_KEY]: 'gold', [TARGET_ATTRIBUTE]: 'group-a' },
+          mpid: MPID,
+        });
+        delete host.userAttributes[TARGET_ATTRIBUTE];
+        maybeFirePreselect(state, host, buildEvent(), PATHNAME);
+        expect(clearPendingPreselect).toHaveBeenCalledWith(ACCOUNT_ID);
+      });
+
+      it.each([
         ['holding a space', 'group a'],
         ['holding a control character', 'group\u0007a'],
         ['a number', 42],
@@ -1757,7 +1811,7 @@ describe('preselection', () => {
       ])('sends no early call and records nothing when the value is %s', (_, value) => {
         host.userAttributes = {
           [ATTRIBUTE_KEY]: 'gold',
-          ...(value !== undefined ? { [TARGET_ATTRIBUTE]: value } : {}),
+          [TARGET_ATTRIBUTE]: value,
         };
 
         send();
@@ -1913,7 +1967,7 @@ describe('preselection', () => {
         expect(findPreselectionConfigByIdentifier(ACCOUNT_ID, PAID_PAGE)).toBe(mockConfig.current[0]);
       });
 
-      it("reads only a pick made since the route's latest page view, which the click never moves", () => {
+      it('reads a pick made since the shopper entered the entry route, even after later page views on that route', () => {
         vi.setSystemTime(clock + 100);
         maybeFirePreselect(state, host, buildEvent(), PATHNAME);
         vi.setSystemTime(clock + 200);
@@ -1924,7 +1978,85 @@ describe('preselection', () => {
         expect(selectPlacementsCalls).toHaveLength(1);
         expect(readPreselectPaymentPick).toHaveBeenCalled();
         vi.mocked(readPreselectPaymentPick).mock.calls.forEach((call) => {
+          expect(call).toEqual([ACCOUNT_ID, TARGET_PAGE_IDENTIFIER, clock - 1]);
+        });
+      });
+
+      it('moves the pick cutoff forward when the shopper leaves and re-enters the entry route', () => {
+        recordPreselectIntentPath('/elsewhere', clock + 175);
+        recordPreselectIntentPath(PATHNAME, clock + 200);
+        vi.setSystemTime(clock + 200);
+        maybeFirePreselect(state, host, buildEvent(), PATHNAME);
+
+        send('commit', clock + 300);
+
+        expect(selectPlacementsCalls).toHaveLength(1);
+        expect(readPreselectPaymentPick).toHaveBeenCalled();
+        vi.mocked(readPreselectPaymentPick).mock.calls.forEach((call) => {
           expect(call).toEqual([ACCOUNT_ID, TARGET_PAGE_IDENTIFIER, clock + 200]);
+        });
+      });
+
+      it('keeps the latest visit cutoff when the shopper leaves the entry route after a second visit', () => {
+        host.getCurrentUser = () =>
+          ({ getMPID: () => MPID, isLoggedIn: () => true }) as unknown as PreselectHost['filteredUser'];
+        recordPreselectIntentPath('/elsewhere', clock + 175);
+        recordPreselectIntentPath(PATHNAME, clock + 200);
+        recordPreselectIntentPath('/cart', clock + 250);
+        window.history.replaceState({}, '', '/cart');
+
+        send('commit', clock + 300);
+
+        expect(selectPlacementsCalls).toHaveLength(1);
+        expect(readPreselectPaymentPick).toHaveBeenCalled();
+        vi.mocked(readPreselectPaymentPick).mock.calls.forEach((call) => {
+          expect(call).toEqual([ACCOUNT_ID, TARGET_PAGE_IDENTIFIER, clock + 200]);
+        });
+      });
+
+      describe('once the route history keeps only the last eight routes', () => {
+        const ENTRY_ROUTE = '/checkout/*';
+        const visitStep = (pathname: string, at: number) => {
+          recordPreselectIntentPath(pathname, at);
+          window.history.replaceState({}, '', pathname);
+          vi.setSystemTime(at);
+          maybeFirePreselect(state, host, buildEvent(), pathname);
+        };
+        const lastCutoff = () => {
+          const { calls } = vi.mocked(readPreselectPaymentPick).mock;
+          return calls[calls.length - 1];
+        };
+        beforeEach(() => {
+          mockConfig.current[0].pathname = ENTRY_ROUTE;
+        });
+
+        it('keeps the entry time of an uninterrupted visit spanning more than eight routes', () => {
+          for (let step = 1; step <= 10; step += 1) {
+            visitStep(`/checkout/step-${step}`, clock + step * 100);
+          }
+
+          send('commit', clock + 1100);
+
+          expect(readPreselectPaymentPick).toHaveBeenCalled();
+          expect(lastCutoff()).toEqual([ACCOUNT_ID, TARGET_PAGE_IDENTIFIER, clock + 100]);
+        });
+
+        it('keeps the entry time of the latest visit after leaving, returning, and evicting that visit', () => {
+          host.getCurrentUser = () =>
+            ({ getMPID: () => MPID, isLoggedIn: () => true }) as unknown as PreselectHost['filteredUser'];
+          visitStep('/checkout/first', clock + 100);
+          recordPreselectIntentPath('/elsewhere', clock + 150);
+          visitStep('/checkout/second', clock + 200);
+          visitStep('/checkout/third', clock + 250);
+          for (let step = 1; step <= 8; step += 1) {
+            recordPreselectIntentPath(`/browse-${step}`, clock + 300 + step * 10);
+          }
+          window.history.replaceState({}, '', '/browse-8');
+
+          send('commit', clock + 500);
+
+          expect(readPreselectPaymentPick).toHaveBeenCalled();
+          expect(lastCutoff()).toEqual([ACCOUNT_ID, TARGET_PAGE_IDENTIFIER, clock + 200]);
         });
       });
 
@@ -1989,9 +2121,11 @@ describe('preselection', () => {
           );
         });
 
-        it('fills no default from a pick an abandoned checkout left before the latest page view', () => {
+        it('fills no default from a pick an abandoned checkout left before the shopper re-entered the route', () => {
           vi.setSystemTime(clock + 100);
           maybeFirePreselect(state, host, buildEvent(), PATHNAME);
+          recordPreselectIntentPath('/elsewhere', clock + 175);
+          recordPreselectIntentPath(PATHNAME, clock + 200);
           vi.setSystemTime(clock + 200);
           maybeFirePreselect(state, host, buildEvent(), PATHNAME);
 
@@ -2003,6 +2137,19 @@ describe('preselection', () => {
           vi.mocked(readPreselectPaymentPick).mock.calls.forEach((call) => {
             expect(call).toEqual([ACCOUNT_ID, TARGET_PAGE_IDENTIFIER, clock + 200]);
           });
+        });
+
+        it("keeps a pick made before a later page view on the same entry route", () => {
+          vi.setSystemTime(clock + 100);
+          maybeFirePreselect(state, host, buildEvent(), PATHNAME);
+          vi.setSystemTime(clock + 200);
+          maybeFirePreselect(state, host, buildEvent(), PATHNAME);
+
+          send('commit', clock + 300);
+
+          expect(selectPlacementsCalls).toHaveLength(1);
+          expect(selectPlacementsCalls[0].identifier).toBe(PAID_PAGE);
+          expect(firedMessage()).toContain('[defaulted_keys=paymenttype]');
         });
 
         it("fills the pick's default on the picked page's call when the pick follows the page view", () => {
@@ -3953,9 +4100,11 @@ describe('preselection', () => {
       ]);
     });
     describe('after an add-to-cart click', () => {
+      let cartTapOffset = 0;
       const tapCart = (adds?: boolean, kind: PreselectIntentSignal['kind'] = 'cart') => {
         host.isCheckoutIntentActive = () => true;
-        vi.setSystemTime(Date.now() + 1);
+        cartTapOffset += 1000;
+        vi.setSystemTime(Date.now() + cartTapOffset);
         const t = Date.now();
         const signal = { kind, t, source: 'label', ...(adds === undefined ? {} : { adds }) };
         handlePreselectIntentSignal(state, host, Object.freeze(signal));
@@ -4012,6 +4161,20 @@ describe('preselection', () => {
         mockConfig.current = [{ ...CART_ENTRY, cartUserAttribute: undefined }];
         tapCart(true);
         expect(recordPreselectCartAdd).not.toHaveBeenCalled();
+      });
+      it('skips cart page views and cart-add marks on an unlisted host', () => {
+        mockConfig.current = [{ ...CART_ENTRY, hosts: ['other.example.test'] }];
+        pageView('/');
+        expect(selectPlacementsCalls).toHaveLength(0);
+        tapCart(true);
+        expect(recordPreselectCartAdd).not.toHaveBeenCalled();
+      });
+      it('allows cart page views and cart-add marks on a listed host', () => {
+        mockConfig.current = [{ ...CART_ENTRY, hosts: [window.location.hostname] }];
+        pageView('/');
+        expect(selectPlacementsCalls).toHaveLength(1);
+        const t = tapCart(true);
+        expect(recordPreselectCartAdd).toHaveBeenCalledWith(ACCOUNT_ID, t, MPID);
       });
     });
     it.each([
@@ -9005,6 +9168,11 @@ describe('preselection', () => {
       expect(isPreselectAttributeKey(ACCOUNT_ID, ATTRIBUTE_KEY)).toBe(true);
     });
 
+    it('returns true for targetPageIdentifierAttribute even when not in attributeKeys', () => {
+      mockConfig.current = [{ ...CONFIG_ENTRY, targetPageIdentifierAttribute: 'PageGroup' }];
+      expect(isPreselectAttributeKey(ACCOUNT_ID, 'pagegroup')).toBe(true);
+    });
+
     it('returns false when accountId is missing', () => {
       expect(isPreselectAttributeKey(null, ATTRIBUTE_KEY)).toBe(false);
     });
@@ -9189,7 +9357,10 @@ describe('preselection', () => {
       input.type = type;
       input.value = value;
       document.body.appendChild(input);
-      if (touched) shopperTouch(input);
+      if (touched) {
+        const mpid = host.filteredUser?.getMPID?.();
+        shopperTouch(input, 'change', canReadFormEmailInput(state, host), mpid == null ? null : String(mpid));
+      }
       return input;
     };
     const emailOfLength = (length: number) => `${'a'.repeat(length - '@example.com'.length)}@example.com`;
@@ -9730,6 +9901,90 @@ describe('preselection', () => {
         expect(isReadableFormEmailChange(state, host, shopperEvent(input))).toBe(false);
         expect(read).not.toHaveBeenCalled();
       });
+
+      it.each([
+        {
+          label: 'after the user opts out or consent drops the kit',
+          setup: () => (host.isForwardingAllowed = () => false),
+        },
+        {
+          label: 'under do-not-share-or-sell or Global Privacy Control',
+          setup: () => (host.isPreselectionPrivacyAllowed = () => false),
+        },
+        { label: 'once targeting is disabled', setup: () => (host.isTargetingDisabled = () => true) },
+        {
+          label: 'when this connection filters out the Email identity',
+          setup: () => (host.isEmailIdentityFiltered = () => true),
+        },
+        {
+          label: 'when the partner already supplies an email',
+          setup: () => (host.userAttributes = { email: 'partner@example.com' }),
+        },
+        {
+          label: 'for an entry that has not opted in',
+          setup: () => (mockConfig.current = [{ ...EMAIL_ENTRY, readEmailInput: undefined }]),
+        },
+        { label: 'off the entry route', setup: () => window.history.replaceState({}, '', '/elsewhere') },
+        {
+          label: 'when the attached launcher excludes the session from preselection',
+          setup: () => {
+            host.isKitReady = () => true;
+            host.isPreselectionEnabled = () => false;
+          },
+        },
+        {
+          label: 'when the queued event carries an email and waits on another attribute',
+          setup: () => queueOnRoute({ email: 'event@example.com' }),
+        },
+        { label: 'when the queued event carries a hashed email', setup: () => queueOnRoute({ emailsha256: 'abc123' }) },
+        {
+          label: 'when a held page view on the route carries a partner email',
+          setup: () => {
+            state.scheduledDispatch = {
+              event: buildEvent({ email: 'event@example.com' }),
+              pathname: PATHNAME,
+              heldAt: 0,
+              heldForUserId: null,
+              triggeredAt: 0,
+            };
+          },
+        },
+        {
+          label: 'when another pending trigger on the route carries a partner email',
+          setup: () => {
+            state.pending = [
+              { event: buildEvent(), pathname: PATHNAME, waitingFor: 'attribute' },
+              { event: buildEvent({ email: 'event@example.com' }), pathname: PATHNAME, waitingFor: 'attribute' },
+            ];
+          },
+        },
+      ])('never allows digesting an explicit email field $label', ({ setup }) => {
+        const input = document.createElement('input');
+        input.type = 'email';
+        document.body.appendChild(input);
+        const read = vi.fn(() => 'guest@example.com');
+        Object.defineProperty(input, 'value', { get: read, configurable: true });
+        setup();
+
+        const allowed = canReadFormEmailInput(state, host);
+        recordShopperInput(shopperEvent(input, 'change'), allowed);
+
+        expect(allowed).toBe(false);
+        expect(read).not.toHaveBeenCalled();
+      });
+
+      it('allows digesting an explicit email field when every waiting trigger on the route permits reading', () => {
+        state.scheduledDispatch = {
+          event: buildEvent(),
+          pathname: PATHNAME,
+          heldAt: 0,
+          heldForUserId: null,
+          triggeredAt: 0,
+        };
+        queueOnRoute();
+
+        expect(canReadFormEmailInput(state, host)).toBe(true);
+      });
     });
 
     describe('fields the shopper touched', () => {
@@ -9794,7 +10049,7 @@ describe('preselection', () => {
         expect(selectPlacementsCalls[0].attributes).toEqual(tagged({ email: 'guest@example.com' }));
       });
 
-      it('does not restore a finished field on blur when the shopper edits it and settles on the same value', () => {
+      it('restores a committed email field on a trusted blur when re-edited back to the same value', () => {
         listenLikeTheKit();
         const input = addInput('guest@example.com', 'email');
         input.focus();
@@ -9803,7 +10058,80 @@ describe('preselection', () => {
         maybeFirePreselect(state, host, buildEvent(), PATHNAME);
         expect(selectPlacementsCalls).toHaveLength(0);
 
+        shopperTouch(input, 'blur');
         input.blur();
+        flushPendingPreselectDispatches(state, host, PATHNAME);
+
+        expect(selectPlacementsCalls).toHaveLength(1);
+        expect(selectPlacementsCalls[0].attributes).toEqual(tagged({ email: 'guest@example.com' }));
+      });
+
+      it('restores a committed autocomplete="email" field on a trusted blur when re-edited back to the same value', () => {
+        listenLikeTheKit();
+        const input = addInput('guest@example.com', 'text', false);
+        input.setAttribute('autocomplete', 'email');
+        shopperTouch(input, 'change', canReadFormEmailInput(state, host), MPID);
+        input.focus();
+        shopperTouch(input, 'input');
+
+        maybeFirePreselect(state, host, buildEvent(), PATHNAME);
+        expect(selectPlacementsCalls).toHaveLength(0);
+
+        shopperTouch(input, 'blur');
+        input.blur();
+        flushPendingPreselectDispatches(state, host, PATHNAME);
+
+        expect(selectPlacementsCalls).toHaveLength(1);
+        expect(selectPlacementsCalls[0].attributes).toEqual(tagged({ email: 'guest@example.com' }));
+      });
+
+      it('does not restore a plain text field on blur when the shopper edits it and settles on the same value', () => {
+        listenLikeTheKit();
+        const input = addInput('guest@example.com', 'text');
+        input.focus();
+        shopperTouch(input, 'input');
+
+        maybeFirePreselect(state, host, buildEvent(), PATHNAME);
+        expect(selectPlacementsCalls).toHaveLength(0);
+
+        shopperTouch(input, 'blur');
+        input.blur();
+        flushPendingPreselectDispatches(state, host, PATHNAME);
+
+        expect(selectPlacementsCalls).toHaveLength(0);
+      });
+
+      it('clears the restoration marker after a scan sees a changed value', () => {
+        listenLikeTheKit();
+        const input = addInput('guest@example.com', 'email');
+        input.focus();
+        shopperTouch(input, 'input');
+        input.value = 'someone-else@example.com';
+
+        shopperTouch(input, 'blur');
+        input.blur();
+        maybeFirePreselect(state, host, buildEvent(), PATHNAME);
+        expect(selectPlacementsCalls).toHaveLength(0);
+
+        input.value = 'guest@example.com';
+        flushPendingPreselectDispatches(state, host, PATHNAME);
+        expect(selectPlacementsCalls).toHaveLength(0);
+      });
+
+      it('does not restore a committed email field on blur after the shopper switches users', () => {
+        listenLikeTheKit();
+        const input = addInput('guest@example.com', 'email');
+        input.focus();
+        shopperTouch(input, 'input');
+
+        host.filteredUser = {
+          getUserIdentities: () => ({ userIdentities: {} }),
+          getMPID: () => '999999',
+        } as unknown as PreselectHost['filteredUser'];
+
+        shopperTouch(input, 'blur');
+        input.blur();
+        maybeFirePreselect(state, host, buildEvent(), PATHNAME);
         flushPendingPreselectDispatches(state, host, PATHNAME);
 
         expect(selectPlacementsCalls).toHaveLength(0);
@@ -9988,11 +10316,12 @@ describe('preselection', () => {
         { label: 'a text field that holds @', value: 'recipient@example', type: 'text', autocomplete: false },
         { label: 'an email field', value: 'recipient', type: 'email', autocomplete: false },
         { label: 'an autocomplete="email" field', value: 'recipient', type: 'text', autocomplete: true },
-      ])('keeps $label ambiguous after a re-edit and blur without a change', ({ value, type, autocomplete }) => {
+      ])('keeps $label ambiguous after a re-edit that changes its value and blurs without a change', ({ value, type, autocomplete }) => {
         addInput('guest@example.com', 'email');
         const second = addInput(value, type);
         if (autocomplete) second.setAttribute('autocomplete', 'email');
         second.focus();
+        second.value = `${value}2`;
         shopperTouch(second, 'input');
         shopperTouch(second, 'blur');
         second.blur();
@@ -10218,9 +10547,14 @@ describe('preselection', () => {
         expect(selectPlacementsCalls[0].attributes).toEqual(tagged({ email: 'guest@example.com' }));
       });
 
-      it('never reads a value while recording a touched field', () => {
+      it.each([
+        { label: 'a text field', type: 'text', autocomplete: false },
+        { label: 'an email field', type: 'email', autocomplete: false },
+        { label: 'an autocomplete="email" field', type: 'text', autocomplete: true },
+      ])('never reads a value while recording $label without form-read permission', ({ type, autocomplete }) => {
         const input = document.createElement('input');
-        input.type = 'text';
+        input.type = type;
+        if (autocomplete) input.setAttribute('autocomplete', 'email');
         document.body.appendChild(input);
         const read = vi.fn(() => 'guest@example.com');
         Object.defineProperty(input, 'value', { get: read, configurable: true });

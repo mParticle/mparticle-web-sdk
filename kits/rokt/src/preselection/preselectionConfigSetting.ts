@@ -106,6 +106,33 @@ function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(isString);
 }
 
+// A page's window.location.hostname is a bare lower-case hostname with no scheme, userinfo, port, path or whitespace.
+function isBareLowercaseHostname(host: string): boolean {
+  if (
+    host === '' ||
+    host !== host.toLowerCase() ||
+    /\s/.test(host) ||
+    host.startsWith('.') ||
+    host.includes('..')
+  ) {
+    return false;
+  }
+  try {
+    const parsed = new URL(`https://${host}`);
+    return (
+      parsed.hostname === host &&
+      parsed.port === '' &&
+      parsed.username === '' &&
+      parsed.password === '' &&
+      parsed.pathname === '/' &&
+      parsed.search === '' &&
+      parsed.hash === ''
+    );
+  } catch {
+    return false;
+  }
+}
+
 function isNonEmptyString(value: unknown): value is string {
   return isString(value) && value !== '';
 }
@@ -456,10 +483,10 @@ function parseEntry(
   if (intentLabels !== undefined && (cartIntent === true || !isIntentLabels(intentLabels))) {
     return 'intentLabels';
   }
-  // A page's host always reads in lower case, so any other value could never match.
+  // A page's host always reads as a bare lower-case hostname, so any other value could never match.
   if (
     hosts !== undefined &&
-    (!isStringArray(hosts) || hosts.length === 0 || !hosts.every((h) => h !== '' && h === h.toLowerCase()))
+    (!isStringArray(hosts) || hosts.length === 0 || !hosts.every(isBareLowercaseHostname))
   ) {
     return 'hosts';
   }

@@ -17,8 +17,11 @@ import {
 import { isEmpty, isObject, isString, readOwnValue } from '../utils';
 import { type PreselectHost } from './hostChecks';
 import {
+  findPreselectionConfig,
   getBlankOnlyPreselectionEntries,
   getPreselectionEntries,
+  intentPathHistory,
+  latestEntryVisits,
   pathnameMatches,
   usesTargetPageIdentifierAttribute,
 } from './entries';
@@ -94,23 +97,53 @@ export function readValueInAnyCasing(source: Record<string, unknown>, key: strin
 }
 
 const kitLoadedAt = Date.now();
-// The latest page view or pathname trigger on each entry's route on this page, by account and entry key.
-const latestEntryPageViewAt = new Map<string, number>();
 
-export function recordEntryPageView(configEntry: PreselectionConfigEntry, at: number): void {
-  const key = `${configEntry.accountId}:${configEntry.targetPageIdentifier}`;
-  latestEntryPageViewAt.set(key, Math.max(latestEntryPageViewAt.get(key) ?? 0, at));
+function matchesOnlyThisEntry(configEntry: PreselectionConfigEntry, pathname: string): boolean {
+  return findPreselectionConfig(configEntry.accountId, pathname) === configEntry;
 }
 
-// The payment pick an entry's call reads. An entry with alternate target pages counts a pick only when made since the
-// route's latest page view on this page, so one left by an abandoned checkout never sends a later one to another page
-// or fills that call's payment default. Other entries read the pick as before.
+// Updates the cached entry visit cutoff from intentPathHistory when the shopper is on configEntry's route.
+export function recordEntryVisit(configEntry: PreselectionConfigEntry): void {
+  latestEntryVisitSince(configEntry);
+}
+
+// When the shopper entered their most recent visit to this entry's route on this page: walk back past any later
+// routes to the latest step owned by configEntry, then to the start of that contiguous run.
+function latestEntryVisitSince(configEntry: PreselectionConfigEntry): number | undefined {
+  const key = `${configEntry.accountId}:${configEntry.targetPageIdentifier}`;
+  const saved = latestEntryVisits.get(key);
+  let i = intentPathHistory.length - 1;
+  while (i >= 0 && !matchesOnlyThisEntry(configEntry, intentPathHistory[i].pathname)) {
+    i -= 1;
+  }
+  if (i < 0) {
+    return saved?.enteredAt;
+  }
+  const latestSeq = intentPathHistory[i].seq;
+  let enteredAt = intentPathHistory[i].since;
+  while (i > 0 && matchesOnlyThisEntry(configEntry, intentPathHistory[i - 1].pathname)) {
+    i -= 1;
+    enteredAt = intentPathHistory[i].since;
+  }
+  // If the contiguous run reaches the oldest kept step and connects without a gap to the saved visit,
+  // the shopper never left this entry, so keep the earlier entry time.
+  if (i === 0 && saved && saved.lastSeq >= intentPathHistory[0].seq - 1) {
+    enteredAt = Math.min(saved.enteredAt, enteredAt);
+  }
+  latestEntryVisits.set(key, { enteredAt, lastSeq: latestSeq });
+  return enteredAt;
+}
+
+// The payment pick an entry's call reads. An entry with alternate target pages counts a pick only when made since
+// the shopper entered their latest visit to the entry's route on this page, so one left by an abandoned checkout
+// never sends a later one to another page or fills that call's payment default, while later page views on the same
+// entry route never drop a pick made during this checkout. Other entries read the pick as before.
 export function readEntryPaymentPick(configEntry: PreselectionConfigEntry): PaymentFamily | undefined {
   const { accountId, targetPageIdentifier } = configEntry;
   if (!configEntry.alternateTargetPageIdentifiers) {
     return readPreselectPaymentPick(accountId, targetPageIdentifier);
   }
-  const since = latestEntryPageViewAt.get(`${accountId}:${targetPageIdentifier}`) ?? kitLoadedAt;
+  const since = latestEntryVisitSince(configEntry) ?? kitLoadedAt;
   return readPreselectPaymentPick(accountId, targetPageIdentifier, since);
 }
 

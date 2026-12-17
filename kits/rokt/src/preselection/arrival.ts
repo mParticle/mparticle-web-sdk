@@ -21,8 +21,9 @@ import {
 import { findPreselectionConfigByIdentifier } from './attributeDefaults';
 import { isBlankOnlyEntry } from './preselectionConfigSetting';
 import { cartHoldsItems, digestCart, getCartPageViewEntry, readCartAttribute, targetPageKey } from './cartPageView';
+import { intentPathHistory } from './entries';
 
-export const intentPathHistory: Array<{ pathname: string; since: number }> = [];
+export { intentPathHistory };
 
 // The target page can itself nearly match, as when it sits under the trigger path, so a near miss
 // recorded since the current route began is its own and does not count.

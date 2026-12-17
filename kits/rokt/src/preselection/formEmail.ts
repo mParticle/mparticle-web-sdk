@@ -17,13 +17,17 @@ function isEmailShaped(email: string): boolean {
 
 // Candidates whose latest input or change event was a trusted change: the shopper finished typing into or
 // autofilled them. A field the shopper never finished never fills the call, and one the shopper edits again or
-// a script changes drops out when that input or change event fires, until a trusted change commits it again. A
-// blur never restores one, since a script can set the value silently first. A silent script write after the
-// shopper's last change is not seen. Holds elements, never values.
+// a script changes drops out when that input or change event fires, until a trusted change commits it again, or
+// a trusted blur leaves a committed field unfocused with the same value digest it committed. A silent script write
+// after the shopper's last change is not seen. Holds elements and value digests, never raw values.
 const shopperInputs = new WeakSet<HTMLInputElement>();
 
 // Candidates that have heard at least one trusted change event and no untrusted or non-candidate event since.
 const committedInputs = new WeakSet<HTMLInputElement>();
+
+// Value digest, length, and shopper MPID from the latest trusted change on an explicit email field, used to
+// restore a committed field blurred with its value unchanged without storing raw input values or crossing users.
+const committedDigests = new WeakMap<HTMLInputElement, { digest: number; length: number; mpid: string | null }>();
 
 // Candidates whose latest input or change event was trusted, including fields currently mid-edit.
 const touchedInputs = new WeakSet<HTMLInputElement>();
@@ -50,19 +54,42 @@ function isEmailCandidate(target: EventTarget | null): target is HTMLInputElemen
   );
 }
 
+function isExplicitEmailInput(input: HTMLInputElement): boolean {
+  return input.type === 'email' || input.getAttribute('autocomplete') === 'email';
+}
+
+function digestInputValue(
+  value: string,
+  mpid: string | null,
+): { digest: number; length: number; mpid: string | null } | undefined {
+  const trimmed = value.trim();
+  if (!isEmailShaped(trimmed)) return undefined;
+  return { digest: djb2(trimmed), length: trimmed.length, mpid };
+}
+
+function matchesCommittedDigest(input: HTMLInputElement, value: string, mpid: string | null): boolean {
+  const saved = committedDigests.get(input);
+  if (!saved || saved.mpid !== mpid) return false;
+  const trimmed = value.trim();
+  return trimmed.length === saved.length && djb2(trimmed) === saved.digest;
+}
+
 // Records an input on a trusted change event while it is a candidate, and drops it on any other, whatever its
-// type then. A trusted blur drops a field no change committed, and marks a committed one left mid-edit. Reads no
-// value.
-export function recordShopperInput(event: Event): void {
+// type then. A trusted blur drops a field no change committed, and marks a committed one left mid-edit. Reads
+// no value unless the caller has already verified the form-read gates.
+export function recordShopperInput(event: Event, canReadValue = false, mpid: string | null = null): void {
   const target = event.target;
   if (!(target instanceof HTMLInputElement)) return;
   if (event.type === 'blur' || event.type === 'focusout') {
-    // A script's blur says nothing about the shopper. A trusted one can follow a silent script write, so it
-    // never marks a field finished either: only a trusted change does.
+    // A script's blur says nothing about the shopper. A trusted blur records that the committed field was left
+    // without a change; the scan restores it only if its value still matches its last committed digest.
     if (event.isTrusted !== true) return;
     if (!isEmailCandidate(target) || !committedInputs.has(target)) {
       shopperInputs.delete(target);
+      committedInputs.delete(target);
+      committedDigests.delete(target);
       touchedInputs.delete(target);
+      blurredInputs.delete(target);
     } else if (!shopperInputs.has(target)) {
       blurredInputs.add(target);
     }
@@ -74,6 +101,7 @@ export function recordShopperInput(event: Event): void {
     scriptInputs.add(target);
     shopperInputs.delete(target);
     committedInputs.delete(target);
+    committedDigests.delete(target);
     touchedInputs.delete(target);
     blurredInputs.delete(target);
     return;
@@ -82,6 +110,7 @@ export function recordShopperInput(event: Event): void {
   if (!isEmailCandidate(target)) {
     shopperInputs.delete(target);
     committedInputs.delete(target);
+    committedDigests.delete(target);
     touchedInputs.delete(target);
     blurredInputs.delete(target);
     return;
@@ -95,6 +124,13 @@ export function recordShopperInput(event: Event): void {
   if (event.type === 'change') {
     shopperInputs.add(target);
     committedInputs.add(target);
+    const digest =
+      canReadValue === true && isExplicitEmailInput(target) ? digestInputValue(target.value, mpid) : undefined;
+    if (digest) {
+      committedDigests.set(target, digest);
+    } else {
+      committedDigests.delete(target);
+    }
   } else {
     shopperInputs.delete(target);
   }
@@ -135,7 +171,10 @@ function isUnsettledEmailInput(input: HTMLInputElement): boolean {
 
 // One pass over the candidates. Collects the shopper-filled emails keyed in lower case; with testUnfilled, also says
 // how an email-shaped value reached a field the shopper didn't fill. That value is only tested, never kept.
-export function scanFormEmails(testUnfilled: boolean): {
+export function scanFormEmails(
+  testUnfilled: boolean,
+  mpid: string | null = null,
+): {
   emails: Map<string, string>;
   ambiguous: boolean;
   unfilled?: 'untrusted_fill' | 'uncommitted_fill' | 'unseen_fill';
@@ -146,14 +185,29 @@ export function scanFormEmails(testUnfilled: boolean): {
   let overlongEmail = false;
   document.querySelectorAll('input').forEach((input) => {
     if (!isEmailCandidate(input)) return;
-    const filled = shopperInputs.has(input);
+    let rawValue: string | undefined;
+    let filled = shopperInputs.has(input);
+    if (
+      !filled &&
+      committedInputs.has(input) &&
+      blurredInputs.has(input) &&
+      committedDigests.has(input) &&
+      input !== document.activeElement
+    ) {
+      rawValue = input.value;
+      filled = matchesCommittedDigest(input, rawValue, mpid);
+      if (!filled) {
+        blurredInputs.delete(input);
+        committedDigests.delete(input);
+      }
+    }
     const touched = touchedInputs.has(input);
     if (!filled) {
       if (touched && isUnsettledEmailInput(input)) unsettledTouched += 1;
       if (testUnfilled) unfilledCandidates.push(input);
       return;
     }
-    const value = input.value.trim();
+    const value = (rawValue !== undefined ? rawValue : input.value).trim();
     if (isEmailShaped(value)) {
       if (!emails.has(value.toLowerCase())) emails.set(value.toLowerCase(), value);
     } else if (value.length > MAX_EMAIL_LENGTH && EMAIL_PATTERN.test(value)) {
@@ -184,8 +238,8 @@ export function scanFormEmails(testUnfilled: boolean): {
 // The one email across the candidates on the page that the shopper typed into or autofilled, trimmed and
 // otherwise as typed. Inputs differing only in case or spacing (email and confirm email) count as one; two
 // different emails, such as a gift recipient's beside the shopper's, are ambiguous and read nothing.
-export function readFormEmail(): string | undefined {
-  const { emails, ambiguous } = scanFormEmails(false);
+export function readFormEmail(mpid: string | null = null): string | undefined {
+  const { emails, ambiguous } = scanFormEmails(false, mpid);
   return emails.size === 1 && !ambiguous ? emails.values().next().value : undefined;
 }
 

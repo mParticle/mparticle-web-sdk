@@ -13,11 +13,21 @@ export { pathnameMatches, pathPatternsIntersect, stripTrailingSlash };
 const settingEntriesByAccount = new Map<string, PreselectionConfigEntry[]>();
 const settingPathnameTargetsByAccount = new Map<string, PreselectionConfigEntry[]>();
 
+export const intentPathHistory: Array<{ pathname: string; since: number; seq: number }> = [];
+
+// Remembers when the shopper entered their latest visit to each entry's route, even if more than 8 later
+// routes evict that visit from intentPathHistory or an uninterrupted checkout spans more than 8 sub-routes.
+export const latestEntryVisits = new Map<string, { enteredAt: number; lastSeq: number }>();
+
 // An account with a valid preselectionConfig setting uses only its entries; otherwise it keeps
 // PRESELECTION_CONFIG. Returns why a present setting was rejected, or undefined.
 export function applyPreselectionConfigSetting(accountId: string, setting: string | undefined): string | undefined {
   settingEntriesByAccount.delete(accountId);
   settingPathnameTargetsByAccount.delete(accountId);
+  const prefix = `${accountId}:`;
+  for (const key of latestEntryVisits.keys()) {
+    if (key.startsWith(prefix)) latestEntryVisits.delete(key);
+  }
   if (!setting) {
     return undefined;
   }

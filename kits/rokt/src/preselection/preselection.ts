@@ -87,11 +87,12 @@ import {
   getCallIdentifier,
   getPreselectAttributeDefaults,
   getPreselectDefaultedMarker,
+  isBlankIdentifier,
   isWidenedTab,
   preselectVariantDetail,
   readEntryPaymentPick,
   readValueInAnyCasing,
-  recordEntryPageView,
+  recordEntryVisit,
   resolvePreselectAttributeDefault,
   skipsRememberedValues,
 } from './attributeDefaults';
@@ -187,6 +188,11 @@ function logObservedIntent(
     has_identity: hasValidIdentity(host.filteredUser),
     ...extra,
   });
+}
+
+// Whether the current page's host is allowed for an off-entry fire or cart-add mark of this entry.
+function isAllowedOffEntryHost(entry: PreselectionConfigEntry): boolean {
+  return !entry.hosts || entry.hosts.includes(window.location.hostname);
 }
 
 // A tap off its entry's route fires that entry under the same identity, email and once-per-checkout gates, and only
@@ -384,7 +390,7 @@ export function handlePreselectIntentSignal(
   if (signal.kind === 'cart' && getCartIntentEntries(host.accountId!).length === 0) return;
   recordIntentForArrival(host.accountId!, signal);
   // An add-to-cart click opens the cart page view on the shopper's later visits, as the cart attribute holding items
-  // would.
+  // would, when the current host is allowed by the cart entry.
   const mpid = getUserId(host.filteredUser);
   const cartPageViewEntry = getCartPageViewEntry(host.accountId);
   if (
@@ -392,7 +398,9 @@ export function handlePreselectIntentSignal(
     signal.adds === true &&
     mpid !== null &&
     cartPageViewEntry &&
-    isBlankOnlyEntryEligibleForHost(cartPageViewEntry)
+    (isBlankOnlyEntry(cartPageViewEntry)
+      ? isBlankOnlyEntryEligibleForHost(cartPageViewEntry)
+      : isAllowedOffEntryHost(cartPageViewEntry))
   ) {
     recordPreselectCartAdd(host.accountId!, signal.t, mpid);
   }
@@ -807,7 +815,13 @@ export function isPreselectAttributeKey(accountId: string | null | undefined, ke
     return false;
   }
 
-  return getPreselectionEntries(accountId).some((entry) => entry.attributeKeys.includes(key));
+  const lowerKey = key.toLowerCase();
+  return getPreselectionEntries(accountId).some(
+    (entry) =>
+      entry.attributeKeys.includes(key) ||
+      (entry.targetPageIdentifierAttribute !== undefined &&
+        entry.targetPageIdentifierAttribute.toLowerCase() === lowerKey),
+  );
 }
 
 export interface PendingPreselectDispatch {
@@ -1095,9 +1109,27 @@ function describeMissingEmail(
 ): EmailMissReason {
   const unreadable = whyFormEmailUnreadable(host, configEntry, emailKey, event.EventAttributes ?? {});
   if (unreadable) return unreadable;
-  const { emails, ambiguous, unfilled } = scanFormEmails(true);
+  const { emails, ambiguous, unfilled } = scanFormEmails(true, getUserId(host.filteredUser));
   if (emails.size > 1 || ambiguous) return 'multiple_emails';
   return emails.size === 1 && isHashedEmailKey(emailKey) ? 'unhashed' : (unfilled ?? 'no_field');
+}
+
+// Whether the route and privacy gates allow reading an explicit email field on a trusted change to save its
+// digest for no-op re-edit restoration. When triggers wait on this route, every one must allow reading the
+// form; otherwise the route, launcher-enablement, and host checks must pass.
+export function canReadFormEmailInput(state: PreselectState, host: PreselectHost): boolean {
+  if (host.isKitReady() && !host.isPreselectionEnabled()) return false;
+  const pathname = window.location.pathname;
+  const configEntry = findPreselectionConfig(host.accountId, pathname);
+  const emailKey = configEntry && findEmailAttributeKey(configEntry);
+  if (!emailKey) return false;
+  const triggersOnRoute = getTriggersOnRoute(state, pathname);
+  if (triggersOnRoute.length > 0) {
+    return triggersOnRoute.every(
+      (entry) => !whyFormEmailUnreadable(host, configEntry, emailKey, entry.event.EventAttributes ?? {}),
+    );
+  }
+  return !whyFormEmailUnreadable(host, configEntry, emailKey, {});
 }
 
 // The change listener's test. A dispatch queued on this route must be one the form may fill, judged with
@@ -1151,7 +1183,7 @@ function fillEmailFromForm(
   ) {
     return undefined;
   }
-  const email = readFormEmail();
+  const email = readFormEmail(getUserId(host.filteredUser));
   const value = email && hashed ? readFormEmailHash(email, getFormEmailShopper(host), host.formEmailOwner) : email;
   if (!value) {
     return undefined;
@@ -1195,7 +1227,7 @@ export function prepareFormEmailHash(
   ) {
     return false;
   }
-  const email = readFormEmail();
+  const email = readFormEmail(getUserId(host.filteredUser));
   const keep = (): boolean => {
     const current = host.getCurrentHost();
     return getFormEmailShopper(current) === shopper && readable(current);
@@ -1217,7 +1249,7 @@ export function isFormEmailHashCurrent(
   const configEntry = findPreselectionConfig(host.accountId, window.location.pathname);
   if (!configEntry || configEntry !== firedEntry) return false;
   if (whyFormEmailUnreadable(host, configEntry, emailKey)) return false;
-  const email = readFormEmail();
+  const email = readFormEmail(getUserId(host.filteredUser));
   return !!email && readFormEmailHash(email, getFormEmailShopper(host), host.formEmailOwner) === value;
 }
 
@@ -1270,6 +1302,11 @@ function describeMissingIdentity(host: PreselectHost, configEntry: PreselectionC
   };
 }
 
+// getCallIdentifier trims the target value, so a whitespace-only one names no page.
+function isBlankTargetValue(value: unknown): boolean {
+  return isEmpty(value) || isBlankIdentifier(value);
+}
+
 function getMissingRequiredAttributeKeys(
   host: PreselectHost,
   configEntry: PreselectionConfigEntry,
@@ -1282,12 +1319,24 @@ function getMissingRequiredAttributeKeys(
   // A defaulted key is resolved only where this tab fills it, so a device's skip or a plain default on a widened tab
   // still holds.
   const defaults = getPreselectAttributeDefaults(host, configEntry, attributes);
-  return configEntry.attributeKeys.filter(
+  const missing = configEntry.attributeKeys.filter(
     (key) =>
       !optionalKeys.has(key.toLowerCase()) &&
       isEmpty(readOwnValue(attributes, key)) &&
       readOwnValue(defaults, key) === undefined,
   );
+  // A missing targetPageIdentifierAttribute value prevents the call from going out, so treat it as a missing
+  // required key to requeue until the attribute arrives.
+  const targetKey = configEntry.targetPageIdentifierAttribute;
+  if (
+    targetKey !== undefined &&
+    isBlankTargetValue(readValueInAnyCasing(attributes, targetKey)) &&
+    readValueInAnyCasing(defaults, targetKey) === undefined &&
+    !missing.some((key) => key.toLowerCase() === targetKey.toLowerCase())
+  ) {
+    missing.push(targetKey);
+  }
+  return missing;
 }
 
 function collectAttributes(
@@ -1337,7 +1386,7 @@ function collectAttributes(
   if (targetKey !== undefined) {
     const targetValue = [event.EventAttributes ?? {}, host.userAttributes, livePersistedAttributes]
       .map((source) => readValueInAnyCasing(source, targetKey))
-      .find((sourceValue) => !isEmpty(sourceValue));
+      .find((sourceValue) => !isBlankTargetValue(sourceValue));
     if (targetValue !== undefined) {
       const lowerTargetKey = targetKey.toLowerCase();
       const collectedNames = Object.keys(collected).filter((name) => name.toLowerCase() === lowerTargetKey);
@@ -2014,13 +2063,12 @@ function holdOrFirePreselect(
     recordNearMissForArrival(host, pathname);
     return;
   }
-  // A replayed page view carries its own trigger time, so only a new one moves this forward.
   if (
     configEntry.alternateTargetPageIdentifiers &&
     !intentKindOf(event) &&
     !isConfiguredTriggerEvent(configEntry, event)
   ) {
-    recordEntryPageView(configEntry, triggeredAt);
+    recordEntryVisit(configEntry);
   }
 
   // Ahead of the not-ready branch on purpose: that branch persists a snapshot keyed to whoever
@@ -2153,6 +2201,14 @@ function waitForLauncher(
         : setPendingPreselect(host.accountId, pathname, configEntry.targetPageIdentifier, persistableAttributes, mpid);
       if (!wasPersisted) {
         storedDiagnostics.push(buildPreselectDiagnosticLogEntry('queued', 'persist_failed'));
+      }
+    } else if (
+      configEntry.targetPageIdentifierAttribute !== undefined &&
+      missingKeys.some((key) => key.toLowerCase() === configEntry.targetPageIdentifierAttribute!.toLowerCase())
+    ) {
+      const persisted = getPendingPreselect(host.accountId);
+      if (persisted && stripTrailingSlash(persisted.pathname) === stripTrailingSlash(pathname)) {
+        clearPendingPreselect(host.accountId);
       }
     }
   }
@@ -2422,6 +2478,7 @@ function fireCartPageView(state: PreselectState, host: PreselectHost, pathname: 
     !entry ||
     !isBlankOnlyEntryEligibleForHost(entry) ||
     state.cartPageViewPathname !== stripTrailingSlash(pathname) ||
+    !isAllowedOffEntryHost(entry) ||
     // The cart entry's own route waits for its add-to-cart click, and another entry's route is a checkout step the
     // shopper reaches after the cart, where a call made for the cart page is rarely used.
     findPreselectionConfig(host.accountId, pathname) !== undefined ||

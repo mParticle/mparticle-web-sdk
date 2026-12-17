@@ -3,8 +3,10 @@ import * as storage from '../../src/storage';
 import { isDevicePersistenceDisabled, setDevicePersistenceDisabled } from '../../src/storage';
 import {
   applyPreselectionConfigSetting,
+  canReadFormEmailInput,
   dispatchPreselect,
   isReadableFormEmailChange,
+  recordShopperInput,
 } from '../../src/preselection/preselection';
 import {
   getPendingPreselect,
@@ -572,19 +574,26 @@ describe('Rokt consent privacy mapping', () => {
     });
 
     it.each([
-      ['targeted_advertising', 'targeting'],
-      ['sale_of_data', 'sharing'],
-    ])('never reads a committed form field after a %s decline made since the last refresh', (purpose) => {
+      ['targeted_advertising', 'targeting', 'text'],
+      ['sale_of_data', 'sharing', 'text'],
+      ['targeted_advertising', 'targeting', 'email'],
+      ['sale_of_data', 'sharing', 'email'],
+    ])('never reads a committed %s form field after a %s decline made since the last refresh', (purpose, _label, type) => {
       initKit({ consentMappingSDK: mappingSetting, preselectionConfig });
       kit._preselectState.pending.push({ pathname: PATHNAME, event: { EventAttributes: {} } });
       consent[purpose] = { Consented: false };
       const input = document.createElement('input');
-      input.type = 'text';
+      input.type = type;
       const readValue = vi.fn(() => 'shopper@example.com');
       Object.defineProperty(input, 'value', { configurable: true, get: readValue });
       const event = { type: 'change', isTrusted: true, target: input } as unknown as Event;
 
-      expect(isReadableFormEmailChange(kit._preselectState, kit.buildPreselectHost(), event)).toBe(false);
+      const host = kit.buildPreselectHost();
+      const canRead = canReadFormEmailInput(kit._preselectState, host);
+      recordShopperInput(event, canRead);
+
+      expect(canRead).toBe(false);
+      expect(isReadableFormEmailChange(kit._preselectState, host, event)).toBe(false);
       expect(readValue).not.toHaveBeenCalled();
     });
 

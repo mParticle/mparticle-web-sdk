@@ -78,6 +78,7 @@ import {
   handlePreselectIntentSignal,
   handlePreselectPaymentPick,
   recordPreselectIntentPath,
+  canReadFormEmailInput,
   isReadableFormEmailChange,
   prepareFormEmailHash,
   isFormEmailHashCurrent,
@@ -1687,26 +1688,32 @@ class RoktKit implements KitInterface {
       return;
     }
 
-    // Notes which fields the shopper types into or autofills, reading no value, and retries on a committed
-    // change. A blur drops a field no change committed and marks a committed one left mid-edit. The form's own
-    // gates run before the changed field's value is read.
+    // Notes which fields the shopper types into or autofills, reading no value until the route and privacy
+    // checks allow the read, and retries on a committed change. A blur drops a field no change committed and
+    // marks a committed one left mid-edit.
     this._preselectEmailInputListener = (event: Event): void => {
       if (!this.isOwningInitCurrent(this._initStore, this._initManager, this._initRoktGen)) {
         this.disarmPreselectEmailInputListener();
         return;
       }
       this.refreshConsentPrivacy();
-      recordShopperInput(event);
-      if (event.type !== 'change') return;
+      const host = event.type === 'change' && event.isTrusted === true ? this.buildPreselectHost() : undefined;
+      const mpid = host?.filteredUser?.getMPID?.();
+      recordShopperInput(
+        event,
+        host !== undefined && canReadFormEmailInput(this._preselectState, host),
+        mpid == null ? null : String(mpid),
+      );
+      if (host === undefined) return;
       // An email the entry takes hashed retries the queue once its hash is ready, not before.
-      const hashing = prepareFormEmailHash(this._preselectState, this.buildPreselectHost(), event, () => {
+      const hashing = prepareFormEmailHash(this._preselectState, host, event, () => {
         this.refreshConsentPrivacy();
         if (this._preselectState.pending.length > 0) this.flushPendingPreselectDispatches();
       });
       if (
         !hashing &&
         this._preselectState.pending.length > 0 &&
-        isReadableFormEmailChange(this._preselectState, this.buildPreselectHost(), event)
+        isReadableFormEmailChange(this._preselectState, host, event)
       ) {
         this.flushPendingPreselectDispatches();
       }
