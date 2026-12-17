@@ -595,23 +595,27 @@ export default function Forwarders(
         return true;
     };
 
-    this.applyToForwarders = function(functionName: string, functionArgs: unknown): void {
-        if (mpInstance._Store.activeForwarders.length) {
-            mpInstance._Store.activeForwarders.forEach(function(forwarder) {
-                const forwarderFunction = (forwarder as any)[functionName];
-                if (forwarderFunction) {
-                    try {
-                        const result = (forwarder as any)[functionName](functionArgs);
-
-                        if (result) {
-                            mpInstance.Logger.verbose(result);
-                        }
-                    } catch (e) {
-                        mpInstance.Logger.verbose(e as any);
-                    }
-                }
-            });
+    const logVerbose = (result: any): void => {
+        if (result) {
+            mpInstance.Logger.verbose(result);
         }
+    };
+
+    const forEachForwarder = (fn: (forwarder: ConfiguredKit) => void): void => {
+        mpInstance._Store.activeForwarders.forEach(fn);
+    };
+
+    this.applyToForwarders = function(functionName: string, functionArgs: unknown): void {
+        forEachForwarder(function(forwarder) {
+            const forwarderFunction = (forwarder as any)[functionName];
+            if (forwarderFunction) {
+                try {
+                    logVerbose((forwarder as any)[functionName](functionArgs));
+                } catch (e) {
+                    mpInstance.Logger.verbose(e as any);
+                }
+            }
+        });
     };
 
     this.sendEventToForwarders = function(event: SDKEvent): void {
@@ -657,16 +661,16 @@ export default function Forwarders(
             mpInstance.Logger.verbose(
                 'Sending message to forwarder: ' + forwarder.name
             );
-            const result = forwarder.process(clonedEvent);
-
-            if (result) {
-                mpInstance.Logger.verbose(result);
-            }
+            logVerbose(forwarder.process(clonedEvent));
         };
 
         // Not for...of: the downleveled loop is miscompiled in cjs/esm builds.
-        mpInstance._Store.activeForwarders.forEach(function(forwarder) {
-            forwardEvent(forwarder);
+        forEachForwarder(function(forwarder) {
+            try {
+                forwardEvent(forwarder);
+            } catch (e) {
+                logKitError(mpInstance, e);
+            }
         });
     };
 
@@ -682,7 +686,7 @@ export default function Forwarders(
             return;
         }
 
-        mpInstance._Store.activeForwarders.forEach(function(forwarder) {
+        forEachForwarder(function(forwarder) {
             const forwarderFunction = (forwarder as any)[functionNameKey];
             if (
                 !forwarderFunction ||
@@ -708,9 +712,7 @@ export default function Forwarders(
                     result = forwarder.removeUserAttribute(key);
                 }
 
-                if (result) {
-                    mpInstance.Logger.verbose(result);
-                }
+                logVerbose(result);
             } catch (e) {
                 mpInstance.Logger.error(e as any);
             }
@@ -724,27 +726,26 @@ export default function Forwarders(
             kitBlocker
         );
 
-        mpInstance._Store.activeForwarders.forEach(function(forwarder) {
+        forEachForwarder(function(forwarder) {
             const filteredUserIdentities = mpInstance._Helpers.filterUserIdentities(
                 allowedUserIdentities,
                 forwarder.userIdentityFilters
             );
             if (forwarder.setUserIdentity) {
                 filteredUserIdentities.forEach(function(identity) {
-                    const result = forwarder.setUserIdentity(
-                        identity.Identity,
-                        identity.Type
+                    logVerbose(
+                        forwarder.setUserIdentity(
+                            identity.Identity,
+                            identity.Type
+                        )
                     );
-                    if (result) {
-                        mpInstance.Logger.verbose(result);
-                    }
                 });
             }
         });
     };
 
     this.setForwarderOnUserIdentified = function(user: IMParticleUser): void {
-        mpInstance._Store.activeForwarders.forEach(function(forwarder) {
+        forEachForwarder(function(forwarder) {
             let filteredUser = filteredMparticleUser(
                 user.getMPID(),
                 forwarder,
@@ -752,10 +753,7 @@ export default function Forwarders(
                 kitBlocker
             );
             if (forwarder.onUserIdentified) {
-                let result = forwarder.onUserIdentified(filteredUser);
-                if (result) {
-                    mpInstance.Logger.verbose(result);
-                }
+                logVerbose(forwarder.onUserIdentified(filteredUser));
             }
         });
     };
@@ -770,7 +768,7 @@ export default function Forwarders(
             return;
         }
 
-        mpInstance._Store.activeForwarders.forEach(function(forwarder) {
+        forEachForwarder(function(forwarder) {
             const onIdentityComplete = forwarder[kitMethodName];
 
             if (!onIdentityComplete) {
@@ -784,15 +782,13 @@ export default function Forwarders(
                 kitBlocker
             );
 
-            const result = onIdentityComplete.call(
-                forwarder,
-                filteredUser,
-                filteredUser.getUserIdentities()
+            logVerbose(
+                onIdentityComplete.call(
+                    forwarder,
+                    filteredUser,
+                    filteredUser.getUserIdentities()
+                )
             );
-
-            if (result) {
-                mpInstance.Logger.verbose(result);
-            }
         });
     };
 
@@ -1040,32 +1036,37 @@ export default function Forwarders(
         }
     };
 
-    this.sendSingleForwardingStatsToServer = async (
+    this.sendSingleForwardingStatsToServer = (
         forwardingStatsData: IForwardingStatsData
     ): Promise<void> => {
-        // https://go.mparticle.com/work/SQDSDKS-6568
-        const fetchPayload = {
-            method: 'post',
-            body: JSON.stringify(forwardingStatsData),
-            headers: {
-                Accept: 'text/plain;charset=UTF-8',
-                'Content-Type': 'text/plain;charset=UTF-8',
-            },
-        };
+        try {
+            // https://go.mparticle.com/work/SQDSDKS-6568
+            const fetchPayload = {
+                method: 'post',
+                body: JSON.stringify(forwardingStatsData),
+                headers: {
+                    Accept: 'text/plain;charset=UTF-8',
+                    'Content-Type': 'text/plain;charset=UTF-8',
+                },
+            };
 
-        const response = await this.forwarderStatsUploader.upload(fetchPayload);
+            return Promise.resolve(
+                this.forwarderStatsUploader.upload(fetchPayload)
+            ).then(response => {
+                // This is a fire and forget, so we only need to log the response based on the code, and not return any response body
+                const message =
+                    response.status === 202
+                        ? // https://go.mparticle.com/work/SQDSDKS-6670
+                          'Successfully sent forwarding stats to mParticle Servers'
+                        : 'Issue with forwarding stats to mParticle Servers, received HTTP Code of ' +
+                          response.statusText;
 
-        let message;
-        // This is a fire and forget, so we only need to log the response based on the code, and not return any response body
-        if (response.status === 202) {
-            // https://go.mparticle.com/work/SQDSDKS-6670
-            message = 'Successfully sent forwarding stats to mParticle Servers';
-        } else {
-            message =
-                'Issue with forwarding stats to mParticle Servers, received HTTP Code of ' +
-                response.statusText;
+                if (mpInstance && mpInstance.Logger) {
+                    mpInstance.Logger.verbose(message);
+                }
+            });
+        } catch (e) {
+            return Promise.reject(e);
         }
-
-        mpInstance?.Logger?.verbose(message);
     };
 }

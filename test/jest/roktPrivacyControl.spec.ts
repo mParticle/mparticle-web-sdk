@@ -9,6 +9,7 @@ describe('Rokt Ads page privacy control', () => {
 
     afterEach(() => {
         delete (window as any)[WIN_PAGE_PRIVACY_KEY];
+        delete (window as any).__mpRoktDefaultPrivacy__;
     });
 
     it('keeps existing defaults without a setter call', () => {
@@ -200,4 +201,91 @@ describe('Rokt Ads page privacy control', () => {
             expect(manager.isCheckoutIntentSuppressed()).toBe(true);
         }
     );
+
+    it('leaves queued Rokt.setPrivacyControl entries untouched for named instances', () => {
+        const named = new RoktManager('named');
+        const defaultManager = new RoktManager(Constants.DefaultInstance);
+        const namedConsent = noFlags();
+        const defaultConsent = noFlags();
+        const queued = jest.fn();
+        const readyQueue: any[] = [
+            ['Rokt.setPrivacyControl', { noFunctional: true }],
+            queued,
+            ['Rokt.setPrivacyControl', { noTargeting: true }],
+        ];
+
+        named._bindCookieConsentManager(namedConsent, readyQueue);
+        expect(namedConsent.getNoFunctional()).toBe(false);
+        expect(namedConsent.getNoTargeting()).toBe(false);
+        expect(readyQueue).toHaveLength(3);
+
+        defaultManager._bindCookieConsentManager(defaultConsent, readyQueue);
+        expect(defaultConsent.getNoFunctional()).toBe(true);
+        expect(defaultConsent.getNoTargeting()).toBe(true);
+        expect(readyQueue).toEqual([queued]);
+
+        const lateNamed = new RoktManager('late-named');
+        const lateConsent = noFlags();
+        lateNamed._bindCookieConsentManager(lateConsent, readyQueue);
+        expect(lateConsent.getNoFunctional()).toBe(true);
+        expect(lateConsent.getNoTargeting()).toBe(true);
+    });
+
+    it('propagates post-load default setPrivacyControl to initialized named instances', () => {
+        const defaultManager = new RoktManager(Constants.DefaultInstance);
+        const named = new RoktManager('only-named');
+        const namedConsent = noFlags();
+        named._bindCookieConsentManager(namedConsent);
+
+        const prevMParticle = (window as any).mParticle;
+        (window as any).mParticle = {
+            _instances: {
+                [Constants.DefaultInstance]: { _RoktManager: defaultManager },
+                'only-named': { _RoktManager: named },
+            },
+        };
+        try {
+            defaultManager.setPrivacyControl({ noTargeting: true });
+            expect(namedConsent.getNoTargeting()).toBe(true);
+
+            defaultManager.setPrivacyControl({ noTargeting: false });
+            expect(namedConsent.getNoTargeting()).toBe(false);
+
+            // An explicit opt-out set on the named instance is not cleared by
+            // a default-instance update that sets the flag to false.
+            named.setPrivacyControl({ noTargeting: true });
+            defaultManager.setPrivacyControl({ noTargeting: false });
+            expect(namedConsent.getNoTargeting()).toBe(true);
+        } finally {
+            if (prevMParticle === undefined) {
+                delete (window as any).mParticle;
+            } else {
+                (window as any).mParticle = prevMParticle;
+            }
+        }
+    });
+
+    it('inherits restrictions from the older default-instance privacy entry when default cache is absent', () => {
+        (window as any)[WIN_PAGE_PRIVACY_KEY] = {
+            [Constants.DefaultInstance]: {
+                noFunctional: true,
+                noTargeting: true,
+            },
+        };
+        expect((window as any).__mpRoktDefaultPrivacy__).toBeUndefined();
+
+        const named = new RoktManager('legacy-fallback-named');
+        const namedConsent = noFlags();
+        named._bindCookieConsentManager(namedConsent);
+
+        expect(namedConsent.getNoFunctional()).toBe(true);
+        expect(namedConsent.getNoTargeting()).toBe(true);
+        expect(namedConsent.getDoNotShareOrSell()).toBe(false);
+        expect(named.hasPageTargetingOptOut()).toBe(true);
+
+        named.setPrivacyControl({ doNotShareOrSell: true });
+        expect(namedConsent.getNoFunctional()).toBe(true);
+        expect(namedConsent.getNoTargeting()).toBe(true);
+        expect(namedConsent.getDoNotShareOrSell()).toBe(true);
+    });
 });

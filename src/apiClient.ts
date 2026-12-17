@@ -104,36 +104,56 @@ export default function APIClient(
         });
     };
 
+    const isDelayed = (s: typeof mpInstance._Store, t: number): boolean =>
+        mpInstance._Helpers.isDelayedByIntegration(
+            mpInstance._preInit.integrationDelays,
+            s.integrationDelayTimeoutStart,
+            t
+        );
+
+    const forwardEventToKits = (event: SDKEvent, markSent?: boolean): void => {
+        if (
+            event.AlreadySentToForwarders ||
+            (!markSent &&
+                event.EventName ===
+                    String(Types.MessageType.AppStateTransition))
+        ) {
+            return;
+        }
+        let forwarderEvent: SDKEvent | null = event;
+        try {
+            if (kitBlocker && kitBlocker.kitBlockingEnabled) {
+                forwarderEvent = kitBlocker.createBlockedEvent(event);
+            }
+            if (forwarderEvent) {
+                if (markSent) {
+                    event.AlreadySentToForwarders = true;
+                }
+                mpInstance._Forwarders.sendEventToForwarders(forwarderEvent);
+            }
+        } finally {
+            if (forwarderEvent && forwarderEvent !== event) {
+                clearPrivateForwardingRuleAttributes(forwarderEvent);
+            }
+            clearPrivateForwardingRuleAttributes(event);
+        }
+    };
+
     // When noFunctional is set and there are no identities passed, the SDK will not fully initialize.
     // In this case, there will be no MPID, but we still want kits to initialize and forward the event to kits.
     // The original event is queued for the MP server upload path so it can be sent once an MPID is returned.
     // Returns true if the event was handled by this path (caller should return early).
     const handleNoFunctionalPreMpidEvent = (event: SDKEvent, mpid: string | undefined): boolean => {
-        const noFunctionalWithoutId = isNoFunctionalWithoutId(mpInstance);
-
-        if (!noFunctionalWithoutId || mpid || !mpInstance._Store.configurationLoaded || mpInstance._Store.requireDelay) {
+        const store = mpInstance._Store;
+        if (!isNoFunctionalWithoutId(mpInstance) || mpid || !store.configurationLoaded || store.requireDelay) {
             return false;
         }
 
-        let forwarderEvent = event;
-        if (kitBlocker && kitBlocker.kitBlockingEnabled) {
-            forwarderEvent = kitBlocker.createBlockedEvent(event);
-        }
-        if (forwarderEvent) {
-            try {
-                mpInstance._Forwarders.sendEventToForwarders(forwarderEvent);
-                event.AlreadySentToForwarders = true;
-            } finally {
-                clearPrivateForwardingRuleAttributes(forwarderEvent);
-                clearPrivateForwardingRuleAttributes(event);
-            }
-        } else {
-            clearPrivateForwardingRuleAttributes(event);
-        }
+        forwardEventToKits(event, true);
         mpInstance.Logger.verbose(
             'noFunctional event forwarded to kits and queued for MP server upload when MPID is available.'
         );
-        mpInstance._Store.eventQueue.push(event);
+        store.eventQueue.push(event);
 
         return true;
     };
@@ -160,11 +180,7 @@ export default function APIClient(
         }
         const store = mpInstance._Store;
         const now = Date.now();
-        store.requireDelay = mpInstance._Helpers.isDelayedByIntegration(
-            mpInstance._preInit.integrationDelays,
-            store.integrationDelayTimeoutStart,
-            now
-        );
+        store.requireDelay = isDelayed(store, now);
 
         if (!options.shouldUploadEvent) {
             eventsWithoutServerUpload.add(event);
@@ -202,7 +218,23 @@ export default function APIClient(
                     // If config is still loading, initialization and the
                     // identity response will handle the queue.
                     if (mpInstance._Store === store && store.configurationLoaded) {
-                        self.processQueuedEvents();
+                        const delayedUser = mpInstance.Identity.getCurrentUser();
+                        const canIdle = () =>
+                            mpInstance._Store === store &&
+                            store.isEnabled !== false &&
+                            isNoFunctionalWithoutId(mpInstance);
+                        if (delayedUser && delayedUser.getMPID()) {
+                            self.processQueuedEvents();
+                        } else if (
+                            store.eventQueue.length &&
+                            canIdle() &&
+                            !(store.requireDelay = isDelayed(store, Date.now()))
+                        ) {
+                            const queued = store.eventQueue.slice();
+                            for (let i = 0; i < queued.length && canIdle(); i++) {
+                                forwardEventToKits(queued[i], true);
+                            }
+                        }
                     }
                 }, remaining);
             }
@@ -224,29 +256,7 @@ export default function APIClient(
         }
 
         // https://go.mparticle.com/work/SQDSDKS-6935
-        // While Event Name is 'usually' a string, there are some cases where it is a number
-        // in that it could be a type of MessageType Enum
-        if (event.EventName !== String(Types.MessageType.AppStateTransition)) {
-            const originalEvent = event;
-            try {
-                if (kitBlocker && kitBlocker.kitBlockingEnabled) {
-                    event = kitBlocker.createBlockedEvent(event);
-                }
-
-                // We need to check event again, because kitblocking
-                // can nullify the event.
-                // Skip if forwarders were already called in the noFunctional pre-MPID path
-                // to prevent double-sending when the event queue is later flushed.
-                if (event && !event.AlreadySentToForwarders) {
-                    mpInstance._Forwarders.sendEventToForwarders(event);
-                }
-            } finally {
-                if (event) {
-                    clearPrivateForwardingRuleAttributes(event);
-                }
-                clearPrivateForwardingRuleAttributes(originalEvent);
-            }
-        }
+        forwardEventToKits(event);
     };
 
     this.sendBatchForwardingStatsToServer = function(forwardingStatsData, xhr) {

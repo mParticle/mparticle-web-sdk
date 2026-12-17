@@ -14,6 +14,7 @@ import {
     obfuscateDevData,
     getErrorMessage,
     hasOwnProp,
+    isObject,
 } from "./utils";
 import { SDKIdentityApi } from "./identity.interfaces";
 import { SDKLoggerApi } from "./sdkRuntimeModels";
@@ -55,10 +56,10 @@ function isNeverSavedToProfile(key: string): boolean {
 // a field, so RoktManager's generated declarations stay the same.
 const olderKitCartAttributes = new WeakMap<object, string>();
 
-function isListOf(value: unknown, isItem: (item: string) => boolean, canBeEmpty = false): boolean {
+function isListOf(value: unknown, isItem: (item: string) => boolean, canBeEmpty?: boolean): boolean {
     return (
         Array.isArray(value) &&
-        (canBeEmpty || value.length > 0) &&
+        (!!canBeEmpty || value.length > 0) &&
         value.every(item => typeof item === 'string' && isItem(item))
     );
 }
@@ -89,12 +90,12 @@ const OLDER_KIT_ENTRY_RULES: Dictionary<(value: unknown, entry: Dictionary<unkno
     cartIntent: isBoolean,
     hosts: value => isListOf(value, host => isNotEmpty(host) && host === host.toLowerCase()),
     // The older kit drops a value it cannot use here, and does not reject the entry for it.
-    cartUserAttribute: () => true,
+    cartUserAttribute: isAnyString,
 };
 const OLDER_KIT_REQUIRED_ENTRY_FIELDS = ['pathname', 'targetPageIdentifier', 'attributeKeys'];
 
 function isEntryTheOlderKitAccepts(entry: Dictionary<unknown>, accountId: string): boolean {
-    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+    if (!isObject(entry)) {
         return false;
     }
     const fields = Object.keys(entry);
@@ -102,7 +103,7 @@ function isEntryTheOlderKitAccepts(entry: Dictionary<unknown>, accountId: string
         OLDER_KIT_REQUIRED_ENTRY_FIELDS.every(field => fields.indexOf(field) !== -1) &&
         fields.every(
             field =>
-                Object.prototype.hasOwnProperty.call(OLDER_KIT_ENTRY_RULES, field) &&
+                hasOwnProp(OLDER_KIT_ENTRY_RULES, field) &&
                 OLDER_KIT_ENTRY_RULES[field](entry[field], entry, accountId)
         )
     );
@@ -150,7 +151,7 @@ function isReadFromProfileByKit(
     if (!kit) {
         return false;
     }
-    if (typeof kit.isProfileKeptAttribute !== 'function') {
+    if (!isFunction(kit.isProfileKeptAttribute)) {
         return olderKitCartAttribute !== undefined && name.toLowerCase() === olderKitCartAttribute;
     }
     try {
@@ -168,7 +169,8 @@ function isReadFromProfileByKit(
 // method, so it stays out of RoktManager's generated declarations.
 function buildMappingLookup(placementAttributesMapping: Dictionary<string>[]): Dictionary<string> {
     const mappingLookup: Dictionary<string> = Object.create(null);
-    for (const mapping of placementAttributesMapping) {
+    for (let i = 0; i < placementAttributesMapping.length; i++) {
+        const mapping = placementAttributesMapping[i];
         mappingLookup[mapping.map] = mapping.value;
     }
     return mappingLookup;
@@ -308,27 +310,94 @@ const ON_SHOPPABLE_ADS_READY_METHOD = 'onShoppableAdsReady'
 // manager must keep an opt-out made earlier on the page. A page load clears them.
 /** @internal */
 export const WIN_PAGE_PRIVACY_KEY = '__mpRoktPagePrivacy__';
+const WIN_DEFAULT_PRIVACY_KEY = '__mpRoktDefaultPrivacy__';
+const DEFAULT_INSTANCE = Constants.DefaultInstance;
+const PRIVACY_KEYS: ReadonlyArray<keyof IRoktPrivacyControl> = [
+    'noFunctional',
+    'noTargeting',
+    'doNotShareOrSell',
+];
+
+function effectivePageFlags(
+    instanceName: string | undefined
+): IRoktPrivacyControl | undefined {
+    const own = pagePrivacyFlags(instanceName, false);
+    const inh =
+        instanceName && instanceName !== DEFAULT_INSTANCE
+            ? pagePrivacyFlags(undefined, false, true) ||
+              pagePrivacyFlags(DEFAULT_INSTANCE, false)
+            : undefined;
+    if (!own || !inh) {
+        return own || inh;
+    }
+    const merged: IRoktPrivacyControl = {};
+    for (let i = 0; i < PRIVACY_KEYS.length; i++) {
+        const k = PRIVACY_KEYS[i];
+        merged[k] = own[k] === true || inh[k] === true;
+    }
+    return merged;
+}
+
+function writePagePrivacyFlags(
+    instanceName: string | undefined,
+    control: IRoktPrivacyControl,
+    isDefault?: boolean
+): IRoktPrivacyControl | undefined {
+    if (!isObject(control)) {
+        return undefined;
+    }
+    let flags: IRoktPrivacyControl | undefined;
+    for (let i = 0; i < PRIVACY_KEYS.length; i++) {
+        const key = PRIVACY_KEYS[i];
+        if (hasOwnProp(control, key)) {
+            const value = control[key];
+            if (typeof value === 'boolean') {
+                flags = flags || pagePrivacyFlags(instanceName, true, isDefault);
+                flags[key] = value;
+            }
+        }
+    }
+    return flags;
+}
+
+function syncPrivacyFlags(
+    mgr: RoktManager,
+    fallback?: IRoktPrivacyControl
+): void {
+    const eff = effectivePageFlags((mgr as any).instanceName) || fallback;
+    const cm = (mgr as any).cookieConsentManager;
+    if (eff && cm) {
+        cm.setPageFlags(eff);
+    }
+    if (mgr.isCheckoutIntentSuppressed()) {
+        mgr.discardCheckoutIntents();
+    }
+}
 
 function pagePrivacyFlags(
     instanceName: string | undefined,
-    create: boolean
+    create: boolean,
+    isDefault?: boolean
 ): IRoktPrivacyControl | undefined {
     if (typeof window === 'undefined') {
         return create ? {} : undefined;
     }
-    const win = window as unknown as Record<string, Record<string, IRoktPrivacyControl>>;
+    const win = window as unknown as Record<string, any>;
+    const slot = isDefault ? WIN_DEFAULT_PRIVACY_KEY : WIN_PAGE_PRIVACY_KEY;
+    const root = win[slot] || (create ? (win[slot] = {}) : undefined);
+    if (!root || isDefault) {
+        return root;
+    }
     const key = instanceName || '';
-    if (!win[WIN_PAGE_PRIVACY_KEY]) {
-        if (!create) {
-            return undefined;
-        }
-        win[WIN_PAGE_PRIVACY_KEY] = {};
+    return root[key] || (create ? (root[key] = {}) : undefined);
+}
+
+function stopRouteWatch(mgr: RoktManager): void {
+    const stop = mgr['stopRouteChangeWatch'];
+    if (stop) {
+        stop();
+        mgr['stopRouteChangeWatch'] = null;
     }
-    const byInstance = win[WIN_PAGE_PRIVACY_KEY];
-    if (!byInstance[key] && create) {
-        byInstance[key] = {};
-    }
-    return byInstance[key];
 }
 
 const noop = (): void => {};
@@ -457,9 +526,9 @@ export default class RoktManager {
 
     /** @internal */
     public _isOptedOut(): boolean {
-        return Boolean(
+        return !!(
             (this._s.s && this._s.s.isEnabled === false) ||
-                (this.store && this.store.isEnabled === false)
+            (this.store && this.store.isEnabled === false)
         );
     }
 
@@ -494,10 +563,7 @@ export default class RoktManager {
         this.kit = null;
         this.initialized = false;
         this.isShoppableAdsLoaded = false;
-        if (this.stopRouteChangeWatch) {
-            this.stopRouteChangeWatch();
-            this.stopRouteChangeWatch = null;
-        }
+        stopRouteWatch(this);
         notifyKit(prevKit, 'onDetach', this.logger);
     }
 
@@ -508,31 +574,34 @@ export default class RoktManager {
      * next call. Pass the same flags in launcherOptions on the next page load.
      */
     public setPrivacyControl(control: IRoktPrivacyControl): void {
-        if (!control || typeof control !== 'object' || Array.isArray(control)) {
+        const pageFlags = writePagePrivacyFlags(this.instanceName, control);
+        if (!pageFlags) {
             return;
         }
-        let hasUpdate = false;
-        let pageFlags: IRoktPrivacyControl | undefined;
-        for (const key of ['noFunctional', 'noTargeting', 'doNotShareOrSell'] as const) {
-            if (hasOwnProp(control, key)) {
-                const value = control[key];
-                if (typeof value === 'boolean') {
-                    pageFlags = pageFlags || pagePrivacyFlags(this.instanceName, true);
-                    pageFlags[key] = value;
-                    hasUpdate = true;
+        syncPrivacyFlags(this, pageFlags);
+        if (
+            this.instanceName === DEFAULT_INSTANCE &&
+            typeof window !== 'undefined'
+        ) {
+            writePagePrivacyFlags(undefined, pageFlags, true);
+            const mp = (window as {
+                mParticle?: {
+                    _instances?: Dictionary<{ _RoktManager?: RoktManager }>;
+                };
+            }).mParticle;
+            const instances = mp && mp._instances;
+            for (const name in instances) {
+                if (
+                    hasOwnProp(instances, name) &&
+                    name !== DEFAULT_INSTANCE
+                ) {
+                    const mgr =
+                        instances[name] && instances[name]._RoktManager;
+                    if (mgr && mgr !== this && mgr.cookieConsentManager) {
+                        syncPrivacyFlags(mgr);
+                    }
                 }
             }
-        }
-        if (!hasUpdate) {
-            return;
-        }
-        // The consent manager's change listener applies the change to storage,
-        // identity and the $NoTargeting attribute.
-        if (this.cookieConsentManager) {
-            this.cookieConsentManager.setPageFlags(pageFlags);
-        }
-        if (this.isCheckoutIntentSuppressed()) {
-            this.discardCheckoutIntents();
         }
     }
 
@@ -548,19 +617,19 @@ export default class RoktManager {
         }
         // Calls queued before load take effect before the initial identify and
         // cookie sync, not when the rest of the ready queue drains.
-        for (let i = 0; i < readyQueue.length; i++) {
-            const item = readyQueue[i];
-            if (Array.isArray(item) && item[0] === 'Rokt.setPrivacyControl') {
-                this.setPrivacyControl(item[1]);
-                readyQueue.splice(i--, 1);
+        if (
+            !this.instanceName ||
+            this.instanceName === DEFAULT_INSTANCE
+        ) {
+            for (let i = 0; i < readyQueue.length; i++) {
+                const item = readyQueue[i];
+                if (Array.isArray(item) && item[0] === 'Rokt.setPrivacyControl') {
+                    this.setPrivacyControl(item[1]);
+                    readyQueue.splice(i--, 1);
+                }
             }
         }
-        // Page flags set earlier on this page carry over a re-initialization
-        // and a re-executed bundle.
-        const pageFlags = pagePrivacyFlags(this.instanceName, false);
-        if (pageFlags) {
-            manager.setPageFlags(pageFlags);
-        }
+        syncPrivacyFlags(this);
     }
 
     /**
@@ -728,18 +797,12 @@ export default class RoktManager {
     // way: the auto page view fires once per page load, so a re-init emits none.
     private watchRouteChanges(): void {
         if (!this.kit || !isFunction(this.kit.onRouteChange)) {
-            if (this.stopRouteChangeWatch) {
-                this.stopRouteChangeWatch();
-                this.stopRouteChangeWatch = null;
-            }
+            stopRouteWatch(this);
             return;
         }
 
         if (this.isAutoLogPageViewEnabled()) {
-            if (this.stopRouteChangeWatch) {
-                this.stopRouteChangeWatch();
-                this.stopRouteChangeWatch = null;
-            }
+            stopRouteWatch(this);
         } else if (!this.stopRouteChangeWatch) {
             this.stopRouteChangeWatch = subscribeToRouteChange(
                 `rokt:${this.instanceName}`,
@@ -799,9 +862,9 @@ export default class RoktManager {
         ) {
             return true;
         }
-        const pageFlags = pagePrivacyFlags(this.instanceName, false);
-        return Boolean(this.launcherOptions && this.launcherOptions.noFunctional) ||
-            Boolean(pageFlags && pageFlags.noFunctional === true) ||
+        const pageFlags = effectivePageFlags(this.instanceName);
+        return !!(this.launcherOptions && this.launcherOptions.noFunctional) ||
+            (!!pageFlags && pageFlags.noFunctional === true) ||
             this.hasTargetingOptOut();
     }
 
@@ -811,7 +874,7 @@ export default class RoktManager {
      * click logging.
      */
     public hasPageTargetingOptOut(): boolean {
-        const pageFlags = pagePrivacyFlags(this.instanceName, false);
+        const pageFlags = effectivePageFlags(this.instanceName);
         return !!pageFlags &&
             (pageFlags.noTargeting === true || pageFlags.doNotShareOrSell === true);
     }
@@ -894,7 +957,7 @@ export default class RoktManager {
     // attributes a filter may have removed, from ones logged by hand.
     public isAutoLogPageViewEnabled(): boolean {
         const flags = this.store && this.store.SDKConfig && this.store.SDKConfig.flags;
-        return Boolean(flags && flags[Constants.FeatureFlags.AutoLogPageView] === true);
+        return !!(flags && flags[Constants.FeatureFlags.AutoLogPageView] === true);
     }
 
     /**
@@ -924,7 +987,7 @@ export default class RoktManager {
 
             // A first visit has no MPID until its start-up identify returns, and a selection sent
             // before then carries none, so only a user with no MPID waits for an identity request.
-            const identityInFlight = Boolean(this.store && this.store.identityCallInFlight);
+            const identityInFlight = !!(this.store && this.store.identityCallInFlight);
             const activeUser = identityInFlight ? this.identityService.getCurrentUser() : null;
             const awaitingFirstMPID = identityInFlight && !(activeUser && activeUser.getMPID());
             if (!this.isReady() || awaitingFirstMPID) {
@@ -946,7 +1009,7 @@ export default class RoktManager {
             const sandboxValue = (attributes && attributes.sandbox) || null;
             const mappedAttributes = this.mapPlacementAttributes(attributes, this.placementAttributesMapping);
             if (this.logger && this.logger.isVerbose()) {
-                const isDev = Boolean(this.store && this.store.SDKConfig && this.store.SDKConfig.isDevelopmentMode);
+                const isDev = !!(this.store && this.store.SDKConfig && this.store.SDKConfig.isDevelopmentMode);
                 const attributesToLog = obfuscateDevData(attributes, isDev);
                 this.logger.verbose(`mParticle.Rokt selectPlacements called with attributes:\n${JSON.stringify(attributesToLog, null, 2)}`);
             }
@@ -976,24 +1039,8 @@ export default class RoktManager {
             const hashedEmailChanged = this.hasIdentityChanged(currentHashedEmail, newHashedEmail);
 
             const newIdentities: UserIdentities = {};
-            if (emailChanged) {
-                newIdentities.email = newEmail;
-                if (newEmail) {
-                    const msg = 'Email mismatch detected. Current email differs from email passed to selectPlacements call. Proceeding to call identify with email from selectPlacements call. Please verify your implementation.';
-                    this.logger.warning(msg);
-                    if (this.errorReporter) {
-                        this.errorReporter.report({
-                            message: msg,
-                            code: ErrorCodes.IDENTITY_MISMATCH,
-                            severity: WSDKErrorSeverity.WARNING,
-                        });
-                    }
-                }
-            }
-
-            if (hashedEmailChanged) {
-                newIdentities[this.mappedEmailShaIdentityType] = newHashedEmail;
-                const msg = 'emailsha256 mismatch detected. Current mParticle hashedEmail differs from hashedEmail passed to selectPlacements call. Proceeding to call identify with hashedEmail from selectPlacements call. Please verify your implementation.';
+            const warnMismatch = (label: string, currentLabel: string, field: string): void => {
+                const msg = `${label} mismatch detected. Current ${currentLabel} differs from ${field} passed to selectPlacements call. Proceeding to call identify with ${field} from selectPlacements call. Please verify your implementation.`;
                 this.logger.warning(msg);
                 if (this.errorReporter) {
                     this.errorReporter.report({
@@ -1002,6 +1049,17 @@ export default class RoktManager {
                         severity: WSDKErrorSeverity.WARNING,
                     });
                 }
+            };
+            if (emailChanged) {
+                newIdentities.email = newEmail;
+                if (newEmail) {
+                    warnMismatch('Email', 'email', 'email');
+                }
+            }
+
+            if (hashedEmailChanged) {
+                newIdentities[this.mappedEmailShaIdentityType] = newHashedEmail;
+                warnMismatch('emailsha256', 'mParticle hashedEmail', 'hashedEmail');
             }
             
             const userAttributes = this.toUserAttributes(attributes, this.placementAttributesMapping);
@@ -1052,12 +1110,16 @@ export default class RoktManager {
             const timeOnSite = this.store && this.store.getTimeOnSite ? this.store.getTimeOnSite() : undefined;
             const totalTimeOnSite = this.store && this.store.getTotalTimeOnSite ? this.store.getTotalTimeOnSite() : undefined;
 
-            const enrichedAttributes: RoktAttributes = {
-                ...mappedAttributes,
-                ...(sandboxValue !== null ? { sandbox: sandboxValue } : {}),
-                ...(timeOnSite ? { active_time_on_site_ms: timeOnSite } : {}),
-                ...(totalTimeOnSite ? { total_time_on_site_ms: totalTimeOnSite } : {}),
-            };
+            const enrichedAttributes: RoktAttributes = { ...mappedAttributes };
+            if (sandboxValue !== null) {
+                enrichedAttributes.sandbox = sandboxValue;
+            }
+            if (timeOnSite) {
+                enrichedAttributes.active_time_on_site_ms = timeOnSite;
+            }
+            if (totalTimeOnSite) {
+                enrichedAttributes.total_time_on_site_ms = totalTimeOnSite;
+            }
 
             // Propagate email from current user identities if not already in attributes
             if (!enrichedAttributes.email) {
@@ -1318,7 +1380,7 @@ export default class RoktManager {
 
     public isReady(): boolean {
         // The Rokt Manager is ready when a kit is attached and has a launcher
-        return Boolean(this.kit && this.kit.launcher);
+        return !!(this.kit && this.kit.launcher);
     }
 
     // The attributes to save to the user's profile, under their mapped names. Where several passed
@@ -1335,7 +1397,7 @@ export default class RoktManager {
 
         const passedKeyByMappedKey: Dictionary<string> = Object.create(null);
         for (const key in attributes) {
-            if (Object.prototype.hasOwnProperty.call(attributes, key)) {
+            if (hasOwnProp(attributes, key)) {
                 passedKeyByMappedKey[mappingLookup[key] || key] = key;
             }
         }
@@ -1390,7 +1452,7 @@ export default class RoktManager {
         const userIdentities = getUserIdentitiesMap(user);
         return Object.keys(identities).some((identityType) => {
             const userValue = userIdentities[identityType];
-            return Boolean(userValue) && userValue !== identities[identityType];
+            return !!userValue && userValue !== identities[identityType];
         });
     }
 
@@ -1399,7 +1461,7 @@ export default class RoktManager {
 
         const mappedAttributes: RoktAttributes = {};
         for (const key in attributes) {
-            if (attributes.hasOwnProperty(key)) {
+            if (hasOwnProp(attributes, key)) {
                 const newKey = mappingLookup[key] || key;
                 mappedAttributes[newKey] = attributes[key];
             }
@@ -1439,7 +1501,7 @@ export default class RoktManager {
             }
 
             if (this.logger && this.logger.isVerbose()) {
-                const isDev = Boolean(this.store && this.store.SDKConfig && this.store.SDKConfig.isDevelopmentMode);
+                const isDev = !!(this.store && this.store.SDKConfig && this.store.SDKConfig.isDevelopmentMode);
                 const payloadToLog = obfuscateDevData(message.payload, isDev);
                 this.logger.verbose(`RoktManager: Processing queued message: ${message.methodName} with payload: ${JSON.stringify(payloadToLog)}`);
             }
@@ -1530,6 +1592,6 @@ export default class RoktManager {
      * @returns {boolean} True if the identity has changed (new value exists and differs from current), false otherwise
      */
     private hasIdentityChanged(currentValue: string | undefined, newValue: string | undefined): boolean {
-        return Boolean(newValue && currentValue !== newValue);
+        return !!(newValue && currentValue !== newValue);
     }
 }

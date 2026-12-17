@@ -87,6 +87,98 @@ describe('APIClient integration delay timeout', () => {
         expect(instance._Store.eventQueue).toEqual([]);
     });
 
+    it('forwards queued events on deadline when noFunctional has no MPID', () => {
+        getCurrentUser.mockReturnValue(null);
+        instance._Store.activeForwarders = [{} as any];
+        instance._CookieConsentManager = {
+            getNoFunctional: () => true,
+        } as any;
+        client.sendEventToServer(event);
+
+        expect(instance._Store.eventQueue).toEqual([event]);
+        expect(instance._Forwarders.sendEventToForwarders).not.toHaveBeenCalled();
+
+        jest.advanceTimersByTime(delay);
+
+        expect(instance._Forwarders.sendEventToForwarders).toHaveBeenCalledTimes(1);
+        expect(instance._Forwarders.sendEventToForwarders).toHaveBeenCalledWith(event);
+        expect(event.AlreadySentToForwarders).toBe(true);
+        expect(instance._Store.eventQueue).toEqual([event]);
+        expect(upload).not.toHaveBeenCalled();
+
+        // When an MPID arrives later, the queued event uploads without re-forwarding.
+        getCurrentUser.mockReturnValue(user);
+        client.processQueuedEvents();
+
+        expect(upload).toHaveBeenCalledTimes(1);
+        expect(upload).toHaveBeenCalledWith(event);
+        expect(instance._Forwarders.sendEventToForwarders).toHaveBeenCalledTimes(1);
+        expect(instance._Store.eventQueue).toEqual([]);
+    });
+
+    it('isolates per-forwarder errors during idle dispatch and does not replay restricted events after login', () => {
+        getCurrentUser.mockReturnValue(null);
+        instance._Forwarders = new Forwarders(instance, null);
+        instance.Logger.error = jest.fn();
+        instance._CookieConsentManager = {
+            getNoFunctional: () => true,
+        } as any;
+        const flakyProcess = jest.fn(() => {
+            throw new Error('kit failure');
+        });
+        const okProcess = jest.fn();
+        instance._Store.activeForwarders = [
+            {
+                name: 'FlakyKit',
+                id: 99,
+                eventTypeFilters: [],
+                eventNameFilters: [],
+                attributeFilters: [],
+                userIdentityFilters: [],
+                userAttributeFilters: [],
+                process: flakyProcess,
+            } as any,
+            {
+                name: 'OkKit',
+                id: 98,
+                eventTypeFilters: [],
+                eventNameFilters: [],
+                attributeFilters: [],
+                userIdentityFilters: [],
+                userAttributeFilters: [],
+                process: okProcess,
+            } as any,
+        ];
+
+        client.sendEventToServer(event);
+        jest.advanceTimersByTime(delay);
+
+        expect(flakyProcess).toHaveBeenCalledTimes(1);
+        expect(okProcess).toHaveBeenCalledTimes(1);
+        expect(event.AlreadySentToForwarders).toBe(true);
+
+        const loginOnlyProcess = jest.fn();
+        instance._Store.activeForwarders.push({
+            name: 'LoginOnlyKit',
+            id: 100,
+            eventTypeFilters: [],
+            eventNameFilters: [],
+            attributeFilters: [],
+            userIdentityFilters: [],
+            userAttributeFilters: [],
+            process: loginOnlyProcess,
+        } as any);
+
+        getCurrentUser.mockReturnValue(user);
+        client.processQueuedEvents();
+
+        expect(flakyProcess).toHaveBeenCalledTimes(1);
+        expect(okProcess).toHaveBeenCalledTimes(1);
+        expect(loginOnlyProcess).not.toHaveBeenCalled();
+        expect(upload).toHaveBeenCalledTimes(1);
+        expect(instance._Store.eventQueue).toEqual([]);
+    });
+
     it.each([undefined, '', '   ', '5s', 'NaN', 'Infinity', NaN, Infinity, -Infinity])(
         'falls back to the default timeout when integrationDelayTimeout is %p',
         invalidTimeout => {
