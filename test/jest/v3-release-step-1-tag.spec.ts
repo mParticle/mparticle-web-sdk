@@ -143,7 +143,7 @@ describe('V3 Step 1: npm publish from the GitHub Release', () => {
         );
         const publishes = scripts.match(/npm publish[^\n]*/g) || [];
         expect(publishes).toEqual([
-            'npm publish "$DL/$FILE" --provenance --access public --tag "$DIST_TAG" ||',
+            'npm publish "$DL/$FILE" --provenance --access public --tag "$DIST_TAG"; then',
         ]);
         expect(workflow.jobs.publish.env.npm_config_ignore_scripts).toBe(
             'true'
@@ -318,22 +318,66 @@ const STUBS = [
     '  fi',
     '  return 9',
     '}',
+    'SIM_SECONDS=0',
+    'if [ -n "${DETERMINISTIC_CLOCK:-}" ]; then SECONDS=0; fi',
+    'advance_clock() {',
+    '  local delta="$1"',
+    '  SIM_SECONDS=$((SIM_SECONDS + delta))',
+    '  if [ -n "${DETERMINISTIC_CLOCK:-}" ]; then SECONDS="$SIM_SECONDS"; else SECONDS=$((SECONDS + delta)); fi',
+    '}',
     'curl() {',
-    '  local out="" url=""',
+    '  local out="" url="" max_time=30',
     '  while [ $# -gt 0 ]; do',
-    '    case "$1" in -o) out="$2"; shift 2 ;; -w|-H|--max-time) shift 2 ;; -sS) shift ;; *) url="$1"; shift ;; esac',
+    '    case "$1" in -o) out="$2"; shift 2 ;; --max-time) max_time="$2"; shift 2 ;; -w|-H) shift 2 ;; -sS) shift ;; *) url="$1"; shift ;; esac',
     '  done',
+    '  if [ -n "${DETERMINISTIC_CLOCK:-}" ]; then SECONDS="$SIM_SECONDS"; fi',
     '  echo "$url" >> "$CURLLOG"',
+    '  local rest="${url#https://registry.npmjs.org/}"',
+    '  local sim="${CURL_SIMULATE_SECONDS:-}"',
+    '  if [[ "$rest" == */* ]] && [ -n "${VERSION_CURL_SIMULATE_SECONDS:-}" ]; then sim="$VERSION_CURL_SIMULATE_SECONDS"; fi',
+    '  if [ -n "$sim" ]; then',
+    '    if [ "$sim" -gt "$max_time" ]; then',
+    '      advance_clock "$max_time"',
+    '      echo -n "{}" > "$out"; echo 000; return 28',
+    '    fi',
+    '    advance_clock "$sim"',
+    '  fi',
     '  if [ -n "${REGISTRY_DOWN:-}" ]; then echo -n "{}" > "$out"; echo 503; return 0; fi',
     '  if [ -n "${REGISTRY_CURL_FAILS:-}" ]; then echo -n "{}" > "$out"; echo 404; return 28; fi',
-    '  local name="${url#https://registry.npmjs.org/}"',
-    '  local file="$REG/${name//%2F/__}.json"',
-    '  if [ -f "$file" ]; then cp "$file" "$out"; echo 200; else echo -n "{}" > "$out"; echo 404; fi',
+    '  if [[ "$rest" == */* ]]; then',
+    '    local pkg="${rest%%/*}" ver="${rest#*/}"',
+    '    local file="$REG/${pkg//%2F/__}.json"',
+    '    if [ -f "$file" ]; then',
+    '      if [ -n "${VERSION_LAG_READS:-}" ]; then',
+    '        local cfile="$REG/.vlag_${pkg//%2F/__}_${ver}" count=0',
+    '        [ -f "$cfile" ] && count="$(cat "$cfile")"',
+    '        count=$((count + 1)); echo "$count" > "$cfile"',
+    '        if [ "$count" -le "$VERSION_LAG_READS" ]; then echo -n "{}" > "$out"; echo 404; return 0; fi',
+    '      fi',
+    '      if jq -e --arg v "$ver" "(.versions // {}) | has(\\$v)" "$file" > /dev/null; then',
+    '        jq --arg v "$ver" ".versions[\\$v]" "$file" > "$out"; echo 200; return 0',
+    '      fi',
+    '    fi',
+    '    echo -n "{}" > "$out"; echo 404; return 0',
+    '  fi',
+    '  local file="$REG/${rest//%2F/__}.json"',
+    '  if [ -f "$file" ]; then',
+    '    if [ -n "${LAG_READS:-}" ] && { [ -z "${LAG_ONLY:-}" ] || [[ "$rest" == *"$LAG_ONLY"* ]]; }; then',
+    '      local cfile="$REG/.lag_${rest//%2F/__}" count=0',
+    '      [ -f "$cfile" ] && count="$(cat "$cfile")"',
+    '      count=$((count + 1)); echo "$count" > "$cfile"',
+    '      if [ "$count" -le "$LAG_READS" ]; then echo -n "{}" > "$out"; echo 404; return 0; fi',
+    '    fi',
+    '    cp "$file" "$out"; echo 200',
+    '  else',
+    '    echo -n "{}" > "$out"; echo 404',
+    '  fi',
     '}',
     'npm() {',
     '  echo "$*" >> "$NPMLOG"',
     '  if [ "$1" = publish ]; then',
     '    local archive="$2" name version',
+    '    if [ -n "${NPM_SIMULATE_SECONDS:-}" ]; then advance_clock "$NPM_SIMULATE_SECONDS"; fi',
     '    if [ -n "${FAILPKG:-}" ] && [[ "$(basename "$archive")" == *"$FAILPKG"* ]]; then return 1; fi',
     '    name="$(tar -xOzf "$archive" package/package.json | jq -r .name)"',
     '    version="$(tar -xOzf "$archive" package/package.json | jq -r .version)"',
@@ -342,7 +386,7 @@ const STUBS = [
     '    if [ -n "${MOVETAG_AFTER:-}" ] && [[ "$(basename "$archive")" == *"$MOVETAG_AFTER"* ]]; then echo "{\\"object\\":{\\"type\\":\\"commit\\",\\"sha\\":\\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\"}}" > "$FIX/ref.json"; fi',
     '  fi',
     '}',
-    'sleep() { SECONDS=$((SECONDS + $1)); }',
+    'sleep() { echo "$1" >> "${SLEEPLOG:-/dev/null}"; advance_clock "$1"; }',
 ].join('\n');
 
 interface Entry {
@@ -363,6 +407,7 @@ interface Fixture {
     summary: string;
     npmLog: string;
     curlLog: string;
+    sleepLog: string;
     manifest: any;
 }
 
@@ -413,13 +458,14 @@ const withFixture = (test: (fixture: Fixture) => void, kits: string[] = DEFAULT_
         summary: path.join(root, 'summary'),
         npmLog: path.join(root, 'npm.log'),
         curlLog: path.join(root, 'curl.log'),
+        sleepLog: path.join(root, 'sleep.log'),
         manifest: undefined,
     };
     try {
         for (const folder of [fixture.fix, fixture.reg, fixture.runner]) {
             fs.mkdirSync(folder);
         }
-        for (const file of [fixture.outputs, fixture.summary, fixture.npmLog, fixture.curlLog]) {
+        for (const file of [fixture.outputs, fixture.summary, fixture.npmLog, fixture.curlLog, fixture.sleepLog]) {
             fs.writeFileSync(file, '');
         }
         fs.writeFileSync(path.join(root, 'stubs.sh'), STUBS);
@@ -516,6 +562,7 @@ const runStep = (
                 GITHUB_REPOSITORY: 'mParticle/mparticle-web-sdk',
                 NPMLOG: fixture.npmLog,
                 CURLLOG: fixture.curlLog,
+                SLEEPLOG: fixture.sleepLog,
                 TAG,
                 DIST_TAG: 'next',
                 ...env,
@@ -1134,8 +1181,8 @@ describe('V3 Step 1: publishing', () => {
             .split('\n')
             .filter(Boolean)
             .map(line => path.basename(line.split(' ')[1]));
-    const finalCheck = (fixture: Fixture) =>
-        runStep(fixture, 'publish', 'Check every package against the registry');
+    const finalCheck = (fixture: Fixture, env: Record<string, string> = {}) =>
+        runStep(fixture, 'publish', 'Check every package against the registry', env);
 
     itBash('publishes the core package first, then the kits, each by its tarball with provenance and the dist-tag', () => {
         withFixture(fixture => {
@@ -1193,7 +1240,11 @@ describe('V3 Step 1: publishing', () => {
         withFixture(
             fixture => {
                 prepare(fixture);
-                const result = publish(fixture, { FAILPKG: '-kit-', PUBLISH_BUDGET_SECONDS: '400' });
+                const result = publish(fixture, {
+                    FAILPKG: '-kit-',
+                    PUBLISH_BUDGET_SECONDS: '450',
+                    DETERMINISTIC_CLOCK: '1',
+                });
                 expect(result.status).toBe(1);
                 expect(published(fixture)).toEqual([
                     'mparticle-web-sdk-3.5.0.tgz',
@@ -1233,6 +1284,177 @@ describe('V3 Step 1: publishing', () => {
             expect(result.status).toBe(0);
             expect(result.output).toContain('reported an error for');
             expect(finalCheck(fixture).status).toBe(0);
+        });
+    });
+
+    itBash('publishes all packages without per-package sleeps when the registry lags, and retries the final check until visible', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            const result = publish(fixture, { LAG_READS: '3', LAG_ONLY: 'zeta' });
+            expect(result.status).toBe(0);
+            expect(published(fixture)).toEqual([
+                'mparticle-web-sdk-3.5.0.tgz',
+                'mparticle-web-kit-one-kit-3.5.0.tgz',
+                'mparticle-web-zeta-kit-3.5.0.tgz',
+            ]);
+            expect(fs.readFileSync(fixture.sleepLog, 'utf8')).toBe('');
+
+            fs.writeFileSync(fixture.curlLog, '');
+            const checked = finalCheck(fixture, { LAG_READS: '3', LAG_ONLY: 'zeta' });
+            expect(checked.status).toBe(0);
+            expect(fs.readFileSync(fixture.sleepLog, 'utf8').trim().length).toBeGreaterThan(0);
+            const finalReads = fs.readFileSync(fixture.curlLog, 'utf8').split('\n').filter(Boolean);
+            expect(finalReads.filter(u => u.includes('web-sdk'))).toHaveLength(1);
+            expect(finalReads.filter(u => u.includes('one-kit'))).toHaveLength(1);
+            expect(finalReads.filter(u => u.includes('zeta-kit'))).toHaveLength(4);
+            const summary = fs.readFileSync(fixture.summary, 'utf8');
+            for (const entry of fixture.manifest.packages as Entry[]) {
+                expect(summary).toContain(`| \`${entry.name}\` | ${entry.version} | published, same integrity | ${entry.version} |`);
+            }
+        });
+    });
+
+    itBash('fails the final check when a lagging package never appears before the deadline', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            expect(publish(fixture, { LAG_READS: '999' }).status).toBe(0);
+            fs.writeFileSync(fixture.sleepLog, '');
+            const checked = finalCheck(fixture, { LAG_READS: '999', FINAL_CHECK_TIMEOUT_SECONDS: '30' });
+            expect(checked.status).toBe(1);
+            const slept = fs
+                .readFileSync(fixture.sleepLog, 'utf8')
+                .split('\n')
+                .filter(Boolean)
+                .reduce((sum, n) => sum + Number(n), 0);
+            expect(slept).toBeLessThanOrEqual(30);
+            expect(slept).toBeGreaterThan(0);
+            expect(fs.readFileSync(fixture.summary, 'utf8')).toContain('NOT PUBLISHED (missing)');
+        });
+    });
+
+    itBash('reads the version document when npm reports an error, even while the abbreviated packument lags', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            const result = publish(fixture, { LOSTANSWER: 'zeta', LAG_READS: '999', VERSION_LAG_READS: '1' });
+            expect(result.status).toBe(0);
+            expect(result.output).toContain('is on npm with the manifest\'s integrity');
+            expect(fs.readFileSync(fixture.curlLog, 'utf8')).toContain(
+                'https://registry.npmjs.org/@mparticle%2Fweb-zeta-kit/3.5.0'
+            );
+        });
+    });
+
+    itBash('recovers the core package when the version document lags past 30 seconds', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            const result = publish(fixture, {
+                LOSTANSWER: 'web-sdk',
+                LAG_READS: '999',
+                VERSION_LAG_READS: '6',
+                DETERMINISTIC_CLOCK: '1',
+            });
+            expect(result.status).toBe(0);
+            expect(published(fixture)).toEqual([
+                'mparticle-web-sdk-3.5.0.tgz',
+                'mparticle-web-kit-one-kit-3.5.0.tgz',
+                'mparticle-web-zeta-kit-3.5.0.tgz',
+            ]);
+            const slept = fs
+                .readFileSync(fixture.sleepLog, 'utf8')
+                .split('\n')
+                .filter(Boolean)
+                .reduce((sum, n) => sum + Number(n), 0);
+            expect(slept).toBeGreaterThan(30);
+            expect(slept).toBeLessThanOrEqual(300);
+        });
+    });
+
+    itBash('caps version-document recovery to the remaining budget on exhausted budgets and transport timeouts', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            const exhausted = publish(fixture, {
+                LOSTANSWER: 'zeta',
+                NPM_SIMULATE_SECONDS: '20',
+                PUBLISH_BUDGET_SECONDS: '50',
+                DETERMINISTIC_CLOCK: '1',
+            });
+            expect(exhausted.status).toBe(1);
+            expect(fs.readFileSync(fixture.curlLog, 'utf8')).not.toContain('/3.5.0');
+        });
+        withFixture(fixture => {
+            prepare(fixture);
+            const timedOut = publish(fixture, {
+                FAILPKG: 'zeta',
+                VERSION_CURL_SIMULATE_SECONDS: '60',
+                PUBLISH_BUDGET_SECONDS: '45',
+                DETERMINISTIC_CLOCK: '1',
+            });
+            expect(timedOut.status).toBe(1);
+            const versionReads = fs
+                .readFileSync(fixture.curlLog, 'utf8')
+                .split('\n')
+                .filter(u => u.endsWith('/3.5.0'));
+            expect(versionReads).toHaveLength(2);
+            const slept = fs
+                .readFileSync(fixture.sleepLog, 'utf8')
+                .split('\n')
+                .filter(Boolean)
+                .reduce((sum, n) => sum + Number(n), 0);
+            expect(slept).toBe(3);
+        });
+    });
+
+    itBash('reports other-bytes and core-failed runs in the final check without retry waits', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            onRegistry(fixture, fixture.manifest.packages[0]);
+            onRegistry(fixture, fixture.manifest.packages[1], 'sha512-other');
+            onRegistry(fixture, fixture.manifest.packages[2]);
+            const checked = finalCheck(fixture, {
+                FINAL_CHECK_TIMEOUT_SECONDS: '300',
+                DETERMINISTIC_CLOCK: '1',
+            });
+            expect(checked.status).toBe(1);
+            expect(fs.readFileSync(fixture.sleepLog, 'utf8')).toBe('');
+            expect(fs.readFileSync(fixture.summary, 'utf8')).toContain('NOT PUBLISHED (sha512-other)');
+        });
+        withFixture(fixture => {
+            prepare(fixture);
+            expect(publish(fixture, { FAILPKG: 'web-sdk', DETERMINISTIC_CLOCK: '1' }).status).toBe(1);
+            fs.writeFileSync(fixture.sleepLog, '');
+            const checked = finalCheck(fixture, {
+                FINAL_CHECK_TIMEOUT_SECONDS: '300',
+                DETERMINISTIC_CLOCK: '1',
+            });
+            expect(checked.status).toBe(1);
+            expect(fs.readFileSync(fixture.sleepLog, 'utf8')).toBe('');
+            expect(fs.readFileSync(fixture.summary, 'utf8')).toContain('NOT PUBLISHED (missing)');
+        });
+    });
+
+    itBash('enforces the final-check deadline on the first sweep with slow HTTP responses', () => {
+        withFixture(fixture => {
+            prepare(fixture);
+            expect(publish(fixture).status).toBe(0);
+            fs.writeFileSync(fixture.sleepLog, '');
+            fs.writeFileSync(fixture.curlLog, '');
+            const checked = finalCheck(fixture, {
+                CURL_SIMULATE_SECONDS: '60',
+                FINAL_CHECK_TIMEOUT_SECONDS: '45',
+                DETERMINISTIC_CLOCK: '1',
+            });
+            expect(checked.status).toBe(1);
+            const reads = fs.readFileSync(fixture.curlLog, 'utf8').split('\n').filter(Boolean);
+            expect(reads).toHaveLength(2);
+            const slept = fs
+                .readFileSync(fixture.sleepLog, 'utf8')
+                .split('\n')
+                .filter(Boolean)
+                .reduce((sum, n) => sum + Number(n), 0);
+            expect(slept).toBe(3);
+            const summary = fs.readFileSync(fixture.summary, 'utf8');
+            expect(summary).toContain('NOT PUBLISHED (unreadable)');
+            expect(summary).toContain('NOT CHECKED (deadline reached)');
         });
     });
 

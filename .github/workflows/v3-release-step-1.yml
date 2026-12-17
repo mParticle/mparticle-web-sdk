@@ -225,18 +225,89 @@ jobs:
               run: |
                   set -eu
                   cat > "$RUNNER_TEMP/registry.sh" <<'SH'
-                  # registry_read NAME puts the abbreviated packument of NAME in $PACKUMENT ({}
-                  # when the registry has no such package) and returns 1 when the registry cannot
-                  # be read: an unreadable registry, or a transfer that did not finish, is never
-                  # read as "missing".
+                  # Keep identical to the other job's "Write the registry reader" step.
+                  # registry_version_integrity NAME VERSION [DEADLINE] puts the dist.integrity of
+                  # NAME@VERSION from its version document in $VERSION_INTEGRITY (or "missing" on
+                  # 404, "no-integrity" when dist.integrity is absent) and returns 1 when the
+                  # registry cannot be read before DEADLINE.
+                  # Reading the version document avoids the abbreviated packument's CDN lag.
+                  VERSION_DOC="$(mktemp)"
+                  HTTP_CODE_FILE="$(mktemp)"
+                  VERSION_INTEGRITY=""
+                  registry_version_integrity() {
+                      local name="$1" version="$2" deadline="${3:-}" url code attempt=1 req_timeout wait_s remaining
+                      VERSION_INTEGRITY=""
+                      url="https://registry.npmjs.org/${name/\//%2F}/${version}"
+                      while [ "$attempt" -le 4 ]; do
+                          req_timeout=30
+                          if [ -n "$deadline" ]; then
+                              remaining=$((deadline - SECONDS))
+                              if [ "$remaining" -le 0 ]; then
+                                  return 1
+                              fi
+                              if [ "$remaining" -lt "$req_timeout" ]; then
+                                  req_timeout="$remaining"
+                              fi
+                          fi
+                          if curl -sS --max-time "$req_timeout" -o "$VERSION_DOC" -w '%{http_code}' \
+                              -H 'Accept: application/json' \
+                              -H 'Cache-Control: no-cache' "$url" > "$HTTP_CODE_FILE" 2> /dev/null; then
+                              code="$(cat "$HTTP_CODE_FILE")"
+                              case "$code" in
+                                  200)
+                                      if jq -e 'type == "object"' "$VERSION_DOC" > /dev/null; then
+                                          if VERSION_INTEGRITY="$(jq -r 'if (.dist | type) == "object" then (.dist.integrity // "no-integrity") else "no-integrity" end' "$VERSION_DOC")"; then
+                                              return 0
+                                          fi
+                                      fi
+                                      ;;
+                                  404)
+                                      VERSION_INTEGRITY=missing
+                                      return 0
+                                      ;;
+                              esac
+                          fi
+                          if [ "$attempt" -ge 4 ]; then
+                              break
+                          fi
+                          wait_s=$((attempt * 3))
+                          if [ -n "$deadline" ]; then
+                              remaining=$((deadline - SECONDS))
+                              if [ "$remaining" -le 0 ]; then
+                                  return 1
+                              fi
+                              if [ "$wait_s" -gt "$remaining" ]; then
+                                  wait_s="$remaining"
+                              fi
+                          fi
+                          sleep "$wait_s"
+                          attempt=$((attempt + 1))
+                      done
+                      return 1
+                  }
+                  # registry_read NAME [DEADLINE] puts the abbreviated packument of NAME in
+                  # $PACKUMENT ({} when the registry has no such package) and returns 1 when the
+                  # registry cannot be read before DEADLINE: an unreadable registry, or a transfer
+                  # that did not finish, is never read as "missing".
                   PACKUMENT="$(mktemp)"
                   registry_read() {
-                      local name="$1" url code attempt=1
+                      local name="$1" deadline="${2:-}" url code attempt=1 req_timeout wait_s remaining
                       url="https://registry.npmjs.org/${name/\//%2F}"
                       while [ "$attempt" -le 4 ]; do
-                          if code="$(curl -sS --max-time 30 -o "$PACKUMENT" -w '%{http_code}' \
+                          req_timeout=30
+                          if [ -n "$deadline" ]; then
+                              remaining=$((deadline - SECONDS))
+                              if [ "$remaining" -le 0 ]; then
+                                  return 1
+                              fi
+                              if [ "$remaining" -lt "$req_timeout" ]; then
+                                  req_timeout="$remaining"
+                              fi
+                          fi
+                          if curl -sS --max-time "$req_timeout" -o "$PACKUMENT" -w '%{http_code}' \
                               -H 'Accept: application/vnd.npm.install-v1+json' \
-                              -H 'Cache-Control: no-cache' "$url" 2> /dev/null)"; then
+                              -H 'Cache-Control: no-cache' "$url" > "$HTTP_CODE_FILE" 2> /dev/null; then
+                              code="$(cat "$HTTP_CODE_FILE")"
                               case "$code" in
                                   200)
                                       if jq -e '(.versions | type == "object") and (."dist-tags" | type == "object")' "$PACKUMENT" > /dev/null; then
@@ -249,7 +320,20 @@ jobs:
                                       ;;
                               esac
                           fi
-                          sleep $((attempt * 3))
+                          if [ "$attempt" -ge 4 ]; then
+                              break
+                          fi
+                          wait_s=$((attempt * 3))
+                          if [ -n "$deadline" ]; then
+                              remaining=$((deadline - SECONDS))
+                              if [ "$remaining" -le 0 ]; then
+                                  return 1
+                              fi
+                              if [ "$wait_s" -gt "$remaining" ]; then
+                                  wait_s="$remaining"
+                              fi
+                          fi
+                          sleep "$wait_s"
                           attempt=$((attempt + 1))
                       done
                       return 1
@@ -689,18 +773,89 @@ jobs:
               run: |
                   set -eu
                   cat > "$RUNNER_TEMP/registry.sh" <<'SH'
-                  # registry_read NAME puts the abbreviated packument of NAME in $PACKUMENT ({}
-                  # when the registry has no such package) and returns 1 when the registry cannot
-                  # be read: an unreadable registry, or a transfer that did not finish, is never
-                  # read as "missing".
+                  # Keep identical to the other job's "Write the registry reader" step.
+                  # registry_version_integrity NAME VERSION [DEADLINE] puts the dist.integrity of
+                  # NAME@VERSION from its version document in $VERSION_INTEGRITY (or "missing" on
+                  # 404, "no-integrity" when dist.integrity is absent) and returns 1 when the
+                  # registry cannot be read before DEADLINE.
+                  # Reading the version document avoids the abbreviated packument's CDN lag.
+                  VERSION_DOC="$(mktemp)"
+                  HTTP_CODE_FILE="$(mktemp)"
+                  VERSION_INTEGRITY=""
+                  registry_version_integrity() {
+                      local name="$1" version="$2" deadline="${3:-}" url code attempt=1 req_timeout wait_s remaining
+                      VERSION_INTEGRITY=""
+                      url="https://registry.npmjs.org/${name/\//%2F}/${version}"
+                      while [ "$attempt" -le 4 ]; do
+                          req_timeout=30
+                          if [ -n "$deadline" ]; then
+                              remaining=$((deadline - SECONDS))
+                              if [ "$remaining" -le 0 ]; then
+                                  return 1
+                              fi
+                              if [ "$remaining" -lt "$req_timeout" ]; then
+                                  req_timeout="$remaining"
+                              fi
+                          fi
+                          if curl -sS --max-time "$req_timeout" -o "$VERSION_DOC" -w '%{http_code}' \
+                              -H 'Accept: application/json' \
+                              -H 'Cache-Control: no-cache' "$url" > "$HTTP_CODE_FILE" 2> /dev/null; then
+                              code="$(cat "$HTTP_CODE_FILE")"
+                              case "$code" in
+                                  200)
+                                      if jq -e 'type == "object"' "$VERSION_DOC" > /dev/null; then
+                                          if VERSION_INTEGRITY="$(jq -r 'if (.dist | type) == "object" then (.dist.integrity // "no-integrity") else "no-integrity" end' "$VERSION_DOC")"; then
+                                              return 0
+                                          fi
+                                      fi
+                                      ;;
+                                  404)
+                                      VERSION_INTEGRITY=missing
+                                      return 0
+                                      ;;
+                              esac
+                          fi
+                          if [ "$attempt" -ge 4 ]; then
+                              break
+                          fi
+                          wait_s=$((attempt * 3))
+                          if [ -n "$deadline" ]; then
+                              remaining=$((deadline - SECONDS))
+                              if [ "$remaining" -le 0 ]; then
+                                  return 1
+                              fi
+                              if [ "$wait_s" -gt "$remaining" ]; then
+                                  wait_s="$remaining"
+                              fi
+                          fi
+                          sleep "$wait_s"
+                          attempt=$((attempt + 1))
+                      done
+                      return 1
+                  }
+                  # registry_read NAME [DEADLINE] puts the abbreviated packument of NAME in
+                  # $PACKUMENT ({} when the registry has no such package) and returns 1 when the
+                  # registry cannot be read before DEADLINE: an unreadable registry, or a transfer
+                  # that did not finish, is never read as "missing".
                   PACKUMENT="$(mktemp)"
                   registry_read() {
-                      local name="$1" url code attempt=1
+                      local name="$1" deadline="${2:-}" url code attempt=1 req_timeout wait_s remaining
                       url="https://registry.npmjs.org/${name/\//%2F}"
                       while [ "$attempt" -le 4 ]; do
-                          if code="$(curl -sS --max-time 30 -o "$PACKUMENT" -w '%{http_code}' \
+                          req_timeout=30
+                          if [ -n "$deadline" ]; then
+                              remaining=$((deadline - SECONDS))
+                              if [ "$remaining" -le 0 ]; then
+                                  return 1
+                              fi
+                              if [ "$remaining" -lt "$req_timeout" ]; then
+                                  req_timeout="$remaining"
+                              fi
+                          fi
+                          if curl -sS --max-time "$req_timeout" -o "$PACKUMENT" -w '%{http_code}' \
                               -H 'Accept: application/vnd.npm.install-v1+json' \
-                              -H 'Cache-Control: no-cache' "$url" 2> /dev/null)"; then
+                              -H 'Cache-Control: no-cache' "$url" > "$HTTP_CODE_FILE" 2> /dev/null; then
+                              code="$(cat "$HTTP_CODE_FILE")"
                               case "$code" in
                                   200)
                                       if jq -e '(.versions | type == "object") and (."dist-tags" | type == "object")' "$PACKUMENT" > /dev/null; then
@@ -713,7 +868,20 @@ jobs:
                                       ;;
                               esac
                           fi
-                          sleep $((attempt * 3))
+                          if [ "$attempt" -ge 4 ]; then
+                              break
+                          fi
+                          wait_s=$((attempt * 3))
+                          if [ -n "$deadline" ]; then
+                              remaining=$((deadline - SECONDS))
+                              if [ "$remaining" -le 0 ]; then
+                                  return 1
+                              fi
+                              if [ "$wait_s" -gt "$remaining" ]; then
+                                  wait_s="$remaining"
+                              fi
+                          fi
+                          sleep "$wait_s"
                           attempt=$((attempt + 1))
                       done
                       return 1
@@ -1013,6 +1181,8 @@ jobs:
                   source "$RUNNER_TEMP/registry.sh"
                   DL="$RUNNER_TEMP/release-assets"
                   MANIFEST="$DL/npm-manifest.json"
+                  PUBLISHED_FILE="$RUNNER_TEMP/published-packages.txt"
+                  : > "$PUBLISHED_FILE"
                   ROWS="$(jq -r '.packages | sort_by(.name != "@mparticle/web-sdk") | .[] | [.name, .version, .file, .integrity] | @tsv' "$MANIFEST")"
 
                   RELEASE_VERSION="$(jq -r '.version' "$MANIFEST")"
@@ -1061,7 +1231,7 @@ jobs:
                           break
                       fi
                       OUTCOME=done
-                      if ! registry_read "$NAME"; then
+                      if ! registry_read "$NAME" "$BUDGET_END"; then
                           echo "::error::The registry cannot be read for ${NAME}"
                           OUTCOME=failed
                       else
@@ -1084,30 +1254,45 @@ jobs:
                               break
                           else
                               echo "Publishing ${NAME}@${VERSION} with the ${DIST_TAG} dist-tag"
-                              npm publish "$DL/$FILE" --provenance --access public --tag "$DIST_TAG" ||
-                                  echo "npm reported an error for ${NAME}@${VERSION}; reading the registry before deciding"
-                              # npm's answer can be lost after the version is
-                              # stored, and the registry can lag a publish:
-                              # the registry decides, within five minutes.
-                              DEADLINE=$((SECONDS + 300))
-                              STATE=unreadable
-                              while :; do
-                                  if registry_read "$NAME"; then
-                                      STATE="$(registry_integrity "$VERSION")"
-                                      if [ "$STATE" = "$INTEGRITY" ]; then
+                              if npm publish "$DL/$FILE" --provenance --access public --tag "$DIST_TAG"; then
+                                  echo "$NAME" >> "$PUBLISHED_FILE"
+                                  echo "${NAME}@${VERSION} published; final registry check will confirm"
+                              else
+                                  echo "npm reported an error for ${NAME}@${VERSION}; reading the version document before deciding"
+                                  # npm's answer can be lost after the version is
+                                  # stored, and the version document can lag a
+                                  # publish: the version document decides, within
+                                  # 300 seconds, capped at BUDGET_END.
+                                  DEADLINE=$((SECONDS + 300))
+                                  if [ "$DEADLINE" -gt "$BUDGET_END" ]; then
+                                      DEADLINE="$BUDGET_END"
+                                  fi
+                                  STATE=unreadable
+                                  while [ "$SECONDS" -lt "$DEADLINE" ]; do
+                                      if registry_version_integrity "$NAME" "$VERSION" "$DEADLINE"; then
+                                          STATE="$VERSION_INTEGRITY"
+                                          if [ "$STATE" = "$INTEGRITY" ] || [ "$STATE" != missing ]; then
+                                              break
+                                          fi
+                                      else
+                                          STATE=unreadable
+                                      fi
+                                      if [ "$SECONDS" -ge "$DEADLINE" ]; then
                                           break
                                       fi
+                                      WAIT=$((DEADLINE - SECONDS))
+                                      if [ "$WAIT" -gt 10 ]; then
+                                          WAIT=10
+                                      fi
+                                      sleep "$WAIT"
+                                  done
+                                  if [ "$STATE" = "$INTEGRITY" ]; then
+                                      echo "$NAME" >> "$PUBLISHED_FILE"
+                                      echo "${NAME}@${VERSION} is on npm with the manifest's integrity"
+                                  else
+                                      echo "::error::${NAME}@${VERSION} is not on npm with the manifest's integrity (registry: ${STATE})"
+                                      OUTCOME=failed
                                   fi
-                                  if [ "$SECONDS" -ge "$DEADLINE" ]; then
-                                      break
-                                  fi
-                                  sleep 30
-                              done
-                              if [ "$STATE" = "$INTEGRITY" ]; then
-                                  echo "${NAME}@${VERSION} is on npm with the manifest's integrity"
-                              else
-                                  echo "::error::${NAME}@${VERSION} is not on npm with the manifest's integrity (registry: ${STATE})"
-                                  OUTCOME=failed
                               fi
                           fi
                       fi
@@ -1126,6 +1311,8 @@ jobs:
 
             - name: Check every package against the registry
               if: ${{ !cancelled() && steps.assets.outcome == 'success' }}
+              env:
+                  FINAL_CHECK_TIMEOUT_SECONDS: '300'
               run: |
                   set -euo pipefail
                   source "$RUNNER_TEMP/registry.sh"
@@ -1135,26 +1322,94 @@ jobs:
                       echo "The manifest lists no package, so no package was checked"
                       exit 1
                   fi
+                  declare -A RESULTS=()
+                  declare -A CURRENTS=()
+                  declare -A CONFIRMED=()
+                  declare -A RETRY=()
+                  declare -A PUBLISHED_IN_RUN=()
+                  PUBLISHED_FILE="$RUNNER_TEMP/published-packages.txt"
+                  HAS_PUBLISHED_FILE=0
+                  if [ -f "$PUBLISHED_FILE" ]; then
+                      HAS_PUBLISHED_FILE=1
+                      while IFS= read -r PKG; do
+                          [ -n "$PKG" ] && PUBLISHED_IN_RUN["$PKG"]=1
+                      done < "$PUBLISHED_FILE"
+                  fi
+                  while IFS=$'\t' read -r NAME VERSION INTEGRITY; do
+                      RESULTS["$NAME"]="NOT CHECKED (deadline reached)"
+                      CURRENTS["$NAME"]="unchecked"
+                      CONFIRMED["$NAME"]=0
+                      if [ "$HAS_PUBLISHED_FILE" = 0 ] || [ -n "${PUBLISHED_IN_RUN[$NAME]:-}" ]; then
+                          RETRY["$NAME"]=1
+                      else
+                          RETRY["$NAME"]=0
+                      fi
+                  done <<< "$ROWS"
+                  # npm's abbreviated packument CDN can lag a publish by a couple
+                  # of minutes: retry only packages this run published whose state
+                  # lag can explain (missing, unreadable, or dist-tag behind),
+                  # within one shared deadline enforced on every sweep and read.
+                  DEADLINE=$((SECONDS + ${FINAL_CHECK_TIMEOUT_SECONDS:-300}))
+                  PASS=1
+                  while :; do
+                      REMAINING_COUNT=0
+                      while IFS=$'\t' read -r NAME VERSION INTEGRITY; do
+                          if [ "${CONFIRMED[$NAME]}" = 1 ]; then
+                              continue
+                          fi
+                          if [ "$PASS" -gt 1 ] && [ "${RETRY[$NAME]}" = 0 ]; then
+                              continue
+                          fi
+                          if [ "$SECONDS" -ge "$DEADLINE" ]; then
+                              break
+                          fi
+                          if registry_read "$NAME" "$DEADLINE"; then
+                              STATE="$(registry_integrity "$VERSION")"
+                              CURRENT="$(registry_dist_tag "$DIST_TAG")"
+                          else
+                              STATE=unreadable
+                              CURRENT=unreadable
+                          fi
+                          CURRENTS["$NAME"]="$CURRENT"
+                          if [ "$STATE" = "$INTEGRITY" ] && dist_tag_names_it "$CURRENT" "$VERSION"; then
+                              RESULTS["$NAME"]="published, same integrity"
+                              CONFIRMED["$NAME"]=1
+                              RETRY["$NAME"]=0
+                          elif [ "$STATE" = "$INTEGRITY" ]; then
+                              RESULTS["$NAME"]="published, but ${DIST_TAG} does not name this version or a later one"
+                              if [ "${RETRY[$NAME]}" = 1 ]; then
+                                  REMAINING_COUNT=$((REMAINING_COUNT + 1))
+                              fi
+                          elif [ "$STATE" = missing ] || [ "$STATE" = unreadable ]; then
+                              RESULTS["$NAME"]="NOT PUBLISHED (${STATE})"
+                              if [ "${RETRY[$NAME]}" = 1 ]; then
+                                  REMAINING_COUNT=$((REMAINING_COUNT + 1))
+                              fi
+                          else
+                              RESULTS["$NAME"]="NOT PUBLISHED (${STATE})"
+                              RETRY["$NAME"]=0
+                          fi
+                      done <<< "$ROWS"
+                      if [ "$REMAINING_COUNT" -eq 0 ] || [ "$SECONDS" -ge "$DEADLINE" ]; then
+                          break
+                      fi
+                      WAIT=$((DEADLINE - SECONDS))
+                      if [ "$WAIT" -gt 15 ]; then
+                          WAIT=15
+                      fi
+                      echo "${REMAINING_COUNT} package(s) not yet confirmed on npm; waiting ${WAIT}s before re-checking"
+                      sleep "$WAIT"
+                      PASS=$((PASS + 1))
+                  done
                   BAD=0
                   {
                       printf '## Registry after publishing\n\n| Package | Version | Registry | %s |\n| --- | --- | --- | --- |\n' "$DIST_TAG"
                   } >> "$GITHUB_STEP_SUMMARY"
                   while IFS=$'\t' read -r NAME VERSION INTEGRITY; do
-                      if registry_read "$NAME"; then
-                          STATE="$(registry_integrity "$VERSION")"
-                          CURRENT="$(registry_dist_tag "$DIST_TAG")"
-                      else
-                          STATE=unreadable
-                          CURRENT=unreadable
-                      fi
-                      if [ "$STATE" != "$INTEGRITY" ]; then
-                          RESULT="NOT PUBLISHED (${STATE})"
+                      RESULT="${RESULTS[$NAME]}"
+                      CURRENT="${CURRENTS[$NAME]}"
+                      if [ "${CONFIRMED[$NAME]}" != 1 ]; then
                           BAD=$((BAD + 1))
-                      elif ! dist_tag_names_it "$CURRENT" "$VERSION"; then
-                          RESULT="published, but ${DIST_TAG} does not name this version or a later one"
-                          BAD=$((BAD + 1))
-                      else
-                          RESULT="published, same integrity"
                       fi
                       printf '| `%s` | %s | %s | %s |\n' "$NAME" "$VERSION" "$RESULT" "$CURRENT" >> "$GITHUB_STEP_SUMMARY"
                   done <<< "$ROWS"
