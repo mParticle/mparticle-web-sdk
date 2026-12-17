@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [3.44.2] - 2026-12-17
+
+### Fixed
+
+- Shut down Messenger session on user logout
+- Keep shared launcher alive across repeated init
+
+### Changed
+
+- Bump vite from 6.4.5 to 6.4.6 in /kits in the security group across 1 directory
+- Bump the major group across 1 directory with 2 updates
+- Remove per-package npm polling in V3 Step 1
+
 ## [3.44.1] - 2026-12-16
 
 ### Fixed

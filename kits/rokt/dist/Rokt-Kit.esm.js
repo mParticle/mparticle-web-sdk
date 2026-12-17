@@ -114,7 +114,7 @@ function y(t) {
 function h(t) {
   return typeof t == "string";
 }
-function D(t) {
+function M(t) {
   return typeof t == "function";
 }
 function ar(t) {
@@ -789,7 +789,7 @@ function Gn(t) {
 function Dt(t) {
   return Gn(t) && !t.isLinkIntentWithheld();
 }
-function N(t, e, n, i) {
+function D(t, e, n, i) {
   t.logPlacementDiagnostic(Mn(e, n, i));
 }
 const Or = "skip", Bo = [], zo = 200, qo = /^data-[a-z0-9_.-]{1,64}$/, Xo = 8, Jo = /^[\w$-]{1,64}$/, Qo = ["__proto__", "constructor", "prototype"];
@@ -945,7 +945,7 @@ function gn(t) {
 function va(t, e) {
   if (!y(e))
     return "not an object";
-  const { pathname: n, pathnames: i, targetPageIdentifier: r, attributeKeys: s, optionalAttributeKeys: o, identityKeys: a, dispatchDelayMs: c } = e, { triggerEventNames: u, releaseHoldOnRouteChange: l, readEmailInput: d, cartIntent: f, cartUserAttribute: g } = e, { checkoutStepIntent: p, intentSelectors: v, intentLabels: E, hosts: C } = e, w = e.preselectAttributeOverrides, _ = e.preselectAttributeDefaults !== void 0 ? e.preselectAttributeDefaults : w, P = e.widenedOptionalAttributeKeys, { targetPageIdentifierAttribute: M } = e, m = e.alternateTargetPageIdentifiers;
+  const { pathname: n, pathnames: i, targetPageIdentifier: r, attributeKeys: s, optionalAttributeKeys: o, identityKeys: a, dispatchDelayMs: c } = e, { triggerEventNames: u, releaseHoldOnRouteChange: l, readEmailInput: d, cartIntent: f, cartUserAttribute: g } = e, { checkoutStepIntent: p, intentSelectors: v, intentLabels: E, hosts: C } = e, w = e.preselectAttributeOverrides, _ = e.preselectAttributeDefaults !== void 0 ? e.preselectAttributeDefaults : w, P = e.widenedOptionalAttributeKeys, { targetPageIdentifierAttribute: N } = e, m = e.alternateTargetPageIdentifiers;
   if (e.accountId !== void 0 && e.accountId !== t)
     return "accountId";
   if (!h(n) || !n.startsWith("/"))
@@ -954,9 +954,9 @@ function va(t, e) {
     return "pathnames";
   if (!h(r) || r === "")
     return "targetPageIdentifier";
-  if (M !== void 0 && (!h(M) || M.trim() === "" || Cn(M.trim())))
+  if (N !== void 0 && (!h(N) || N.trim() === "" || Cn(N.trim())))
     return "targetPageIdentifierAttribute";
-  if (m !== void 0 && (M !== void 0 || !ya(m)))
+  if (m !== void 0 && (N !== void 0 || !ya(m)))
     return "alternateTargetPageIdentifiers";
   if (!x(s) || s.length === 0)
     return "attributeKeys";
@@ -1009,7 +1009,7 @@ function va(t, e) {
   const R = { accountId: t, pathname: n, targetPageIdentifier: r, attributeKeys: s }, H = (I, W, F) => F.forEach((K) => {
     I[K] !== void 0 && (W[K] = I[K]);
   });
-  return H(e, R, ["pathnames"]), M !== void 0 && (R.targetPageIdentifierAttribute = M.trim()), m !== void 0 && (R.alternateTargetPageIdentifiers = {}, H(m, R.alternateTargetPageIdentifiers, [
+  return H(e, R, ["pathnames"]), N !== void 0 && (R.targetPageIdentifierAttribute = N.trim()), m !== void 0 && (R.alternateTargetPageIdentifiers = {}, H(m, R.alternateTargetPageIdentifiers, [
     "byPaymentPick",
     "byHostname",
     "byClientType"
@@ -1421,13 +1421,13 @@ function Ba(t, e, n, i = n) {
     );
   }
   const o = Fo(t.accountId, r.targetPageIdentifier);
-  if (!o || (Gn(t) && t.isForwardingAllowed() && N(t, "arrived", "intent_arrival", {
+  if (!o || (Gn(t) && t.isForwardingAllowed() && D(t, "arrived", "intent_arrival", {
     ...za(o),
     ...qa(o, n)
   }), o.firedAt !== void 0))
     return;
   const a = o.triggeredAt !== void 0;
-  N(t, "missed", "arrival_without_fire", {
+  D(t, "missed", "arrival_without_fire", {
     trigger_seen: a,
     identity_seen_on_trigger_path: o.identitySeenAt !== void 0,
     has_identity: $(t.filteredUser),
@@ -1541,7 +1541,7 @@ function Gt(t, e, n, i, r = {}, s = !1) {
   if (yn.has(o)) return;
   yn.add(o);
   const a = Kt(e);
-  N(t, "skipped", "intent_observed", {
+  D(t, "skipped", "intent_observed", {
     intent_kind: e.kind,
     intent_route: n,
     ...a ? { intent_source: a } : {},
@@ -1624,7 +1624,7 @@ function ms(t, e) {
 function cc(t, e) {
   const n = t.identityWait;
   if (!n || !$(e.filteredUser) || (ps(t), !xt(e))) return;
-  if (N(e, "identity_arrived", "pending_identity", {
+  if (D(e, "identity_arrived", "pending_identity", {
     intent_kind: n.signal.kind,
     ...Tt(n.signal.t)
   }), X[X.length - 1] !== n.route || n.clickPathname !== k(window.location.pathname) || Date.now() - n.signal.t >= ds) return ms(e, n);
@@ -1670,8 +1670,8 @@ function lc(t, e, n) {
   );
   if (w) {
     w.intentSeen = v, w.lateRefire = void 0;
-    const { event: _, triggeringUserId: P, triggeredAt: M } = w, m = E(
-      (L) => Ne(t, L, _, f, P, M, v)
+    const { event: _, triggeringUserId: P, triggeredAt: N } = w, m = E(
+      (L) => Ne(t, L, _, f, P, N, v)
     );
     w.waitingFor === "intent" && (t.pending = t.pending.filter((L) => L !== w), m(e));
     return;
@@ -2089,8 +2089,8 @@ function jt(t, e, n, i) {
     const v = JSON.stringify(p), E = [.../* @__PURE__ */ new Set([...r?.attributeKeys ?? [], ...Object.keys(o)])].filter((m) => !g(m) && !u(m)).sort().filter((m) => {
       const L = O(a, m);
       return L !== void 0 && L !== O(o, m);
-    }).map((m) => [m, O(a, m)]), C = d.length > 0 ? `${v}|${JSON.stringify(d)}` : v, w = E.length > 0 ? `${C}>${JSON.stringify(E)}` : C, _ = r?.alternateTargetPageIdentifiers ? Re(r, i) : void 0, P = _ !== void 0 && _ !== n ? `${w}@${_}` : w, M = Qr(t.getPreselectFills(i, n) ?? s, a);
-    return M ? { digest: re(`${P}#${M}`), unmarkedDigest: re(P) } : { digest: re(P) };
+    }).map((m) => [m, O(a, m)]), C = d.length > 0 ? `${v}|${JSON.stringify(d)}` : v, w = E.length > 0 ? `${C}>${JSON.stringify(E)}` : C, _ = r?.alternateTargetPageIdentifiers ? Re(r, i) : void 0, P = _ !== void 0 && _ !== n ? `${w}@${_}` : w, N = Qr(t.getPreselectFills(i, n) ?? s, a);
+    return N ? { digest: re(`${P}#${N}`), unmarkedDigest: re(P) } : { digest: re(P) };
   } catch {
     return {};
   }
@@ -2107,23 +2107,23 @@ function Ls(t, e, n, i, r, s, o, a = !1, c, u = a, l, d, f, g = !1, p) {
   const v = c ? { intent_kind: c.replace("intent_", "") } : {}, E = It(e, i), C = E?.targetPageIdentifierAttribute !== void 0, w = E && (C || E.alternateTargetPageIdentifiers) ? Re(E, t.filterAttributes(r)) : i;
   if (w === void 0) {
     const ne = E !== void 0 && Re(E, r) !== void 0;
-    return N(t, "missed", "no_target_page_identifier", {
+    return D(t, "missed", "no_target_page_identifier", {
       ...v,
       ...ne ? { cause: "filtered" } : {}
     }), !1;
   }
-  const _ = E ? Ut(t, E, r) : {}, P = t.getOutgoingAttributes(r, i), M = E ? Da(E, P) : void 0;
-  if (M)
-    return N(t, "skipped", `skip_value:${M}`, v), !1;
+  const _ = E ? Ut(t, E, r) : {}, P = t.getOutgoingAttributes(r, i), N = E ? Da(E, P) : void 0;
+  if (N)
+    return D(t, "skipped", `skip_value:${N}`, v), !1;
   const m = Bn(e, n, E, r), L = jt(t, e, i, r), T = L.digest;
   if (c && Jn(e, i, L, c !== "intent_cart"))
-    return N(t, "skipped", "active_preselection", v), !0;
+    return D(t, "skipped", "active_preselection", v), !0;
   if (a && Oe(m)?.byEvent)
-    return N(t, "skipped", "active_preselection"), !1;
+    return D(t, "skipped", "active_preselection"), !1;
   const R = T !== void 0 ? Oe(m) : null;
   if (T !== void 0) {
     if (Xn(R?.attributesDigest, L))
-      return N(t, "skipped", "active_preselection", v), !0;
+      return D(t, "skipped", "active_preselection", v), !0;
     to(
       m,
       T,
@@ -2131,7 +2131,7 @@ function Ls(t, e, n, i, r, s, o, a = !1, c, u = a, l, d, f, g = !1, p) {
     );
   }
   const H = Object.keys(_).filter((ne) => O(P, ne) === _[ne]);
-  N(t, "fired", g ? "intent_refire" : s, {
+  D(t, "fired", g ? "intent_refire" : s, {
     identity_types: Et(Ye(t.filteredUser)),
     ...l ? { email_source: "input" } : {},
     ...l?.replaced ? { email_replaced: !0 } : {},
@@ -2225,13 +2225,13 @@ function Mc(t, e) {
   if (!i || i.targetPageIdentifier !== n.identifier)
     return;
   if (!n.byEvent && Dt(e)) {
-    N(e, "missed", "recovery_awaits_intent");
+    D(e, "missed", "recovery_awaits_intent");
     return;
   }
   const r = or(n.attributes), s = ws(e, i, r);
   if (s.length > 0) {
     for (const o of s)
-      N(e, "missed", `missing_persisted_attribute:${o}`, jn(e));
+      D(e, "missed", `missing_persisted_attribute:${o}`, jn(e));
     return;
   }
   $t(
@@ -2250,7 +2250,7 @@ function Ts(t, e, n) {
   return !!i && i === G(t.accountId, n);
 }
 function wn(t, e) {
-  xn(t) && N(t, "missed", "left_trigger_path", {
+  xn(t) && D(t, "missed", "left_trigger_path", {
     waiting_for: e.waitingFor,
     has_identity: $(t.filteredUser),
     ...Tt(e.triggeredAt)
@@ -2272,7 +2272,7 @@ function Ne(t, e, n, i = window.location.pathname, r, s = Date.now(), o) {
   Uc(t, e, n, i, r, s, u, o), u && t.scheduledDispatch === void 0 && Ki(e, c, i);
 }
 function Ki(t, e, n) {
-  N(t, "missed", "hold_cancelled", {
+  D(t, "missed", "hold_cancelled", {
     held_ms: Date.now() - e.heldAt,
     same_path: e.pathname === n
   });
@@ -2295,7 +2295,7 @@ function Uc(t, e, n, i, r, s, o, a) {
       return Kc(t, e, u, l);
     if (e.isPreselectionEnabled()) {
       if (Qn(e, l, n), !qn(e, l)) {
-        N(e, "missed", "no_valid_identity", bs(e, l)), ce(t, e, { ...u, waitingFor: "identity" });
+        D(e, "missed", "no_valid_identity", bs(e, l)), ce(t, e, { ...u, waitingFor: "identity" });
         return;
       }
       if (l.dispatchDelayMs !== void 0 && !ve(l, n) && !Ze(n) && !a)
@@ -2326,7 +2326,7 @@ function Fc(t, e, n, i, r) {
     triggeringUserId: n.triggeringUserId ?? ($(e.filteredUser) ? U(e.filteredUser) : void 0),
     waitingFor: "intent",
     awaitingIntentLogged: o || a
-  }), !o && a && N(e, "held", "awaiting_intent"), a && Qn(e, i, n.event);
+  }), !o && a && D(e, "held", "awaiting_intent"), a && Qn(e, i, n.event);
 }
 function Kc(t, e, n, i) {
   const { event: r, pathname: s, intentSeen: o } = n;
@@ -2351,7 +2351,7 @@ function Kc(t, e, n, i) {
 }
 function xc(t, e, n, i, r) {
   const { event: s, pathname: o, triggeredAt: a } = n, c = U(e.filteredUser), u = Math.min(i, Math.max(0, a + i - Date.now())), l = { event: s, pathname: o, heldAt: Date.now(), heldForUserId: c, triggeredAt: a };
-  t.scheduledDispatch = l, r || N(e, "held", "dispatch_delay", { delay_ms: u }), t.dispatchTimer = setTimeout(() => {
+  t.scheduledDispatch = l, r || D(e, "held", "dispatch_delay", { delay_ms: u }), t.dispatchTimer = setTimeout(() => {
     t.dispatchTimer = void 0, t.scheduledDispatch = void 0, Zn(t, e, l);
   }, u);
 }
@@ -2389,7 +2389,7 @@ function Wc(t, e, n, i, r, s, o, a) {
   const u = { event: n, pathname: i, triggeringUserId: r, triggeredAt: s, intentSeen: a };
   if (!a && !ve(c, n) && !Ze(n) && Dt(e)) {
     const l = e.isKitReady() && e.isPreselectionEnabled();
-    ce(t, e, { ...u, waitingFor: "intent", awaitingIntentLogged: l }), l && N(e, "held", "awaiting_intent");
+    ce(t, e, { ...u, waitingFor: "intent", awaitingIntentLogged: l }), l && D(e, "held", "awaiting_intent");
     return;
   }
   if (!e.isKitReady()) {
@@ -2398,7 +2398,7 @@ function Wc(t, e, n, i, r, s, o, a) {
   }
   if (e.isPreselectionEnabled()) {
     if (!qn(e, c)) {
-      N(e, "missed", "no_valid_identity", bs(e, c)), ce(t, e, { ...u, waitingFor: "identity" });
+      D(e, "missed", "no_valid_identity", bs(e, c)), ce(t, e, { ...u, waitingFor: "identity" });
       return;
     }
     U(e.filteredUser) === r && Os(t, e, n, i, c, r, s, o, a);
@@ -2414,7 +2414,7 @@ function Os(t, e, n, i, r, s, o, a, c, u) {
   if (d.length > 0) {
     const m = Ye(e.filteredUser), L = me(r);
     for (const T of d)
-      N(e, "missed", `missing_attribute:${T}`, {
+      D(e, "missed", `missing_attribute:${T}`, {
         identity_types: Et(m),
         key_is_identity: m.some((R) => R.toLowerCase() === T.toLowerCase()),
         ...T === L ? { email_reason: Cc(e, r, T, n) } : {},
@@ -2425,7 +2425,7 @@ function Os(t, e, n, i, r, s, o, a, c, u) {
   }
   const C = c ?? fe(n);
   if (C && !tt(e, l, r.targetPageIdentifier)) {
-    t.noEmailLoggedPathname !== E && (t.noEmailLoggedPathname = E, N(e, "missed", "no_strict_email", {
+    t.noEmailLoggedPathname !== E && (t.noEmailLoggedPathname = E, D(e, "missed", "no_strict_email", {
       intent_kind: C.replace("intent_", ""),
       has_identity: $(e.filteredUser)
     })), ce(t, e, { ...g, intentSeen: C, waitingFor: "attribute" });
@@ -2506,7 +2506,7 @@ function Hc(t, e, n = window.location.pathname) {
   const i = t.pending;
   t.pending = [], i.forEach((r) => {
     const { event: s, pathname: o, storedDiagnostics: a, triggeringUserId: c, triggeredAt: u, waitingFor: l, intentSeen: d } = r, f = xn(e), g = $(e.filteredUser), p = Tt(u);
-    if (f && l === "identity" && g && N(e, "identity_arrived", "pending_identity", {
+    if (f && l === "identity" && g && D(e, "identity_arrived", "pending_identity", {
       ...p,
       on_trigger_path: o === n
     }), o !== n) {
@@ -2516,7 +2516,7 @@ function Hc(t, e, n = window.location.pathname) {
     if (l === "intent" && !d) {
       const v = G(e.accountId, o);
       if (v && Dt(e)) {
-        !r.awaitingIntentLogged && e.isKitReady() && e.isPreselectionEnabled() && (N(e, "held", "awaiting_intent"), Qn(e, v, s), r.awaitingIntentLogged = !0), t.pending.push(r);
+        !r.awaitingIntentLogged && e.isKitReady() && e.isPreselectionEnabled() && (D(e, "held", "awaiting_intent"), Qn(e, v, s), r.awaitingIntentLogged = !0), t.pending.push(r);
         return;
       }
     }
@@ -2766,7 +2766,7 @@ function er(t, e, n) {
   return b().generateHash([t, e, n].join(""));
 }
 function wl(t) {
-  let i = "mParticle_wsdkv_" + b().getVersion() + "_kitv_" + "3.44.1";
+  let i = "mParticle_wsdkv_" + b().getVersion() + "_kitv_" + "3.44.2";
   return t && (i += "_" + t), i;
 }
 function tr(t) {
@@ -3058,13 +3058,13 @@ const ie = class ie {
   }
   coreHashSha256() {
     const e = b().Rokt;
-    return D(e?.hashSha256) ? (n) => e.hashSha256(n) : void 0;
+    return M(e?.hashSha256) ? (n) => e.hashSha256(n) : void 0;
   }
   flushPendingPreselectDispatches() {
     Hc(this._preselectState, this.buildPreselectHost());
   }
   isLauncherReadyToAttach() {
-    return !!window.Rokt && D(window.Rokt.createLauncher);
+    return !!window.Rokt && M(window.Rokt.createLauncher);
   }
   /**
    * Returns the user identities from the filtered user, if any.
@@ -3085,10 +3085,10 @@ const ie = class ie {
   }
   getOwningLogEvent() {
     const e = this.getOwningInstanceName(), n = this.getOwningInstance();
-    if (D(n?.logEvent))
+    if (M(n?.logEvent))
       return n.logEvent.bind(n);
     if (!(e && e !== "default_instance"))
-      return D(b()?.logEvent) ? b().logEvent.bind(b()) : void 0;
+      return M(b()?.logEvent) ? b().logEvent.bind(b()) : void 0;
   }
   logEventWithPrivateRuleAttributes(e, n, i, r) {
     const s = this.getOwningInstance();
@@ -3112,7 +3112,7 @@ const ie = class ie {
     if (!(!e || typeof e != "string"))
       try {
         const n = this.getOwningInstance();
-        n && D(n.setIntegrationAttribute) && n.setIntegrationAttribute(ht, {
+        n && M(n.setIntegrationAttribute) && n.setIntegrationAttribute(ht, {
           roktSessionId: e
         });
       } catch {
@@ -3120,14 +3120,14 @@ const ie = class ie {
   }
   readMpSessionId() {
     const e = this.getOwningInstanceName(), n = this.getOwningInstance(), r = n?._SessionManager ?? n?.sessionManager ?? (!e || e === "default_instance" ? b()?.sessionManager : void 0), s = r?.getSessionId ?? r?.getSession;
-    if (D(s))
+    if (M(s))
       return s.call(r) || void 0;
   }
   readMpDeviceId() {
     if (this.isDeviceIdDisabled())
       return;
     const e = this.getOwningInstanceName(), n = this.getOwningInstance();
-    if (D(n?.getDeviceId))
+    if (M(n?.getDeviceId))
       return n.getDeviceId() || void 0;
     if (!(e && e !== "default_instance"))
       return b()?.getDeviceId?.() || void 0;
@@ -3155,45 +3155,30 @@ const ie = class ie {
     this.applyPrivacyFlagsToOptions(r, this._effectivePrivacyFlags || Jc), this._isLauncherCreatedRestricted = this._effectivePrivacyFlags !== null, this._launcherBeforeCreation = this.launcher;
     let s;
     this.isPartnerInLocalLauncherTestGroup() ? s = Promise.resolve(window.Rokt.createLocalLauncher(r)) : s = window.Rokt.createLauncher(r);
-    const o = ++this._launcherAttachSeq, a = this._initStore, c = this._initManager, u = this._initRoktGen, l = async (d) => {
-      try {
-        const f = d?.terminate;
-        D(f) && await Promise.resolve(f.call(d));
-      } catch {
-        return;
-      }
-    };
-    return s.then(async (d) => {
-      if (o !== this._launcherAttachSeq || !this.isOwningInitCurrent(a, c, u)) {
-        await l(d);
-        return;
-      }
-      try {
-        await bl([...i], d);
-      } catch (f) {
-        if (o !== this._launcherAttachSeq || !this.isOwningInitCurrent(a, c, u)) {
-          await l(d);
-          return;
+    const o = ++this._launcherAttachSeq, a = this._initStore, c = this._initManager, u = this._initRoktGen;
+    return s.then(async (l) => {
+      if (!(o !== this._launcherAttachSeq || !this.isOwningInitCurrent(a, c, u))) {
+        try {
+          await bl([...i], l);
+        } catch (d) {
+          if (o !== this._launcherAttachSeq || !this.isOwningInitCurrent(a, c, u))
+            return;
+          throw d;
         }
-        throw f;
+        o !== this._launcherAttachSeq || !this.isOwningInitCurrent(a, c, u) || this.initRoktLauncher(l);
       }
-      if (o !== this._launcherAttachSeq || !this.isOwningInitCurrent(a, c, u)) {
-        await l(d);
-        return;
-      }
-      this.initRoktLauncher(d);
-    }).catch((d) => {
+    }).catch((l) => {
       if (o !== this._launcherAttachSeq || !this.isOwningInitCurrent(a, c, u))
         return;
-      const f = this._launcherAttachState.lifecycle === "attached";
-      if (Bc(this._launcherAttachState), !f) {
-        const g = d instanceof Error ? d.message : String(d);
+      const d = this._launcherAttachState.lifecycle === "attached";
+      if (Bc(this._launcherAttachState), !d) {
+        const f = l instanceof Error ? l.message : String(l);
         this.loggingService?.log({
-          message: `Rokt Kit: Failed to attach Rokt launcher: ${g}`,
+          message: `Rokt Kit: Failed to attach Rokt launcher: ${f}`,
           code: "LAUNCHER_ATTACH_FAILED"
         });
       }
-      console.error("Error creating Rokt launcher:", d);
+      console.error("Error creating Rokt launcher:", l);
     });
   }
   recreateLauncherIfTerminated() {
@@ -3260,7 +3245,7 @@ const ie = class ie {
   isAutoLogPageViewOn() {
     const e = this.getOwningRoktManager();
     try {
-      return D(e?.isAutoLogPageViewEnabled) && e.isAutoLogPageViewEnabled() === !0;
+      return M(e?.isAutoLogPageViewEnabled) && e.isAutoLogPageViewEnabled() === !0;
     } catch {
       return !1;
     }
@@ -3271,7 +3256,7 @@ const ie = class ie {
   isCheckoutIntentActive() {
     const e = this.getOwningRoktManager();
     try {
-      return D(e?.isCheckoutIntentLive) && e.isCheckoutIntentLive() === !0;
+      return M(e?.isCheckoutIntentLive) && e.isCheckoutIntentLive() === !0;
     } catch {
       return !1;
     }
@@ -3281,7 +3266,7 @@ const ie = class ie {
   isLinkIntentWithheld() {
     const e = this.getOwningRoktManager();
     try {
-      return D(e?.areAutoLinkClicksForwarded) && e.areAutoLinkClicksForwarded() === !1;
+      return M(e?.areAutoLinkClicksForwarded) && e.areAutoLinkClicksForwarded() === !1;
     } catch {
       return !1;
     }
@@ -3302,7 +3287,7 @@ const ie = class ie {
   }
   getOwningInstance() {
     const e = this.getOwningInstanceName(), n = b()?.getInstance;
-    if (D(n))
+    if (M(n))
       return e ? n(e) : n();
   }
   isOwningInitCurrent(e, n, i) {
@@ -3337,7 +3322,7 @@ const ie = class ie {
   }
   getOwningCurrentUser() {
     const e = this.getOwningInstanceName(), n = this.getOwningInstance();
-    return n?.Identity && D(n.Identity.getCurrentUser) ? n.Identity.getCurrentUser() ?? null : e && e !== "default_instance" ? null : b()?.Identity?.getCurrentUser?.() ?? null;
+    return n?.Identity && M(n.Identity.getCurrentUser) ? n.Identity.getCurrentUser() ?? null : e && e !== "default_instance" ? null : b()?.Identity?.getCurrentUser?.() ?? null;
   }
   getOwningRoktManager() {
     const e = this.getOwningInstanceName(), n = this.getOwningInstance();
@@ -3348,7 +3333,7 @@ const ie = class ie {
   }
   getOwningActiveForwarders() {
     const e = this.getOwningInstanceName(), n = this.getOwningInstance();
-    return Array.isArray(n?._Store?.activeForwarders) ? n._Store.activeForwarders : D(n?._getActiveForwarders) ? n._getActiveForwarders() : !e || e === "default_instance" ? b()._getActiveForwarders() : [];
+    return Array.isArray(n?._Store?.activeForwarders) ? n._Store.activeForwarders : M(n?._getActiveForwarders) ? n._getActiveForwarders() : !e || e === "default_instance" ? b()._getActiveForwarders() : [];
   }
   isInstanceOptedOut(e) {
     const n = this.getOwningRoktManager();
@@ -3366,9 +3351,9 @@ const ie = class ie {
     const s = this.getOwningCurrentUser(), o = String(this.filters?.filteredUser?.getMPID?.() ?? ""), a = String(s?.getMPID?.() ?? "");
     if (o !== "" && o !== a)
       return !1;
-    if (D(n?._Consent?.isEnabledForUserConsent))
+    if (M(n?._Consent?.isEnabledForUserConsent))
       return n._Consent.isEnabledForUserConsent(r, s);
-    if (!s || !D(b().generateHash))
+    if (!s || !M(b().generateHash))
       return !1;
     const c = {}, u = s.getConsentState?.();
     if (u) {
@@ -3520,7 +3505,7 @@ const ie = class ie {
   // A launcher marked as sent is never sent the same flags again, so it is marked only once the call is made,
   // and unmarked if the call fails, so the next refresh retries it.
   sendPrivacyControl(e, n, i) {
-    if (i && (this._isLauncherCreatedRestricted = !1), !D(e.setPrivacyControl)) {
+    if (i && (this._isLauncherCreatedRestricted = !1), !M(e.setPrivacyControl)) {
       this._privacyControlLauncher = e, this._consentMappings.length && this.warnConsentPrivacyOnce(
         "launcher_setter",
         "Rokt Kit: consent mapping is configured but the launcher cannot apply privacy changes after it loads"
@@ -3593,7 +3578,7 @@ const ie = class ie {
     const s = e.mobile_number;
     h(s) && s.length > 0 && (i.mobile_number = s);
     const o = b().Identity?.modify;
-    if (D(o) && Object.keys(i).length > 0)
+    if (M(o) && Object.keys(i).length > 0)
       try {
         o({ userIdentities: i });
       } catch (c) {
@@ -3670,7 +3655,7 @@ const ie = class ie {
     }
   }
   pushExitIntentExtensionConfig() {
-    !this._exitIntentConfig || !D(window.Rokt?.setExtensionData) || window.Rokt.setExtensionData({
+    !this._exitIntentConfig || !M(window.Rokt?.setExtensionData) || window.Rokt.setExtensionData({
       [nn]: this._exitIntentConfig
     });
   }
@@ -3686,7 +3671,7 @@ const ie = class ie {
     const o = this.getOwningInstance(), a = this.getOwningInstance();
     this._initStore = o?._Store && o._Store === a?._Store ? o._Store : void 0, this._initManager = o?._CookieConsentManager && o._CookieConsentManager === a?._CookieConsentManager ? o._CookieConsentManager : void 0, this._initRoktGen = this.getOwningRoktManager()?._s?.initGeneration;
     const c = this._initStore, u = this._initManager, l = this._initRoktGen, d = Se(e.consentMappingSDK);
-    this._consentMappings = this.parseConsentMappings(d), this._consentMappings.length && !D(this.getOwningInstance()?._CookieConsentManager?.replaceDerivedFlags) && this.warnConsentPrivacyOnce(
+    this._consentMappings = this.parseConsentMappings(d), this._consentMappings.length && !M(this.getOwningInstance()?._CookieConsentManager?.replaceDerivedFlags) && this.warnConsentPrivacyOnce(
       "core_derived_flags",
       "Rokt Kit: consent mapping is configured but this mParticle SDK version cannot apply it"
     ), this.refreshConsentPrivacy(!0);
@@ -3706,11 +3691,11 @@ const ie = class ie {
       g.placementEventAttributeMapping
     );
     this.placementEventAttributeMappingLookup = Zi(w), g.hashedEmailUserIdentityType && (this._mappedEmailSha256Key = g.hashedEmailUserIdentityType.toLowerCase()), this._workspaceIdSyncApiKey = h(g.workspaceIdSyncApiKey) ? g.workspaceIdSyncApiKey : void 0;
-    const _ = this.getOwningRoktManager(), P = _?.domain, { roktExtensionsQueryParams: M, legacyRoktExtensions: m, loadThankYouElement: L } = Ji(
+    const _ = this.getOwningRoktManager(), P = _?.domain, { roktExtensionsQueryParams: N, legacyRoktExtensions: m, loadThankYouElement: L } = Ji(
       g.roktExtensions
     ), T = this.applyExitIntentExtensionOverride(
       v,
-      M
+      N
     ), R = {
       ..._?.launcherOptions || {}
     };
@@ -3795,7 +3780,7 @@ const ie = class ie {
     if (e.EventDataType === dl && (at(), ct(), ye(this._preselectState), this.accountId && (ae(this.accountId), lt(this.accountId), ut(this.accountId))), !this.isKitReady())
       return "Kit not ready for forwarder: " + q;
     const n = this.getOwningRoktManager();
-    if (D(n?.setLocalSessionAttribute) && !Pt(e) && (S(this.placementEventAttributeMappingLookup) || this.applyPlacementEventAttributeMapping(e), !S(this.placementEventMappingLookup))) {
+    if (M(n?.setLocalSessionAttribute) && !Pt(e) && (S(this.placementEventAttributeMappingLookup) || this.applyPlacementEventAttributeMapping(e), !S(this.placementEventMappingLookup))) {
       const i = er(e.EventDataType, e.EventCategory, e.EventName ?? "");
       this.placementEventMappingLookup[String(i)] && n.setLocalSessionAttribute(this.placementEventMappingLookup[String(i)], !0);
     }
@@ -3919,8 +3904,7 @@ const ie = class ie {
    * Persisted preselect records are preserved here and cleared only on revocation, opt-out, or logout.
    */
   onDetach() {
-    this._launcherAttachSeq += 1, this._optOutGeneration += 1, this.invalidateWorkspaceSearch(!0), ye(this._preselectState), this._preselectState.pending = [], this.cancelPendingWaits(), this.disarmPreselectEmailInputListener(), this.onRouteChange = void 0, this.onCheckoutIntent = void 0, this.onPaymentPick = void 0, this.getOwningInstance()?._Store?.configurationLoaded !== !1 && this.setOwnerDevicePersistenceDisabled(!1), this.isKitReady() && D(this.launcher?.terminate) && Promise.resolve().then(() => this.terminate()).catch(() => {
-    });
+    this._launcherAttachSeq += 1, this._optOutGeneration += 1, this.invalidateWorkspaceSearch(!0), ye(this._preselectState), this._preselectState.pending = [], this.cancelPendingWaits(), this.disarmPreselectEmailInputListener(), this.onRouteChange = void 0, this.onCheckoutIntent = void 0, this.onPaymentPick = void 0, this.getOwningInstance()?._Store?.configurationLoaded !== !1 && this.setOwnerDevicePersistenceDisabled(!1);
   }
   /**
    * Cancels any scheduled or pending pre-selection dispatches when the user opts out.
@@ -4134,22 +4118,22 @@ const ie = class ie {
       if (we)
         return this.dropPreselect(s, "form_email_dropped", { cause: we });
     }
-    const P = this.filters || {}, M = P.userAttributeFilters || [], m = P.filteredUser || null, L = m ? m.getMPID() : null, T = L ? String(L) : "";
+    const P = this.filters || {}, N = P.userAttributeFilters || [], m = P.filteredUser || null, L = m ? m.getMPID() : null, T = L ? String(L) : "";
     this._userAttributesMpid && T && T !== this._userAttributesMpid ? (this.userAttributes = this.withoutCarryDeniedAttributes(
       m?.getAllUserAttributes?.() || {}
     ), this.invalidateWorkspaceSearch(!1), this._userAttributesMpid = T) : !this._userAttributesMpid && T && (this._userAttributesMpid = T);
     const R = e.attributes || {}, H = this.withoutCarryDeniedAttributes(this.userAttributes), I = { ...H, ...R }, W = e.preselect === !0 ? this.readTimeOnSite() : void 0;
     W && (Pl.forEach((B) => delete I[B]), Object.assign(I, W));
     let F;
-    P ? P.filterUserAttributes ? F = P.filterUserAttributes(I, M) : F = I : (console.warn("Rokt Kit: No filters available, using user attributes"), F = I);
+    P ? P.filterUserAttributes ? F = P.filterUserAttributes(I, N) : F = I : (console.warn("Rokt Kit: No filters available, using user attributes"), F = I);
     const K = this.withoutCarryDeniedAttributes(F);
     _ && (Object.prototype.hasOwnProperty.call(H, _) ? K[_] = H[_] : delete K[_]);
     const se = Array.isArray(e._staleAttrKeys) ? e._staleAttrKeys : [], V = r !== void 0;
     if (se.length || V) {
       const B = m?.getAllUserAttributes?.(), J = B ? this.withoutCarryDeniedAttributes(
-        P?.filterUserAttributes ? P.filterUserAttributes(B, M) : B
+        P?.filterUserAttributes ? P.filterUserAttributes(B, N) : B
       ) : void 0, we = r ? this.withoutCarryDeniedAttributes(
-        P?.filterUserAttributes ? P.filterUserAttributes(r, M) : r
+        P?.filterUserAttributes ? P.filterUserAttributes(r, N) : r
       ) : void 0;
       for (const _e of Object.keys(K)) {
         const it = _e.toLowerCase(), Ei = se.indexOf(it) !== -1;
@@ -4244,7 +4228,7 @@ const ie = class ie {
   // Logs each press of a placement's response buttons, and each close, as an auto button click. The
   // placement's frame keeps its buttons and text from the page, so only the response kind goes out.
   trackPlacementEngagement(e, n, i, r) {
-    if (!e || !D(e.on))
+    if (!e || !M(e.on))
       return;
     const s = n || this.currentUserSnapshot(), o = i ?? this._optOutGeneration, a = {}, c = (l, d, f) => {
       const g = a[l] || [];
@@ -4281,7 +4265,7 @@ const ie = class ie {
   }
   // Checked when each click is logged, since the launcher calls back outside core's own gates.
   canLogPlacementClick(e, n, i) {
-    return n !== void 0 && this._optOutGeneration !== n || e && this.hasConfirmedUserChangedSince(e, i) ? !1 : this.isCheckoutIntentActive() && this.isForwardingAllowed() && D(this.getOwningLogEvent());
+    return n !== void 0 && this._optOutGeneration !== n || e && this.hasConfirmedUserChangedSince(e, i) ? !1 : this.isCheckoutIntentActive() && this.isForwardingAllowed() && M(this.getOwningLogEvent());
   }
   logPlacementEngagement(e, n, i, r, s) {
     const o = this.getOwningLogEvent();
