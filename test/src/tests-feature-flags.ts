@@ -668,6 +668,233 @@ describe('feature-flags', () => {
             ).to.not.equal('stale-workspace');
         });
 
+        it('does not stop a newer bundle button tracker when a late config response arrives with tracking off', async () => {
+            let resolveEarlierConfig: (value: { status: number; body: string }) => void;
+            const earlierConfigPromise = new Promise(resolve => {
+                resolveEarlierConfig = resolve;
+            });
+            fetchMock.get(urls.config, () => earlierConfigPromise);
+
+            window.mParticle.init(apiKey, {
+                ...window.mParticle.config,
+                requestConfig: true,
+                flags: { autoButtonTracking: 'False' },
+            });
+            expect(typeof resolveEarlierConfig).to.equal('function');
+            const earlierInstance = window.mParticle.getInstance();
+            // Simulate a newer bundle replacing the active instance on window.mParticle
+            // while the earlier bundle's config request is still in flight.
+            delete (window.mParticle as any)._instances[
+                earlierInstance._instanceName
+            ];
+
+            const started = initAndExpectTracker({
+                ...window.mParticle.config,
+                requestConfig: false,
+                flags: { autoButtonTracking: 'True' },
+                kitConfigs: [roktConfig],
+            });
+            await waitForCondition(hasIdentifyReturned);
+            expectTrackerKeptThroughWait(started);
+
+            resolveEarlierConfig({
+                status: 200,
+                body: JSON.stringify({
+                    workspaceToken: 'earlier-workspace',
+                    flags: { autoButtonTracking: 'False' },
+                }),
+            });
+            await earlierConfigPromise;
+            await fetchMock.flush(true);
+            await new Promise(resolve => setTimeout(resolve, 0));
+
+            expectTrackerKeptThroughWait(started);
+            expect(activeTracker()).to.equal(started.tracker);
+            expect(activeTracker() && activeTracker().isActive).to.equal(true);
+            expect(
+                earlierInstance._Store.SDKConfig.workspaceToken
+            ).to.equal('earlier-workspace');
+        });
+
+        it('does not replace a newer bundle button tracker when a late config response arrives with tracking on', async () => {
+            let resolveEarlierConfig: (value: { status: number; body: string }) => void;
+            const earlierConfigPromise = new Promise(resolve => {
+                resolveEarlierConfig = resolve;
+            });
+            fetchMock.get(urls.config, () => earlierConfigPromise);
+
+            window.mParticle.init(apiKey, {
+                ...window.mParticle.config,
+                requestConfig: true,
+                flags: { autoButtonTracking: 'True' },
+            });
+            expect(typeof resolveEarlierConfig).to.equal('function');
+            const earlierInstance = window.mParticle.getInstance();
+            // Simulate a newer bundle replacing the active instance on window.mParticle
+            // while the earlier bundle's config request is still in flight.
+            delete (window.mParticle as any)._instances[
+                earlierInstance._instanceName
+            ];
+
+            const started = initAndExpectTracker({
+                ...window.mParticle.config,
+                requestConfig: false,
+                flags: { autoButtonTracking: 'True' },
+                kitConfigs: [roktConfig],
+            });
+            await waitForCondition(hasIdentifyReturned);
+            expectTrackerKeptThroughWait(started);
+
+            resolveEarlierConfig({
+                status: 200,
+                body: JSON.stringify({
+                    workspaceToken: 'earlier-workspace',
+                    flags: { autoButtonTracking: 'True' },
+                }),
+            });
+            await earlierConfigPromise;
+            await fetchMock.flush(true);
+            await new Promise(resolve => setTimeout(resolve, 0));
+
+            expectTrackerKeptThroughWait(started);
+            expect(activeTracker()).to.equal(started.tracker);
+            expect(activeTracker() && activeTracker().isActive).to.equal(true);
+            expect(
+                earlierInstance._Store.SDKConfig.workspaceToken
+            ).to.equal('earlier-workspace');
+        });
+
+        it('starts button tracking when a tracking-enabled named instance finishes config after another named instance starts with tracking off', async () => {
+            let resolveConfig: (value: { status: number; body: string }) => void;
+            const configPromise = new Promise(resolve => {
+                resolveConfig = resolve;
+            });
+            fetchMock.get(urls.config, () => configPromise);
+
+            window.mParticle.init(
+                apiKey,
+                {
+                    ...window.mParticle.config,
+                    requestConfig: true,
+                    flags: { autoButtonTracking: 'True' },
+                    kitConfigs: [roktConfig],
+                },
+                'tracking_on_instance'
+            );
+            expect(typeof resolveConfig).to.equal('function');
+
+            window.mParticle.init(
+                apiKey,
+                {
+                    ...window.mParticle.config,
+                    requestConfig: false,
+                    flags: { autoButtonTracking: 'False' },
+                },
+                'tracking_off_instance'
+            );
+            expect(activeTracker()).to.equal(undefined);
+
+            resolveConfig({
+                status: 200,
+                body: JSON.stringify({
+                    workspaceToken: 'tracking-on-workspace',
+                    flags: { autoButtonTracking: 'True' },
+                }),
+            });
+            await configPromise;
+            await fetchMock.flush(true);
+            await new Promise(resolve => setTimeout(resolve, 0));
+
+            expect(activeTracker()).to.not.equal(undefined);
+            expect(activeTracker() && activeTracker().isActive).to.equal(true);
+        });
+
+        it('starts button tracking when a second SDK copy replaces window.mParticle without calling init', async () => {
+            let resolveConfig: (value: { status: number; body: string }) => void;
+            const configPromise = new Promise(resolve => {
+                resolveConfig = resolve;
+            });
+            fetchMock.get(urls.config, () => configPromise);
+
+            window.mParticle.init(apiKey, {
+                ...window.mParticle.config,
+                requestConfig: true,
+                flags: { autoButtonTracking: 'True' },
+                kitConfigs: [roktConfig],
+            });
+            expect(typeof resolveConfig).to.equal('function');
+
+            const originalMParticle = window.mParticle;
+            try {
+                // Simulate evaluating a second SDK bundle that overwrites
+                // window.mParticle without calling init(). Bundle evaluation
+                // populates default_instance with no _Store.
+                (window as any).mParticle = {
+                    _instances: { default_instance: {} },
+                    Store: {},
+                };
+
+                resolveConfig({
+                    status: 200,
+                    body: JSON.stringify({
+                        workspaceToken: 'active-workspace',
+                        flags: { autoButtonTracking: 'True' },
+                    }),
+                });
+                await configPromise;
+                await fetchMock.flush(true);
+                await new Promise(resolve => setTimeout(resolve, 0));
+
+                expect(activeTracker()).to.not.equal(undefined);
+                expect(activeTracker() && activeTracker().isActive).to.equal(true);
+            } finally {
+                window.mParticle = originalMParticle;
+            }
+        });
+
+        it('skips button tracking when a second SDK copy starts its own init before an earlier config resolves', async () => {
+            let resolveConfig: (value: { status: number; body: string }) => void;
+            const configPromise = new Promise(resolve => {
+                resolveConfig = resolve;
+            });
+            fetchMock.get(urls.config, () => configPromise);
+
+            window.mParticle.init(apiKey, {
+                ...window.mParticle.config,
+                requestConfig: true,
+                flags: { autoButtonTracking: 'True' },
+                kitConfigs: [roktConfig],
+            });
+            expect(typeof resolveConfig).to.equal('function');
+
+            const originalMParticle = window.mParticle;
+            try {
+                // Simulate a second SDK bundle whose default instance has
+                // started init (including an unpatched copy that does not
+                // write __mpBtnInitOwner__).
+                const newerStore = { SDKConfig: {} };
+                (window as any).mParticle = {
+                    _instances: { default_instance: { _Store: newerStore } },
+                    Store: newerStore,
+                };
+
+                resolveConfig({
+                    status: 200,
+                    body: JSON.stringify({
+                        workspaceToken: 'stale-bundle-workspace',
+                        flags: { autoButtonTracking: 'True' },
+                    }),
+                });
+                await configPromise;
+                await fetchMock.flush(true);
+                await new Promise(resolve => setTimeout(resolve, 0));
+
+                expect(activeTracker()).to.equal(undefined);
+            } finally {
+                window.mParticle = originalMParticle;
+            }
+        });
+
         describe('the button tracking module', () => {
             const canDetect = typeof Event.prototype.composedPath === 'function';
             const moduleName = 'buttonTracking';

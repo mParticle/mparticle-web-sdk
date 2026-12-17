@@ -992,6 +992,18 @@ describe('Amplitude forwarder', function () {
         done();
     });
 
+    it('should return an error object when setOptOut is called before init', function (done) {
+        var uninitializedForwarder = new mParticle.forwarder.constructor();
+        var result = uninitializedForwarder.setOptOut(true);
+
+        result.should.have.property(
+            'error',
+            'Cannot call setOptOut on forwarder Amplitude, not initialized'
+        );
+
+        done();
+    });
+
     it('should parse forwarder settings', function (done) {
         amplitude.instances.newInstance.settings.should.have.property(
             'saveEvents',

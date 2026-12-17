@@ -91,7 +91,42 @@ function userAttributesMatchFilter(
     return false;
 }
 
-let forwardersInitGeneration = 0;
+const FORWARDERS_INIT_GENERATION_KEY = '__mpForwardersInitGeneration__';
+const MAX_SAFE_GENERATION = 9007199254740991;
+const NOT_INITIALIZED_PATTERN = /^(?:(?:can't|cannot)\b.*,\s*not(?:\s+yet)?\s+initialized\.?|kit\s+not(?:\s+yet)?\s+initialized(?:\s*[:.].*)?|not(?:\s+yet)?\s+initialized\.?)$/i;
+let fallbackForwardersInitGeneration = 0;
+
+function isValidGeneration(value: unknown): value is number {
+    return (
+        typeof value === 'number' &&
+        isFinite(value) &&
+        Math.floor(value) === value &&
+        value > 0 &&
+        value < MAX_SAFE_GENERATION - 1
+    );
+}
+
+function nextForwardersInitGeneration(): number {
+    if (fallbackForwardersInitGeneration >= MAX_SAFE_GENERATION - 1) {
+        fallbackForwardersInitGeneration = 0;
+    }
+    const seed = Math.max(Date.now(), fallbackForwardersInitGeneration + 1);
+    if (typeof window !== 'undefined') {
+        const win = window as any;
+        try {
+            const raw = win[FORWARDERS_INIT_GENERATION_KEY];
+            const current = isValidGeneration(raw) ? raw : 0;
+            const next = Math.max(current + 1, seed);
+            fallbackForwardersInitGeneration = next;
+            win[FORWARDERS_INIT_GENERATION_KEY] = next;
+            return next;
+        } catch {
+            // Ignore unreadable or read-only window properties in constrained environments.
+        }
+    }
+    fallbackForwardersInitGeneration = seed;
+    return seed;
+}
 
 function logKitError(
     mpInstance: IMParticleWebSDKInstance,
@@ -125,6 +160,12 @@ function invokeKitCallback(
     if (result && typeof result === 'object' && 'error' in result) {
         onError();
         logKitError(mpInstance, (result as { error: string }).error);
+    } else if (
+        typeof result === 'string' &&
+        NOT_INITIALIZED_PATTERN.test(result)
+    ) {
+        onError();
+        logKitError(mpInstance, result);
     } else {
         onSuccess();
         if (typeof result === 'string' && result) {
@@ -189,7 +230,12 @@ export function applyForwarderOptOut(
         }
         return;
     }
+    const optOutSeq = (f._optOutSeq || 0) + 1;
+    f._optOutSeq = optOutSeq;
     const onFail = function() {
+        if (f._optOutSeq !== optOutSeq) {
+            return;
+        }
         delete f._pendingOptOut;
         delete f._pendingOptOutRestore;
         if (isOptingOut) {
@@ -206,6 +252,9 @@ export function applyForwarderOptOut(
             forwarder.setOptOut(isOptingOut, createConsentUser(user)),
             onFail,
             function() {
+                if (f._optOutSeq !== optOutSeq) {
+                    return;
+                }
                 delete f._pendingOptOut;
                 delete f._pendingOptOutRestore;
                 if (isOptingOut) {
@@ -221,13 +270,48 @@ export function applyForwarderOptOut(
     }
 }
 
+export function isForwarderEnabled(
+    mpInstance: IMParticleWebSDKInstance,
+    forwarder: ConfiguredKit,
+    targetUser: IMParticleUser,
+    forwardersInstance?: Pick<
+        IForwarders,
+        'isEnabledForUserAttributes' | 'isEnabledForUnknownUser'
+    >
+): boolean {
+    const forwarders = forwardersInstance || mpInstance._Forwarders;
+    if (
+        !mpInstance._Consent ||
+        typeof mpInstance._Consent.isEnabledForUserConsent !== 'function' ||
+        !forwarders ||
+        typeof forwarders.isEnabledForUserAttributes !== 'function' ||
+        typeof forwarders.isEnabledForUnknownUser !== 'function'
+    ) {
+        return false;
+    }
+    return (
+        mpInstance._Consent.isEnabledForUserConsent(
+            forwarder.filteringConsentRuleValues,
+            targetUser
+        ) &&
+        forwarders.isEnabledForUserAttributes(
+            forwarder.filteringUserAttributeValue,
+            targetUser
+        ) &&
+        forwarders.isEnabledForUnknownUser(
+            forwarder.excludeAnonymousUser,
+            targetUser
+        )
+    );
+}
+
 export default function Forwarders(
     this: IForwarders,
     mpInstance: IMParticleWebSDKInstance,
     kitBlocker: KitBlocker
 ): void {
     const self = this;
-    const initGeneration = ++forwardersInitGeneration;
+    const initGeneration = nextForwardersInitGeneration();
     let initPassGeneration = 0;
 
     function callLogout(f: any, p: number): any {
@@ -255,26 +339,6 @@ export default function Forwarders(
         setUserAttribute: 'setUserAttribute',
         removeUserAttribute: 'removeUserAttribute',
     };
-
-    function isForwarderEnabled(
-        forwarder: ConfiguredKit,
-        targetUser: IMParticleUser
-    ): boolean {
-        return (
-            mpInstance._Consent.isEnabledForUserConsent(
-                forwarder.filteringConsentRuleValues,
-                targetUser
-            ) &&
-            self.isEnabledForUserAttributes(
-                forwarder.filteringUserAttributeValue,
-                targetUser
-            ) &&
-            self.isEnabledForUnknownUser(
-                forwarder.excludeAnonymousUser,
-                targetUser
-            )
-        );
-    }
 
     this.initForwarders = function(
         userIdentities: UserIdentities,
@@ -459,6 +523,8 @@ export default function Forwarders(
                     } else if (mpInstance._Store.isEnabled !== false) {
                         if (!(mpInstance._Store as any)._inSetOptOut) {
                             if (f._pendingOptOutRestore) {
+                                delete f._pendingOptOutRestore;
+                                delete f._optedOutBySdk;
                                 applyForwarderOptOut(
                                     mpInstance,
                                     forwarder,
@@ -467,6 +533,7 @@ export default function Forwarders(
                                 );
                             } else if (f._optedOutBySdk) {
                                 if (!wasActive) {
+                                    delete f._optedOutBySdk;
                                     applyForwarderOptOut(
                                         mpInstance,
                                         forwarder,
@@ -533,7 +600,12 @@ export default function Forwarders(
                             }
                             return false;
                         }
-                        return isForwarderEnabled(forwarder, currentUser);
+                        return isForwarderEnabled(
+                            mpInstance,
+                            forwarder,
+                            currentUser,
+                            self
+                        );
                     }
                 );
                 if (initPassGeneration === rebuildGeneration) {

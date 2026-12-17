@@ -28,7 +28,10 @@ import Store, { IStore } from './store';
 import { Logger } from './logger';
 import Persistence from './persistence';
 import Events from './events';
-import Forwarders, { applyForwarderOptOut } from './forwarders';
+import Forwarders, {
+    applyForwarderOptOut,
+    isForwarderEnabled,
+} from './forwarders';
 import { ConfiguredKit, IForwarders } from './forwarders.interfaces';
 import ServerModel, { IServerModel } from './serverModel';
 import ForwardingStatsUploader, {
@@ -315,6 +318,7 @@ export default function mParticleInstance(this: IMParticleWebSDKInstance, instan
             instance._Persistence.resetPersistence();
             // The Rokt manager keeps its own store reference, so stop button
             // tracking here rather than relying on the deleted store.
+            clearButtonTrackingInitOwner(instance);
             resetButtonTrackingModule();
             instance._ButtonTracker = undefined;
             if (instance._Store) {
@@ -343,6 +347,7 @@ export default function mParticleInstance(this: IMParticleWebSDKInstance, instan
 
         resetPageViewTracking();
         instance._PageViewTracker = undefined;
+        clearButtonTrackingInitOwner();
         resetButtonTrackingModule();
         instance._ButtonTracker = undefined;
 
@@ -1233,23 +1238,66 @@ export default function mParticleInstance(this: IMParticleWebSDKInstance, instan
 
         const targetForwarders: ConfiguredKit[] = [];
         const activeForwarders = self._Store.activeForwarders || [];
+        const seenForwarders =
+            typeof Set === 'function'
+                ? new Set<ConfiguredKit>(activeForwarders)
+                : null;
+        const activeSet =
+            typeof Set === 'function'
+                ? new Set<ConfiguredKit>(activeForwarders)
+                : null;
         activeForwarders.forEach(function(forwarder) {
             targetForwarders.push(forwarder);
         });
-        if (isOptingOut && self._Store.configuredForwarders) {
+        if (self._Store.configuredForwarders) {
             self._Store.configuredForwarders.forEach(function(forwarder) {
                 if (
-                    forwarder.initialized &&
-                    targetForwarders.indexOf(forwarder) === -1
+                    !forwarder.initialized ||
+                    (seenForwarders
+                        ? seenForwarders.has(forwarder)
+                        : targetForwarders.indexOf(forwarder) !== -1)
                 ) {
+                    return;
+                }
+                if (isOptingOut) {
+                    if (seenForwarders) {
+                        seenForwarders.add(forwarder);
+                    }
                     targetForwarders.push(forwarder);
+                } else {
+                    const f = forwarder as any;
+                    if (
+                        (f._optedOutBySdk || f._pendingOptOutRestore) &&
+                        typeof forwarder.setOptOut === 'function'
+                    ) {
+                        if (seenForwarders) {
+                            seenForwarders.add(forwarder);
+                        }
+                        targetForwarders.push(forwarder);
+                    }
                 }
             });
         }
         if (targetForwarders.length) {
-            const currentUser = self.Identity.getCurrentUser();
             targetForwarders.forEach(function(forwarder) {
-                applyForwarderOptOut(self, forwarder, currentUser, isOptingOut);
+                if (self._Store.isEnabled !== !isOptingOut) {
+                    return;
+                }
+                const user = self.Identity.getCurrentUser();
+                const wasActive = activeSet
+                    ? activeSet.has(forwarder)
+                    : activeForwarders.indexOf(forwarder) !== -1;
+                if (!isOptingOut && !wasActive) {
+                    if (!isForwarderEnabled(self, forwarder, user)) {
+                        return;
+                    }
+                }
+                if (!isOptingOut) {
+                    const f = forwarder as any;
+                    delete f._pendingOptOutRestore;
+                    delete f._optedOutBySdk;
+                }
+                applyForwarderOptOut(self, forwarder, user, isOptingOut);
             });
         }
         if (self._RoktManager) {
@@ -1454,6 +1502,105 @@ export default function mParticleInstance(this: IMParticleWebSDKInstance, instan
     }
 }
 
+const BUTTON_TRACKING_OWNER_KEY = '__mpBtnInitOwner__';
+
+type WindowWithButtonTrackingOwner = Window & {
+    [BUTTON_TRACKING_OWNER_KEY]?: Dictionary<IMParticleWebSDKInstance>;
+};
+
+let bundleInitializedInstances: Dictionary<
+    IMParticleWebSDKInstance
+> = Object.create(null);
+
+function hasOtherInitializedWindowManager(
+    mpInstance: IMParticleWebSDKInstance
+): boolean {
+    if (typeof window === 'undefined' || !window.mParticle) {
+        return false;
+    }
+    const instances = (window.mParticle as any)._instances;
+    if (!instances || typeof instances !== 'object') {
+        const store = window.mParticle.Store as any;
+        return Boolean(
+            store && store !== mpInstance._Store && store.SDKConfig
+        );
+    }
+    if (instances[mpInstance._instanceName] === mpInstance) {
+        return false;
+    }
+    return Object.keys(instances).some(name => {
+        const candidate = instances[name];
+        return Boolean(
+            candidate && candidate !== mpInstance && candidate._Store
+        );
+    });
+}
+
+function recordButtonTrackingInitOwner(
+    mpInstance: IMParticleWebSDKInstance
+): void {
+    if (hasOtherInitializedWindowManager(mpInstance)) {
+        return;
+    }
+    bundleInitializedInstances[mpInstance._instanceName] = mpInstance;
+    if (typeof window !== 'undefined') {
+        (window as WindowWithButtonTrackingOwner)[
+            BUTTON_TRACKING_OWNER_KEY
+        ] = bundleInitializedInstances;
+    }
+}
+
+function clearButtonTrackingInitOwner(
+    mpInstance?: IMParticleWebSDKInstance
+): void {
+    if (mpInstance) {
+        if (
+            bundleInitializedInstances[mpInstance._instanceName] === mpInstance
+        ) {
+            delete bundleInitializedInstances[mpInstance._instanceName];
+        }
+        if (
+            typeof window !== 'undefined' &&
+            (window as WindowWithButtonTrackingOwner)[
+                BUTTON_TRACKING_OWNER_KEY
+            ] === bundleInitializedInstances &&
+            Object.keys(bundleInitializedInstances).length === 0
+        ) {
+            delete (window as WindowWithButtonTrackingOwner)[
+                BUTTON_TRACKING_OWNER_KEY
+            ];
+        }
+        return;
+    }
+    bundleInitializedInstances = Object.create(null);
+    if (typeof window !== 'undefined') {
+        delete (window as WindowWithButtonTrackingOwner)[
+            BUTTON_TRACKING_OWNER_KEY
+        ];
+    }
+}
+
+function isActiveWindowInstance(
+    mpInstance: IMParticleWebSDKInstance
+): boolean {
+    if (typeof window === 'undefined') {
+        return true;
+    }
+    if (hasOtherInitializedWindowManager(mpInstance)) {
+        return false;
+    }
+    const owner = (window as WindowWithButtonTrackingOwner)[
+        BUTTON_TRACKING_OWNER_KEY
+    ];
+    if (!owner || typeof owner !== 'object') {
+        return false;
+    }
+    return (
+        owner === bundleInitializedInstances &&
+        owner[mpInstance._instanceName] === mpInstance
+    );
+}
+
 // Builds the button tracker from its registered module when a tracking flag
 // is on. A missing module, or one that throws, turns both flags off.
 function buildButtonTracker(mpInstance: IMParticleWebSDKInstance): void {
@@ -1496,7 +1643,9 @@ function turnButtonTrackingOff(
         code: ErrorCodes.BUTTON_TRACKING_OFF,
         severity: WSDKErrorSeverity.WARNING,
     });
-    resetButtonTrackingModule();
+    if (isActiveWindowInstance(mpInstance)) {
+        resetButtonTrackingModule();
+    }
 }
 
 // Some (server) config settings need to be returned before they are set on SDKConfig in a self hosted environment
@@ -1535,7 +1684,9 @@ function completeSDKInitialization(apiKey, config, mpInstance) {
     if (mpInstance._Store.webviewBridgeEnabled) {
         mpInstance._NativeSdkHelpers.initializeSessionAttributes(apiKey);
         // Button tracking never runs as a native passthrough.
-        resetButtonTrackingModule();
+        if (isActiveWindowInstance(mpInstance)) {
+            resetButtonTrackingModule();
+        }
         mpInstance._RoktManager.setAutoButtonClicksForwarded(false);
         mpInstance._RoktManager.setAutoLinkClicksForwarded(false);
         mpInstance._RoktManager._detach();
@@ -1678,20 +1829,22 @@ function completeSDKInitialization(apiKey, config, mpInstance) {
             mpInstance._PageViewTracker.teardown();
         }
 
-        if ((logButtons || logLinks) && mpInstance._ButtonTracker) {
-            try {
-                mpInstance._ButtonTracker.init({
-                    hasRoktKit: !!roktConfig,
-                    logButtons,
-                    logLinks,
-                });
-            } catch (error) {
-                turnButtonTrackingOff(mpInstance, error);
+        if (isActiveWindowInstance(mpInstance)) {
+            if ((logButtons || logLinks) && mpInstance._ButtonTracker) {
+                try {
+                    mpInstance._ButtonTracker.init({
+                        hasRoktKit: !!roktConfig,
+                        logButtons,
+                        logLinks,
+                    });
+                } catch (error) {
+                    turnButtonTrackingOff(mpInstance, error);
+                }
+            } else {
+                // Also retires a tracker left by an earlier bundle load. Like APV,
+                // this assumes a single active SDK instance.
+                resetButtonTrackingModule();
             }
-        } else {
-            // Also retires a tracker left by an earlier bundle load. Like APV,
-            // this assumes a single active SDK instance.
-            resetButtonTrackingModule();
         }
 
         processIdentityCallback(
@@ -1814,8 +1967,11 @@ function runPreConfigFetchInitialization(mpInstance, apiKey, config) {
     takeSDKModuleWarnings().forEach(warning => mpInstance.Logger.warning(warning));
     mpInstance._Store = new Store(config, mpInstance, apiKey);
     window.mParticle.Store = mpInstance._Store;
+    recordButtonTrackingInitOwner(mpInstance);
     // Button tracking stops until this init's config decides whether it runs.
-    resetButtonTrackingModule();
+    if (isActiveWindowInstance(mpInstance)) {
+        resetButtonTrackingModule();
+    }
     mpInstance.Logger.verbose(StartingInitialization);
 
     // Initialize CookieConsentManager with privacy flags from launcherOptions
