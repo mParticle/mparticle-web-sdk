@@ -2503,6 +2503,228 @@ describe('Rokt Forwarder', () => {
           expect.objectContaining({ mpid: 'B', customerid: 'cust-B', email: 'b@example.com' }),
         );
       });
+
+      it('drops a guest call carrying email_sha256, mixed-case, or encrypted email aliases when another user is identified during the search', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const logSpy = vi.spyOn(kit.loggingService, 'logPlacementDiagnostic');
+        for (const attributes of [
+          { email_sha256: 'guest-sha256' },
+          { Email_Sha256: 'guest-sha256' },
+          { email_sha256enc: 'guest-encrypted-sha256' },
+          { emailsha256enc: 'guest-encrypted-sha256' },
+          { Email: 'guest@example.com' },
+        ]) {
+          (window as any).Rokt.selectPlacementsCalled = false;
+          coreUser = { mpid: 'guest', loggedIn: false, identities: {} };
+          kit.filters.filteredUser = makeUser('guest');
+          kit.userAttributes = {};
+          kit._workspaceSearchInFlightPromise = new Promise<void>((resolve) => {
+            finishSearch = resolve;
+          });
+          const selection = kit.selectPlacements({
+            identifier: 'test-placement',
+            attributes,
+            preselect: true,
+          });
+          identify('B', true, { email: 'b@example.com', customerid: 'cust-B' });
+          finishSearch();
+
+          expect(await selection).toBeUndefined();
+          expect((window as any).Rokt.selectPlacementsCalled).toBeFalsy();
+          expect(logSpy).toHaveBeenCalledWith(
+            expect.objectContaining({ message: 'Rokt Kit: preselect missed [reason=user_changed_dropped]' }),
+          );
+          logSpy.mockClear();
+        }
+        logSpy.mockRestore();
+      });
+
+      it('drops a guest call carrying email_sha256 when another user is identified while the launcher is recreated', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const logSpy = vi.spyOn(kit.loggingService, 'logPlacementDiagnostic');
+        kit._workspaceSearchInFlightPromise = null;
+        kit.launcher.terminate = () => Promise.resolve();
+        await kit.terminate();
+        coreUser = { mpid: 'guest', loggedIn: false, identities: {} };
+        kit.filters.filteredUser = makeUser('guest');
+        kit.userAttributes = {};
+        const selection = kit.selectPlacements({
+          identifier: 'test-placement',
+          attributes: { email_sha256: 'guest-sha256' },
+          preselect: true,
+        });
+        identify('B', true, { email: 'b@example.com', customerid: 'cust-B' });
+
+        expect(await selection).toBeUndefined();
+        expect((window as any).Rokt.selectPlacementsCalled).toBeFalsy();
+        expect(logSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ message: 'Rokt Kit: preselect missed [reason=user_changed_dropped]' }),
+        );
+        logSpy.mockRestore();
+      });
+
+      it('drops aliased email_sha256 and encrypted forms when the user changes during the search even if the new user holds that hash', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const logSpy = vi.spyOn(kit.loggingService, 'log');
+        kit._mappedEmailSha256Key = 'other';
+
+        try {
+          const identifiedAlias = kit.selectPlacements({
+            identifier: 'test-placement',
+            attributes: { email_sha256: 'sha256-B', firstname: 'call-for-A' },
+          });
+          identify('B', true, { other: 'sha256-B', customerid: 'cust-B' });
+          finishSearch();
+          expect(await identifiedAlias).toBeUndefined();
+          expect((window as any).Rokt.selectPlacementsCalled).toBeFalsy();
+          expect(logSpy).toHaveBeenCalledWith(expect.objectContaining({ code: 'SELECT_PLACEMENTS_USER_CHANGED' }));
+
+          (window as any).Rokt.selectPlacementsCalled = false;
+          coreUser = { mpid: 'guest', loggedIn: false, identities: {} };
+          kit.filters.filteredUser = makeUser('guest');
+          kit.userAttributes = {};
+          kit._workspaceSearchInFlightPromise = new Promise<void>((resolve) => {
+            finishSearch = resolve;
+          });
+          const encrypted = kit.selectPlacements({
+            identifier: 'test-placement',
+            attributes: { email_sha256enc: 'cipher-B' },
+          });
+          identify('B', true, { other: 'sha256-B', customerid: 'cust-B' });
+          finishSearch();
+          expect(await encrypted).toBeUndefined();
+          expect((window as any).Rokt.selectPlacementsCalled).toBeFalsy();
+        } finally {
+          logSpy.mockRestore();
+        }
+      });
+
+      it('drops a guest call when a session-only email_sha256 is present and another user is identified during the search', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const logSpy = vi.spyOn(kit.loggingService, 'logPlacementDiagnostic');
+        const originalSession = (window as any).mParticle._Store?.localSessionAttributes;
+        (window as any).mParticle._Store = {
+          ...(window as any).mParticle._Store,
+          localSessionAttributes: { email_sha256: 'session-guest-sha256' },
+        };
+        try {
+          coreUser = { mpid: 'guest', loggedIn: false, identities: {} };
+          kit.filters.filteredUser = makeUser('guest');
+          kit.userAttributes = {};
+          const selection = kit.selectPlacements({
+            identifier: 'test-placement',
+            attributes: {},
+            preselect: true,
+          });
+          identify('B', true, { email: 'b@example.com', customerid: 'cust-B' });
+          finishSearch();
+
+          expect(await selection).toBeUndefined();
+          expect((window as any).Rokt.selectPlacementsCalled).toBeFalsy();
+          expect(logSpy).toHaveBeenCalledWith(
+            expect.objectContaining({ message: 'Rokt Kit: preselect missed [reason=user_changed_dropped]' }),
+          );
+        } finally {
+          (window as any).mParticle._Store.localSessionAttributes = originalSession;
+          logSpy.mockRestore();
+        }
+      });
+
+      it('keeps a waiting call carrying both email and emailsha256 when hashedEmailUserIdentityType is unset and core identifies with that email', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        kit._mappedEmailSha256Key = undefined;
+        coreUser = { mpid: 'guest', loggedIn: false, identities: {} };
+        kit.filters.filteredUser = makeUser('guest');
+        kit.userAttributes = {};
+        const selection = kit.selectPlacements({
+          identifier: 'test-placement',
+          attributes: { email: 'b@example.com', emailsha256: 'hash-b' },
+        });
+        identify('B', true, { email: 'b@example.com', customerid: 'cust-B' });
+        finishSearch();
+
+        await selection;
+
+        expect((window as any).Rokt.selectPlacementsCalled).toBe(true);
+        expect((window as any).Rokt.selectPlacementsOptions.attributes).toEqual(
+          expect.objectContaining({ mpid: 'B', customerid: 'cust-B', email: 'b@example.com' }),
+        );
+      });
+
+      it('drops a waiting guest preselection carrying conflicting emailsha256 and mapped hashed-email attributes across search and launcher recreation', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const logSpy = vi.spyOn(kit.loggingService, 'logPlacementDiagnostic');
+        const previousMappedKey = kit._mappedEmailSha256Key;
+        kit._mappedEmailSha256Key = 'other';
+        try {
+          coreUser = { mpid: 'guest', loggedIn: false, identities: {} };
+          kit.filters.filteredUser = makeUser('guest');
+          kit.userAttributes = {};
+          const duringSearch = kit.selectPlacements({
+            identifier: 'test-placement',
+            attributes: { emailsha256: 'hash-b', other: 'hash-old' },
+            preselect: true,
+          });
+          identify('B', true, { other: 'hash-b', customerid: 'cust-B' });
+          finishSearch();
+
+          expect(await duringSearch).toBeUndefined();
+          expect((window as any).Rokt.selectPlacementsCalled).toBeFalsy();
+          expect(logSpy).toHaveBeenCalledWith(
+            expect.objectContaining({ message: 'Rokt Kit: preselect missed [reason=user_changed_dropped]' }),
+          );
+
+          logSpy.mockClear();
+          (window as any).Rokt.selectPlacementsCalled = false;
+          kit._workspaceSearchInFlightPromise = null;
+          kit.launcher.terminate = () => Promise.resolve();
+          await kit.terminate();
+          coreUser = { mpid: 'guest', loggedIn: false, identities: {} };
+          kit.filters.filteredUser = makeUser('guest');
+          kit.userAttributes = {};
+          const duringRecreation = kit.selectPlacements({
+            identifier: 'test-placement',
+            attributes: { emailsha256: 'hash-b', other: 'hash-old' },
+            preselect: true,
+          });
+          identify('B', true, { other: 'hash-b', customerid: 'cust-B' });
+
+          expect(await duringRecreation).toBeUndefined();
+          expect((window as any).Rokt.selectPlacementsCalled).toBeFalsy();
+          expect(logSpy).toHaveBeenCalledWith(
+            expect.objectContaining({ message: 'Rokt Kit: preselect missed [reason=user_changed_dropped]' }),
+          );
+        } finally {
+          kit._mappedEmailSha256Key = previousMappedKey;
+          logSpy.mockRestore();
+        }
+      });
+
+      it('keeps a waiting guest preselection carrying matching emailsha256 and mapped hashed-email attributes when core identifies with that hash', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const previousMappedKey = kit._mappedEmailSha256Key;
+        kit._mappedEmailSha256Key = 'other';
+        try {
+          coreUser = { mpid: 'guest', loggedIn: false, identities: {} };
+          kit.filters.filteredUser = makeUser('guest');
+          kit.userAttributes = {};
+          const selection = kit.selectPlacements({
+            identifier: 'test-placement',
+            attributes: { emailsha256: 'hash-b', other: 'hash-b' },
+            preselect: true,
+          });
+          identify('B', true, { other: 'hash-b', customerid: 'cust-B' });
+          finishSearch();
+          await selection;
+
+          expect((window as any).Rokt.selectPlacementsCalled).toBe(true);
+          expect((window as any).Rokt.selectPlacementsOptions.attributes).toEqual(
+            expect.objectContaining({ mpid: 'B', customerid: 'cust-B', emailsha256: 'hash-b', other: 'hash-b' }),
+          );
+        } finally {
+          kit._mappedEmailSha256Key = previousMappedKey;
+        }
+      });
     });
 
     describe('the selectPlacements event when the user changes before the selection resolves', () => {

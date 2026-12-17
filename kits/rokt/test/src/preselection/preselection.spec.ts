@@ -32,6 +32,7 @@ import {
   isPreselectAttributeKey,
   isPreselectEmailKey,
   hasPreselectEmail,
+  hasHashedPreselectEmail,
   hasPartnerEmail,
   isPreselectTriggerEventName,
   applyPreselectionConfigSetting,
@@ -2849,6 +2850,80 @@ describe('preselection', () => {
 
       expect(selectPlacementsCalls).toHaveLength(1);
       expect((selectPlacementsCalls[0].attributes as Record<string, unknown>).email).toBe('guest@example.com');
+    });
+
+    it('fires at the commit click for a guest with no user identities when email_sha256 is in user attributes', () => {
+      const hash = 'a'.repeat(64);
+      mockConfig.current = [{ ...CONFIG_ENTRY, attributeKeys: ['email_sha256'], dispatchDelayMs: 5000 }];
+      host.userAttributes = { email_sha256: hash };
+      host.getUserIdentities = () => ({});
+      host.filteredUser = {
+        getUserIdentities: () => ({ userIdentities: {} }),
+        getMPID: () => MPID,
+      } as unknown as PreselectHost['filteredUser'];
+      maybeFirePreselect(state, host, buildEvent(), PATHNAME);
+
+      send('commit');
+
+      expect(selectPlacementsCalls).toHaveLength(1);
+      expect((selectPlacementsCalls[0].attributes as Record<string, unknown>).email_sha256).toBe(hash);
+      expect(loggedDiagnostics.filter((entry) => entry.code === 'PRESELECT_MISSED')).toEqual([]);
+    });
+
+    it('fires at the commit click for a guest with no user identities when email_sha256 is on the event attributes', () => {
+      const hash = 'b'.repeat(64);
+      mockConfig.current = [{ ...CONFIG_ENTRY, attributeKeys: ['email_sha256'], dispatchDelayMs: 5000 }];
+      host.userAttributes = {};
+      host.getUserIdentities = () => ({});
+      host.filteredUser = {
+        getUserIdentities: () => ({ userIdentities: {} }),
+        getMPID: () => MPID,
+      } as unknown as PreselectHost['filteredUser'];
+      maybeFirePreselect(state, host, buildEvent({ email_sha256: hash }), PATHNAME);
+
+      send('commit');
+
+      expect(selectPlacementsCalls).toHaveLength(1);
+      expect((selectPlacementsCalls[0].attributes as Record<string, unknown>).email_sha256).toBe(hash);
+      expect(loggedDiagnostics.filter((entry) => entry.code === 'PRESELECT_MISSED')).toEqual([]);
+    });
+
+    it('still fails no_valid_identity at the commit click when a guest has neither user identities nor a hashed email', () => {
+      mockConfig.current = [{ ...CONFIG_ENTRY, attributeKeys: ['email_sha256'], dispatchDelayMs: 5000 }];
+      host.userAttributes = {};
+      host.getUserIdentities = () => ({});
+      host.filteredUser = {
+        getUserIdentities: () => ({ userIdentities: {} }),
+        getMPID: () => MPID,
+      } as unknown as PreselectHost['filteredUser'];
+      maybeFirePreselect(state, host, buildEvent(), PATHNAME);
+
+      send('commit');
+
+      expect(selectPlacementsCalls).toHaveLength(0);
+      expect(
+        loggedDiagnostics.filter((entry) => entry.code === 'PRESELECT_MISSED').map((entry) => entry.message),
+      ).toEqual([expect.stringContaining('[reason=no_valid_identity]')]);
+      expect(state.pending).toEqual([expect.objectContaining({ waitingFor: 'identity', intentSeen: 'intent_commit' })]);
+    });
+
+    it('still fails no_valid_identity at the commit click when a guest only carries an unrelated attribute', () => {
+      mockConfig.current = [{ ...CONFIG_ENTRY, attributeKeys: ['firstname'], dispatchDelayMs: 5000 }];
+      host.userAttributes = { firstname: 'Sam' };
+      host.getUserIdentities = () => ({});
+      host.filteredUser = {
+        getUserIdentities: () => ({ userIdentities: {} }),
+        getMPID: () => MPID,
+      } as unknown as PreselectHost['filteredUser'];
+      maybeFirePreselect(state, host, buildEvent({ firstname: 'Sam' }), PATHNAME);
+
+      send('commit');
+
+      expect(selectPlacementsCalls).toHaveLength(0);
+      expect(
+        loggedDiagnostics.filter((entry) => entry.code === 'PRESELECT_MISSED').map((entry) => entry.message),
+      ).toEqual([expect.stringContaining('[reason=no_valid_identity]')]);
+      expect(state.pending).toEqual([expect.objectContaining({ waitingFor: 'identity', intentSeen: 'intent_commit' })]);
     });
 
     it('never reads the typed email when the partner sends an encrypted one, even only on the unfiltered user', () => {
@@ -6496,7 +6571,7 @@ describe('preselection', () => {
           mockConfig.current = [{ ...CONFIG_ENTRY, attributeKeys: [ATTRIBUTE_KEY, 'configuredIdentity'], identityKeys: ['configuredIdentity'] }];
         });
 
-        it.each(['configuredIdentity', 'CONFIGUREDIDENTITY', 'Email', 'EMAIL', 'emailsha256', 'EmailSha256', 'mappedHash', 'MAPPEDHASH'])(
+        it.each(['configuredIdentity', 'CONFIGUREDIDENTITY', 'Email', 'EMAIL', 'emailsha256', 'EmailSha256', 'email_sha256', 'Email_Sha256', 'mappedHash', 'MAPPEDHASH'])(
           'reports presence for %s in either attribute store without exposing the key or value', (key) => {
             host.mappedEmailSha256Key = 'mappedHash';
             for (const source of ['kit', 'live']) {
@@ -9187,7 +9262,21 @@ describe('preselection', () => {
   });
 
   describe('isPreselectEmailKey', () => {
-    it.each(['email', 'Email', 'emailsha256', 'EmailSha256', 'emailEnc', 'emailenc', 'EMAILENC', 'emailSha256Enc'])(
+    it.each([
+      'email',
+      'Email',
+      'emailsha256',
+      'EmailSha256',
+      'email_sha256',
+      'Email_Sha256',
+      'emailEnc',
+      'emailenc',
+      'EMAILENC',
+      'emailSha256Enc',
+      'email_sha256enc',
+      'email_sha256Enc',
+      'EMAIL_SHA256ENC',
+    ])(
       'counts %s as an email key',
       (key) => {
         expect(isPreselectEmailKey(key)).toBe(true);
@@ -9213,16 +9302,50 @@ describe('preselection', () => {
   });
 
   describe('hasPreselectEmail', () => {
-    it.each([{ emailEnc: 'encrypted-email' }, { emailenc: 'encrypted-email' }, { EMAILENC: 'encrypted-email' }])(
-      'finds an encrypted email in %o',
+    it.each([
+      { emailEnc: 'encrypted-email' },
+      { emailenc: 'encrypted-email' },
+      { EMAILENC: 'encrypted-email' },
+      { email_sha256: 'hash-value' },
+      { Email_Sha256: 'hash-value' },
+      { email_sha256enc: 'encrypted-hash' },
+      { email_sha256Enc: 'encrypted-hash' },
+    ])(
+      'finds an email in %o',
       (attributes) => {
         expect(hasPreselectEmail(attributes)).toBe(true);
       },
     );
 
-    it('finds no email in an empty encrypted email or in other encrypted keys', () => {
-      expect(hasPreselectEmail({ emailEnc: '' })).toBe(false);
+    it('finds no email in an empty email or in other encrypted keys', () => {
+      expect(hasPreselectEmail({ emailEnc: '', email_sha256: '' })).toBe(false);
       expect(hasPreselectEmail({ enc: 'encrypted', phoneenc: 'encrypted', cityEnc: 'encrypted' })).toBe(false);
+    });
+  });
+
+  describe('hasHashedPreselectEmail', () => {
+    it.each([
+      { emailsha256: 'hash-value' },
+      { EmailSha256: 'hash-value' },
+      { email_sha256: 'hash-value' },
+      { Email_Sha256: 'hash-value' },
+      { emailSha256Enc: 'encrypted-hash' },
+      { email_sha256enc: 'encrypted-hash' },
+      { EMAIL_SHA256ENC: 'encrypted-hash' },
+    ])('finds a hashed email in %o', (attributes) => {
+      expect(hasHashedPreselectEmail(attributes)).toBe(true);
+    });
+
+    it('finds the mapped hashed-email key and its encrypted form in any casing', () => {
+      expect(hasHashedPreselectEmail({ OtherHash: 'hash-value' }, 'otherHash')).toBe(true);
+      expect(hasHashedPreselectEmail({ otherHashEnc: 'encrypted-hash' }, 'otherHash')).toBe(true);
+      expect(hasHashedPreselectEmail({ otherHashEnc: 'encrypted-hash' })).toBe(false);
+    });
+
+    it('rejects raw email, empty values, inherited properties, and unrelated keys', () => {
+      expect(hasHashedPreselectEmail({ email: 'shopper@example.com', emailEnc: 'encrypted-email' })).toBe(false);
+      expect(hasHashedPreselectEmail({ email_sha256: '', emailsha256: null, firstname: 'Sam' })).toBe(false);
+      expect(hasHashedPreselectEmail(Object.create({ email_sha256: 'inherited-hash' }))).toBe(false);
     });
   });
 
@@ -9233,7 +9356,13 @@ describe('preselection', () => {
       mappedEmailSha256Key,
     });
 
-    it.each([{ emailEnc: 'encrypted-email' }, { EMAILENC: 'encrypted-email' }, { emailsha256enc: 'encrypted-hash' }])(
+    it.each([
+      { emailEnc: 'encrypted-email' },
+      { EMAILENC: 'encrypted-email' },
+      { emailsha256enc: 'encrypted-hash' },
+      { email_sha256: 'hash-value' },
+      { email_sha256enc: 'encrypted-hash' },
+    ])(
       'counts an encrypted email the partner sent in %o, so the form never stands in',
       (userAttributes) => {
         expect(hasPartnerEmail(hostWith(userAttributes), 'email')).toBe(true);

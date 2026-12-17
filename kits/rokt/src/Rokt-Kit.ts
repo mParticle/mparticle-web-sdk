@@ -3300,12 +3300,21 @@ class RoktKit implements KitInterface {
     firedEntry: PreselectionConfigEntry | undefined,
   ): Record<string, unknown> {
     const sessionAttributes = this.returnLocalSessionAttributes();
-    // The wire merges the session last, so its email under the entry's key, in any casing, is one the new user must
-    // hold.
-    const attributes = {
+    // The wire merges the session last, so any non-empty email-class key it carries, in any casing, is one the new
+    // user must hold.
+    const attributes: Record<string, unknown> = {
       ...(isObject(options.attributes) ? options.attributes : {}),
-      ...(firedEntry?.readEmailInput === true ? sessionAttributes : {}),
     };
+    if (firedEntry?.readEmailInput === true) {
+      Object.assign(attributes, sessionAttributes);
+    } else {
+      for (const key of Object.keys(sessionAttributes)) {
+        const value = readOwnValue(sessionAttributes, key);
+        if (isPreselectEmailKey(key, this._mappedEmailSha256Key) && !isEmpty(value)) {
+          attributes[key] = value;
+        }
+      }
+    }
     fillSessionEmail(firedEntry, attributes, sessionAttributes, true);
     return attributes;
   }
@@ -3372,7 +3381,7 @@ class RoktKit implements KitInterface {
         return true;
       }
       if (carriedAttributes) {
-        if (!this.mayGoOutForNewUser(callTime, carriedAttributes)) {
+        if (!this.mayGoOutForNewUser(callTime, carriedAttributes, false)) {
           return true;
         }
       } else if (callTime.hasIdentities) {
@@ -3388,9 +3397,14 @@ class RoktKit implements KitInterface {
 
   // A call whose user changed while it waited goes out for the new user only when nothing it carries belongs to
   // someone else: its user had no identities and it carries no email, as when an anonymous shopper logs in, or the
-  // new user holds every email form it carries, as when core identifies with a passed email that differs from the
-  // user's. A logout during the wait drops the call even when the email or MPID survives the logout.
-  private mayGoOutForNewUser(callTime: CallTimeUser, attributes: Record<string, unknown>): boolean {
+  // new user holds every canonical email form it carries, as when core identifies with a passed email that differs
+  // from the user's. Aliased, cased, and encrypted email forms cannot establish ownership via core's identify path,
+  // so they always drop. A logout during the wait drops the call even when the email or MPID survives the logout.
+  private mayGoOutForNewUser(
+    callTime: CallTimeUser,
+    attributes: Record<string, unknown>,
+    strictOwnership = true,
+  ): boolean {
     if (callTime.logoutGeneration !== this._logoutGeneration) {
       return false;
     }
@@ -3400,16 +3414,38 @@ class RoktKit implements KitInterface {
     }
     const identities = (currentUser?.getUserIdentities?.()?.userIdentities || {}) as Record<string, unknown>;
     const hashedKey = this._mappedEmailSha256Key;
-    // Read the way core reads the hashed email it identifies with: only when hashedKey is set.
-    const hashedEmail = hashedKey
-      ? attributes[RoktKit.EMAIL_SHA256_KEY] || attributes[hashedKey]
-      : undefined;
+    if (strictOwnership) {
+      for (const key of Object.keys(attributes)) {
+        if (!isPreselectEmailKey(key, hashedKey)) {
+          continue;
+        }
+        if (key === 'email' || key === RoktKit.EMAIL_SHA256_KEY || (hashedKey !== undefined && key === hashedKey)) {
+          continue;
+        }
+        if (!isEmpty(readOwnValue(attributes, key))) {
+          return false;
+        }
+      }
+    }
     const carried: Array<[unknown, unknown]> = [];
     if (attributes.email) {
       carried.push([attributes.email, identities.email]);
     }
-    if (hashedEmail && hashedKey) {
-      carried.push([hashedEmail, identities[hashedKey]]);
+    if (hashedKey) {
+      if (strictOwnership) {
+        if (attributes[RoktKit.EMAIL_SHA256_KEY]) {
+          carried.push([attributes[RoktKit.EMAIL_SHA256_KEY], identities[hashedKey]]);
+        }
+        if (attributes[hashedKey]) {
+          carried.push([attributes[hashedKey], identities[hashedKey]]);
+        }
+      } else {
+        // Completed-placement callbacks match core's preferred-value identification precedence.
+        const hashedEmail = attributes[RoktKit.EMAIL_SHA256_KEY] || attributes[hashedKey];
+        if (hashedEmail) {
+          carried.push([hashedEmail, identities[hashedKey]]);
+        }
+      }
     }
     if (carried.length === 0) {
       if (attributes[RoktKit.EMAIL_SHA256_KEY]) {

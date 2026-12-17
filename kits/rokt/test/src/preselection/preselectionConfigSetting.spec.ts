@@ -912,6 +912,22 @@ describe('parsePreselectionConfigSetting', () => {
       });
     });
 
+    it.each<[string, Record<string, unknown>, string[]]>([
+      ['an underscored hashed email', { email_sha256: 'x', segment: 'vip' }, ['email_sha256']],
+      ['an underscored hashed email in another casing', { EMAIL_SHA256: 'x', segment: 'vip' }, ['EMAIL_SHA256']],
+      ['an encrypted underscored hashed email', { email_sha256enc: 'x', segment: 'vip' }, ['email_sha256enc']],
+    ])('drops a default on %s without rejecting the setting', (_label, preselectAttributeDefaults, extraKeys) => {
+      const entry = {
+        ...DEFAULTS_ENTRY,
+        attributeKeys: [...DEFAULTS_ENTRY.attributeKeys, ...extraKeys],
+        preselectAttributeDefaults,
+      };
+
+      expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildSetting([entry]))).toEqual({
+        entries: [{ accountId: ACCOUNT_ID, ...entry, preselectAttributeDefaults: { segment: 'vip' } }],
+      });
+    });
+
     it('rejects a default on a declared identity key in any casing', () => {
       const badEntry = {
         ...DEFAULTS_ENTRY,

@@ -6,6 +6,7 @@ import {
   type PreselectTargetOption,
 } from './preselectionConfig';
 import { isObject, isString, parseKitSettingJson } from '../utils';
+import { isPreselectEmailKey } from './emailKeys';
 import { isPageAttributeName, isPageAttributeSelector, isPageValuePath } from './pageValue';
 import { isPaymentFamily } from '../paymentFamily';
 import { isLegacyPersistenceDenied } from '../selectPlacementsAttributePersistence';
@@ -563,6 +564,12 @@ function parseEntry(
     const isValidDefault = ([key, value]: [string, unknown]): boolean =>
       isAttributeDefault(value) &&
       attributeKeys.includes(key) &&
+      !isPreselectEmailKey(key) &&
+      !identityKeysLower.includes(key.toLowerCase());
+    const wasAcceptedEmailDefault = ([key, value]: [string, unknown]): boolean =>
+      isAttributeDefault(value) &&
+      attributeKeys.includes(key) &&
+      isPreselectEmailKey(key) &&
       !['email', 'emailsha256'].includes(key.toLowerCase()) &&
       !identityKeysLower.includes(key.toLowerCase());
     const wasAcceptedOverride = ([key, value]: [string, unknown]): boolean =>
@@ -571,7 +578,12 @@ function parseEntry(
       attributeKeys.includes(key) &&
       !(isStringArray(identityKeys) && identityKeys.includes(key));
     const defaultEntries = Object.entries(defaults);
-    if (!defaultEntries.every((defaultEntry) => isValidDefault(defaultEntry) || wasAcceptedOverride(defaultEntry))) {
+    if (
+      !defaultEntries.every(
+        (defaultEntry) =>
+          isValidDefault(defaultEntry) || wasAcceptedEmailDefault(defaultEntry) || wasAcceptedOverride(defaultEntry),
+      )
+    ) {
       return defaultsReason;
     }
     parsedDefaults = Object.fromEntries(defaultEntries.filter(isValidDefault));

@@ -2245,6 +2245,53 @@ describe('Rokt consent privacy mapping', () => {
       expect(eventHandlers[7]?.PLACEMENT_CLOSED?.length).toBeGreaterThan(0);
       eventHandlers[7]!.PLACEMENT_CLOSED!.forEach((cb) => cb({ placement: { id: 'p-ident-switch' } }));
       expect(logEvent).toHaveBeenCalledTimes(1);
+
+      setIntegrationAttribute.mockClear();
+      activeNamedUser = anonShopper;
+      namedKit.filters = { ...namedKit.filters, filteredUser: anonShopper };
+      await namedKit.selectPlacements({
+        attributes: { email_sha256: 'hash-b', Email: 'b@example.com', email_sha256enc: 'enc-b' },
+      });
+      activeNamedUser = shopperB;
+      sessionResolvers[8]!('rokt-session-anon-alias-email');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(setIntegrationAttribute).toHaveBeenCalledWith(181, { roktSessionId: 'rokt-session-anon-alias-email' });
+      logEvent.mockClear();
+      expect(eventHandlers[8]?.PLACEMENT_CLOSED?.length).toBeGreaterThan(0);
+      eventHandlers[8]!.PLACEMENT_CLOSED!.forEach((cb) => cb({ placement: { id: 'p-alias-email' } }));
+      expect(logEvent).toHaveBeenCalledTimes(1);
+
+      const shopperBHashed = {
+        getMPID: () => 'mpid-b-hashed',
+        isLoggedIn: () => true,
+        getAllUserAttributes: () => ({}),
+        getUserIdentities: () => ({ userIdentities: { other: 'hash-b' } }),
+        getConsentState: () => ({ getGDPRConsentState: () => ({ marketing: { Consented: true } }) }),
+      };
+      const previousMappedKey = namedKit._mappedEmailSha256Key;
+      namedKit._mappedEmailSha256Key = 'other';
+      try {
+        setIntegrationAttribute.mockClear();
+        activeNamedUser = anonShopper;
+        namedKit.filters = { ...namedKit.filters, filteredUser: anonShopper };
+        await namedKit.selectPlacements({
+          attributes: { emailsha256: 'hash-b', other: 'hash-old' },
+        });
+        activeNamedUser = shopperBHashed;
+        sessionResolvers[9]!('rokt-session-anon-conflicting-hash');
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(setIntegrationAttribute).toHaveBeenCalledWith(181, {
+          roktSessionId: 'rokt-session-anon-conflicting-hash',
+        });
+        logEvent.mockClear();
+        expect(eventHandlers[9]?.PLACEMENT_CLOSED?.length).toBeGreaterThan(0);
+        eventHandlers[9]!.PLACEMENT_CLOSED!.forEach((cb) => cb({ placement: { id: 'p-conflicting-hash' } }));
+        expect(logEvent).toHaveBeenCalledTimes(1);
+      } finally {
+        namedKit._mappedEmailSha256Key = previousMappedKey;
+      }
     });
 
     it('persists roktSessionId immediately during in-flight same-shopper identify and after HTTP 400 logout, while skipping after explicit or implicit logout', async () => {

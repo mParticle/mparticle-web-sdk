@@ -75,7 +75,9 @@ import {
   stripTrailingSlash,
 } from './entries';
 import {
+  EMAIL_CLASS_KEYS,
   ENCRYPTED_KEY_SUFFIX,
+  hasHashedPreselectEmail,
   hasPreselectEmail,
   isEncryptedEmailKey,
   isPreselectEmailKey,
@@ -148,7 +150,7 @@ export {
   hasPreselectionConfigForAccount,
   usesTargetPageIdentifierAttribute,
 } from './entries';
-export { hasPreselectEmail, isPreselectEmailKey } from './emailKeys';
+export { hasHashedPreselectEmail, hasPreselectEmail, isPreselectEmailKey } from './emailKeys';
 export {
   applyPreselectAttributeDefaults,
   findPreselectionConfigByIdentifier,
@@ -296,8 +298,13 @@ function fireMovedCheckoutStep(
   visitKey: string,
 ): void {
   const observe = (cause: string): void => logObservedIntent(host, signal, 'entry', visitKey, { cause });
-  if (!hasValidIdentity(host.filteredUser)) return observe('no_valid_identity');
   const { collected, missingKeys } = collectAttributes(host, intentCheckoutStepTriggerEvent, entry, false);
+  if (
+    !hasValidIdentity(host.filteredUser) &&
+    !hasHashedPreselectEmail(host.getOutgoingAttributes(collected, entry.targetPageIdentifier), host.mappedEmailSha256Key)
+  ) {
+    return observe('no_valid_identity');
+  }
   if (missingKeys.length > 0) return observe('missing_attribute');
   if (!carriesEmail(host, collected, entry.targetPageIdentifier)) return observe('no_strict_email');
   fireForTarget(
@@ -471,9 +478,13 @@ export function handlePreselectIntentSignal(
     const fire = keepTap((current) =>
       maybeFirePreselect(state, current, event, currentPathname, triggeringUserId, triggeredAt, kind),
     );
-    // A dispatch held only for the click goes now; one still missing identity, attributes or the
-    // launcher keeps the intent and goes the moment it resolves.
-    if (pending.waitingFor === 'intent') {
+    // A dispatch held only for the click goes now; one waiting on identity that now carries a hashed email
+    // at the click goes too. One still missing identity, attributes or the launcher keeps the intent and goes
+    // the moment it resolves.
+    if (
+      pending.waitingFor === 'intent' ||
+      (pending.waitingFor === 'identity' && passesIdentityGate(host, clickEntry, event, kind))
+    ) {
       state.pending = state.pending.filter((dispatch) => dispatch !== pending);
       fire(host);
     }
@@ -746,7 +757,7 @@ function getEventDispatchOutcome(
   configEntry: PreselectionConfigEntry,
   pathname: string,
 ): 'now' | 'waits' | 'skipped' {
-  if (!host.isKitReady() || !host.isPreselectionEnabled() || !passesIdentityGate(host, configEntry)) {
+  if (!host.isKitReady() || !host.isPreselectionEnabled() || !passesIdentityGate(host, configEntry, event)) {
     return 'waits';
   }
   if (isBlankOnlyEntry(configEntry) && host.supportsPreselectTarget?.() !== true) {
@@ -1024,10 +1035,10 @@ type EmailMissReason =
 // attributes every call merges in last: an email filtered from this connection is one the partner chose not to share,
 // so the form must not stand in. A session value under the entry's own email key replaces the form's on the wire, so
 // only the session's other email keys could go out beside the form's and disagree with it.
-// A raw, hashed or encrypted email (email, emailsha256, the identity mapped to it, or any of them plus enc) counts, in
-// any casing, whichever of them the entry takes. A value under the entry's own email key counts only where
-// rawEmailCounts says so. A session value under that key replaces the form's on the wire, so it keeps the form unread
-// but need not drop a call whose form email it replaces.
+// A raw, hashed or encrypted email (email, emailsha256, email_sha256, the identity mapped to it, or any of them plus
+// enc) counts, in any casing, whichever of them the entry takes. A value under the entry's own email key counts only
+// where rawEmailCounts says so. A session value under that key replaces the form's on the wire, so it keeps the form
+// unread but need not drop a call whose form email it replaces.
 export function hasPartnerEmail(
   host: PreselectHost,
   emailKey: string,
@@ -1037,7 +1048,7 @@ export function hasPartnerEmail(
 ): boolean {
   const rawEmailKey = emailKey.toLowerCase();
   const emailKeys = new Set(
-    [emailKey, 'email', 'emailsha256', host.mappedEmailSha256Key]
+    [emailKey, ...EMAIL_CLASS_KEYS, host.mappedEmailSha256Key]
       .filter((key): key is string => isString(key) && key !== '')
       .flatMap((key) => [key.toLowerCase(), key.toLowerCase() + ENCRYPTED_KEY_SUFFIX]),
   );
@@ -1253,15 +1264,36 @@ export function isFormEmailHashCurrent(
   return !!email && readFormEmailHash(email, getFormEmailShopper(host), host.formEmailOwner) === value;
 }
 
+function carriesHashedEmail(
+  host: PreselectHost,
+  event: SDKEvent,
+  configEntry: PreselectionConfigEntry,
+): boolean {
+  const { collected } = collectAttributes(host, event, configEntry, false);
+  return hasHashedPreselectEmail(
+    host.getOutgoingAttributes(collected, configEntry.targetPageIdentifier),
+    host.mappedEmailSha256Key,
+  );
+}
+
 // An opted-in entry requires email, so its guests pass the identity gate and wait on the email itself
 // (missing_attribute:email) until a partner source or the form supplies one.
-function passesIdentityGate(host: PreselectHost, configEntry: PreselectionConfigEntry): boolean {
+// At a click, a guest whose outgoing call attributes carry a hashed email passes too.
+function passesIdentityGate(
+  host: PreselectHost,
+  configEntry: PreselectionConfigEntry,
+  event?: SDKEvent,
+  intentSeen?: IntentTriggerKind,
+): boolean {
   const emailKey = findEmailAttributeKey(configEntry);
   return (
     hasValidIdentity(host.filteredUser) ||
     (configEntry.readEmailInput === true &&
       !!emailKey &&
-      getMissingRequiredAttributeKeys(host, configEntry, {}).includes(emailKey))
+      getMissingRequiredAttributeKeys(host, configEntry, {}).includes(emailKey)) ||
+    (!!event &&
+      (intentSeen !== undefined || isIntentTriggerEvent(event)) &&
+      carriesHashedEmail(host, event, configEntry))
   );
 }
 
@@ -1272,7 +1304,7 @@ function describeMissingIdentity(host: PreselectHost, configEntry: PreselectionC
   const kitUserId = getUserId(host.filteredUser);
   const currentUserId = getUserId(currentUser);
 
-  const identityAttributeKeys = [...(configEntry.identityKeys ?? []), 'email', 'emailsha256'];
+  const identityAttributeKeys = [...(configEntry.identityKeys ?? []), ...EMAIL_CLASS_KEYS];
   if (host.mappedEmailSha256Key) {
     identityAttributeKeys.push(host.mappedEmailSha256Key);
   }
@@ -2097,7 +2129,7 @@ function holdOrFirePreselect(
 
   recordTriggerForArrival(host, configEntry, event);
 
-  if (!passesIdentityGate(host, configEntry)) {
+  if (!passesIdentityGate(host, configEntry, event, intentSeen)) {
     logOutcome(host, 'missed', 'no_valid_identity', describeMissingIdentity(host, configEntry));
     // Guest checkout can hit this pageview before login; requeue for a later identification.
     enqueuePending(state, host, { ...trigger, waitingFor: 'identity' });
@@ -2331,7 +2363,7 @@ function dispatchAfterDelay(
     return;
   }
 
-  if (!passesIdentityGate(host, configEntry)) {
+  if (!passesIdentityGate(host, configEntry, event, intentSeen)) {
     logOutcome(host, 'missed', 'no_valid_identity', describeMissingIdentity(host, configEntry));
     enqueuePending(state, host, { ...trigger, waitingFor: 'identity' });
     return;
