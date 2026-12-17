@@ -19,7 +19,6 @@ module.exports = function(config) {
             'FirefoxHeadless',
             'Safari',
             'Edge',
-            'IE',
             'Firefox',
         ],
         autoWatch: false,

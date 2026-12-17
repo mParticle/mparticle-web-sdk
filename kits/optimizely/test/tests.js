@@ -3106,11 +3106,34 @@ describe('Optimizely Forwarder', function () {
                 );
                 (typeof kit.exports.register).should.be.equal('function');
                 (typeof kit.exports.default.register).should.be.equal('function');
-                var global = new Function(
+                var globalWithoutMParticle = new Function(
                     'window',
                     sources[1] + '\nreturn OptimizelyKit;'
                 )({});
+                (typeof globalWithoutMParticle.register).should.be.equal(
+                    'function'
+                );
+                var registered = [];
+                var mockWindow = {
+                    mParticle: {
+                        addForwarder: function(forwarder) {
+                            registered.push(forwarder);
+                        },
+                    },
+                };
+                var global = new Function(
+                    'window',
+                    sources[1] + '\nreturn OptimizelyKit;'
+                )(mockWindow);
                 (typeof global.register).should.be.equal('function');
+                registered.length.should.be.equal(1);
+                registered[0].name.should.be.equal('Optimizely');
+                Object.prototype.hasOwnProperty
+                    .call(registered[0], 'constructor')
+                    .should.be.equal(true);
+                (typeof registered[0].constructor).should.be.equal('function');
+                (typeof registered[0].getId).should.be.equal('function');
+                registered[0].getId().should.be.equal(54);
             });
         });
     });

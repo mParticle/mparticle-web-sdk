@@ -14,7 +14,7 @@
         "directory": "kits/optimizely"
     },
     "scripts": {
-        "test": "npm run testKarma",
+        "test": "npm run build && npm run testKarma",
         "testKarma": "node test/boilerplate/test-karma.js",
         "build": "ENVIRONMENT=production rollup --config rollup.config.js --bundleConfigAsCjs",
         "watch": "ENVIRONMENT=production rollup --config rollup.config.js --bundleConfigAsCjs -w"

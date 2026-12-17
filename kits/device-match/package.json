@@ -16,7 +16,7 @@
     "scripts": {
         "build": "rollup --config rollup.config.js --bundleConfigAsCjs",
         "watch": "rollup --config rollup.config.js --bundleConfigAsCjs -w",
-        "test": "node test/boilerplate/test-karma.js"
+        "test": "npm run build && node test/boilerplate/test-karma.js"
     },
     "devDependencies": {
         "@rollup/plugin-commonjs": "^29.0.3",

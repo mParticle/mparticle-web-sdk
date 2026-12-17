@@ -165,7 +165,6 @@ describe('kits/karma.local.shared', () => {
             'FirefoxHeadless',
             'Safari',
             'Edge',
-            'IE',
             'Firefox',
         ]);
     });
