@@ -19,6 +19,7 @@ import {
   type PreselectHost,
 } from './hostChecks';
 import { findPreselectionConfigByIdentifier } from './attributeDefaults';
+import { isBlankOnlyEntry } from './preselectionConfigSetting';
 import { cartHoldsItems, digestCart, getCartPageViewEntry, readCartAttribute, targetPageKey } from './cartPageView';
 
 export const intentPathHistory: Array<{ pathname: string; since: number }> = [];
@@ -54,7 +55,7 @@ export function reportPreselectArrival(
   }
 
   const configEntry = findPreselectionConfigByIdentifier(host.accountId, identifier, lookupAttributes);
-  if (!configEntry) {
+  if (!configEntry || (isBlankOnlyEntry(configEntry) && host.supportsPreselectTarget?.() !== true)) {
     return;
   }
 

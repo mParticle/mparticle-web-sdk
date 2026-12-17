@@ -1,13 +1,23 @@
 import { PRESELECTION_CONFIG, type PreselectionConfigEntry } from './preselectionConfig';
-import { parsePreselectionConfigSetting } from './preselectionConfigSetting';
+import {
+  isBlankOnlyEntry,
+  parsePreselectionConfigSetting,
+  pathnameMatches,
+  pathPatternsIntersect,
+  stripTrailingSlash,
+} from './preselectionConfigSetting';
 import { isEmpty } from '../utils';
 
+export { pathnameMatches, pathPatternsIntersect, stripTrailingSlash };
+
 const settingEntriesByAccount = new Map<string, PreselectionConfigEntry[]>();
+const settingPathnameTargetsByAccount = new Map<string, PreselectionConfigEntry[]>();
 
 // An account with a valid preselectionConfig setting uses only its entries; otherwise it keeps
 // PRESELECTION_CONFIG. Returns why a present setting was rejected, or undefined.
 export function applyPreselectionConfigSetting(accountId: string, setting: string | undefined): string | undefined {
   settingEntriesByAccount.delete(accountId);
+  settingPathnameTargetsByAccount.delete(accountId);
   if (!setting) {
     return undefined;
   }
@@ -17,11 +27,38 @@ export function applyPreselectionConfigSetting(accountId: string, setting: strin
     return result.error;
   }
   settingEntriesByAccount.set(accountId, result.entries);
+  settingPathnameTargetsByAccount.set(accountId, result.pathnameTargets ?? []);
   return undefined;
 }
 
-export function getPreselectionEntries(accountId: string): PreselectionConfigEntry[] {
+function getConfiguredEntries(accountId: string): PreselectionConfigEntry[] {
   return settingEntriesByAccount.get(accountId) ?? PRESELECTION_CONFIG.filter((entry) => entry.accountId === accountId);
+}
+
+// Single source of blank-only (targetPagePathnames) entries, read from the setting's pathnameTargets array
+// (or PRESELECTION_CONFIG fallback when no setting is applied).
+export function getBlankOnlyPreselectionEntries(accountId: string): PreselectionConfigEntry[] {
+  const configured = settingPathnameTargetsByAccount.get(accountId);
+  if (configured !== undefined) {
+    return configured;
+  }
+  return PRESELECTION_CONFIG.filter((entry) => entry.accountId === accountId && isBlankOnlyEntry(entry));
+}
+
+export function getPreselectionEntries(accountId: string): PreselectionConfigEntry[] {
+  const configured = getConfiguredEntries(accountId);
+  const blankOnly = getBlankOnlyPreselectionEntries(accountId);
+  if (blankOnly.length === 0) {
+    return configured.filter((entry) => !isBlankOnlyEntry(entry));
+  }
+  const blankOnlySet = new Set(blankOnly);
+  const preserved: PreselectionConfigEntry[] = [];
+  for (const entry of configured) {
+    if (!isBlankOnlyEntry(entry) || blankOnlySet.delete(entry)) {
+      preserved.push(entry);
+    }
+  }
+  return blankOnlySet.size === 0 ? preserved : [...preserved, ...blankOnlySet];
 }
 
 export function getEntryPathnames(entry: PreselectionConfigEntry): string[] {
@@ -34,33 +71,6 @@ export function findMatchingEntryPathname(entry: PreselectionConfigEntry, pathna
 
 export function entryMatchesPathname(entry: PreselectionConfigEntry, pathname: string): boolean {
   return findMatchingEntryPathname(entry, pathname) !== undefined;
-}
-
-// A '*' in a configured pathname matches exactly one non-empty path segment. Segment counts
-// must be equal, so the pattern is anchored at both ends and cannot widen to another page.
-function pathnameMatches(configuredPathname: string, pathname: string): boolean {
-  const normalizedConfigured = stripTrailingSlash(configuredPathname);
-  const normalizedPathname = stripTrailingSlash(pathname);
-
-  if (!normalizedConfigured.includes('*')) {
-    return normalizedConfigured === normalizedPathname;
-  }
-
-  const configuredSegments = normalizedConfigured.split('/');
-  const pathnameSegments = normalizedPathname.split('/');
-  if (configuredSegments.length !== pathnameSegments.length) {
-    return false;
-  }
-
-  return configuredSegments.every((segment, index) =>
-    segment === '*' ? pathnameSegments[index] !== '' : segment === pathnameSegments[index],
-  );
-}
-
-// A site's own router may or may not add a trailing slash, so one is stripped from both
-// sides before any compare. '/' itself is left alone: it has no slash left to strip.
-export function stripTrailingSlash(pathname: string): string {
-  return pathname.length > 1 && pathname.endsWith('/') ? pathname.slice(0, -1) : pathname;
 }
 
 // Diagnostics only, never a trigger: the trigger path in any casing, behind one leading segment
@@ -81,15 +91,43 @@ export function getCartIntentEntries(accountId: string): PreselectionConfigEntry
   return getPreselectionEntries(accountId).filter((entry) => entry.cartIntent === true);
 }
 
+export function isBlankOnlyEntryEligibleForHost(
+  entry: PreselectionConfigEntry,
+  hostname: string = window.location.hostname,
+): boolean {
+  return !isBlankOnlyEntry(entry) || (entry.hosts !== undefined && entry.hosts.includes(hostname.toLowerCase()));
+}
+
+function isOrdinaryEntryHostEligible(entry: PreselectionConfigEntry, hostname: string): boolean {
+  const normalizedHost = hostname.toLowerCase();
+  return !entry.hosts || entry.hosts.some((host) => host.toLowerCase() === normalizedHost);
+}
+
 export function findPreselectionConfig(
   accountId: string | null | undefined,
   pathname: string,
+  hostname: string = window.location.hostname,
 ): PreselectionConfigEntry | undefined {
   if (!accountId) {
     return undefined;
   }
 
-  return getPreselectionEntries(accountId).find((entry) => entryMatchesPathname(entry, pathname));
+  let fallbackOrdinary: PreselectionConfigEntry | undefined;
+  for (const entry of getPreselectionEntries(accountId)) {
+    if (!entryMatchesPathname(entry, pathname) || !isBlankOnlyEntryEligibleForHost(entry, hostname)) {
+      continue;
+    }
+    if (isBlankOnlyEntry(entry)) {
+      return entry;
+    }
+    if (!fallbackOrdinary) {
+      if (isOrdinaryEntryHostEligible(entry, hostname)) {
+        return entry;
+      }
+      fallbackOrdinary = entry;
+    }
+  }
+  return fallbackOrdinary;
 }
 
 // The attributes a target-page call is matched to its entry on: the saved user attributes with the call's own laid over

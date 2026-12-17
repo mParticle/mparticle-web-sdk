@@ -934,6 +934,403 @@ describe('parsePreselectionConfigSetting', () => {
 
     expect(parsePreselectionConfigSetting(ACCOUNT_ID, setting)).toEqual({ error: 'entry 1 dispatchDelayMs' });
   });
+
+  describe('targetPagePathnames', () => {
+    const BLANK_ONLY_ENTRY = {
+      pathname: '/checkout/payment',
+      targetPageIdentifier: 'checkout/complete',
+      targetPagePathnames: ['/checkout/complete', '/checkout/*/thank-you', '/Order/Confirmation'],
+      targetPageId: 'page-confirm-1',
+      hosts: ['shop.example.com', 'checkout.example.com', 'store.example.net'],
+      attributeKeys: ['email', 'firstname'],
+    };
+
+    const buildPathnameTargetsSetting = (pathnameTargets: unknown, entries: unknown[] = []): string =>
+      JSON.stringify({ schemaVersion: 1, entries, pathnameTargets });
+
+    it('parses an entry in pathnameTargets with targetPagePathnames, hosts and targetPageId', () => {
+      expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildPathnameTargetsSetting([BLANK_ONLY_ENTRY]))).toEqual({
+        entries: [],
+        pathnameTargets: [{ accountId: ACCOUNT_ID, ...BLANK_ONLY_ENTRY }],
+      });
+    });
+
+    it('parses ordinary entries alongside pathnameTargets in the same setting', () => {
+      expect(
+        parsePreselectionConfigSetting(ACCOUNT_ID, buildPathnameTargetsSetting([BLANK_ONLY_ENTRY], [ENTRY])),
+      ).toEqual({
+        entries: [{ accountId: ACCOUNT_ID, ...ENTRY }],
+        pathnameTargets: [{ accountId: ACCOUNT_ID, ...BLANK_ONLY_ENTRY }],
+      });
+    });
+
+    it.each([
+      ['null', null],
+      ['object', {}],
+      ['string', 'invalid'],
+      ['number', 1],
+    ])('rejects non-array pathnameTargets (%s)', (_label, pathnameTargets) => {
+      expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildPathnameTargetsSetting(pathnameTargets))).toEqual({
+        error: 'pathnameTargets',
+      });
+    });
+
+    it('rejects a pathnameTargets entry without targetPagePathnames', () => {
+      const withoutPathnames = { ...BLANK_ONLY_ENTRY };
+      delete (withoutPathnames as Record<string, unknown>).targetPagePathnames;
+
+      expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildPathnameTargetsSetting([withoutPathnames]))).toEqual({
+        error: 'pathnameTarget 1 targetPagePathnames',
+      });
+    });
+
+    it('rejects targetPagePathnames without hosts', () => {
+      const withoutHosts = { ...BLANK_ONLY_ENTRY };
+      delete (withoutHosts as Record<string, unknown>).hosts;
+
+      expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildPathnameTargetsSetting([withoutHosts]))).toEqual({
+        error: 'pathnameTarget 1 hosts',
+      });
+    });
+
+    it('rejects targetPagePathnames without targetPageId', () => {
+      const withoutPageId = { ...BLANK_ONLY_ENTRY };
+      delete (withoutPageId as Record<string, unknown>).targetPageId;
+
+      expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildPathnameTargetsSetting([withoutPageId]))).toEqual({
+        error: 'pathnameTarget 1 targetPageId',
+      });
+    });
+
+    it('rejects an entry in entries carrying targetPagePathnames', () => {
+      expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildSetting([BLANK_ONLY_ENTRY]))).toEqual({
+        error: 'entry 1 targetPagePathnames',
+      });
+    });
+
+    it('rejects an entry in entries carrying targetPageId', () => {
+      expect(
+        parsePreselectionConfigSetting(ACCOUNT_ID, buildSetting([{ ...ENTRY, targetPageId: 'page-confirm-1' }])),
+      ).toEqual({
+        error: 'entry 1 targetPageId',
+      });
+    });
+
+    it('rejects an identifier shared between entries and pathnameTargets', () => {
+      expect(
+        parsePreselectionConfigSetting(
+          ACCOUNT_ID,
+          buildPathnameTargetsSetting([{ ...BLANK_ONLY_ENTRY, targetPageIdentifier: ENTRY.targetPageIdentifier }], [
+            ENTRY,
+          ]),
+        ),
+      ).toEqual({
+        error: 'pathnameTarget 1 targetPageIdentifier',
+      });
+
+      const entryWithAlternate = {
+        ...ENTRY,
+        alternateTargetPageIdentifiers: { byHostname: { 'shop.example.com': BLANK_ONLY_ENTRY.targetPageIdentifier } },
+      };
+      expect(
+        parsePreselectionConfigSetting(
+          ACCOUNT_ID,
+          buildPathnameTargetsSetting([BLANK_ONLY_ENTRY], [entryWithAlternate]),
+        ),
+      ).toEqual({
+        error: 'pathnameTarget 1 targetPageIdentifier',
+      });
+    });
+
+    it('rejects duplicate targetPageIdentifier across pathnameTargets', () => {
+      const second = {
+        ...BLANK_ONLY_ENTRY,
+        pathname: '/step-b',
+        targetPagePathnames: ['/other-confirm'],
+      };
+      expect(
+        parsePreselectionConfigSetting(ACCOUNT_ID, buildPathnameTargetsSetting([BLANK_ONLY_ENTRY, second])),
+      ).toEqual({
+        error: 'pathnameTarget 2 targetPageIdentifier',
+      });
+    });
+
+    it.each([
+      ['an empty list', []],
+      ['not an array', '/checkout/complete'],
+      ['root slash', ['/']],
+      ['root single-segment wildcard', ['/*']],
+      ['root wildcard with trailing slash', ['/*/']],
+      ['two-segment all-wildcard', ['/*/*']],
+      ['two-segment all-wildcard with trailing slash', ['/*/*/']],
+      ['three-segment all-wildcard', ['/*/*/*']],
+      ['missing leading slash', ['checkout/complete']],
+      ['empty segment', ['/checkout//complete']],
+      ['partial-segment wildcard', ['/checkout/order*']],
+      ['query string', ['/checkout/complete?ok=1']],
+      ['fragment', ['/checkout/complete#done']],
+      ['whitespace', ['/checkout/complete page']],
+    ])('rejects invalid targetPagePathnames (%s)', (_label, targetPagePathnames) => {
+      expect(
+        parsePreselectionConfigSetting(
+          ACCOUNT_ID,
+          buildPathnameTargetsSetting([{ ...BLANK_ONLY_ENTRY, targetPagePathnames }]),
+        ),
+      ).toEqual({ error: 'pathnameTarget 1 targetPagePathnames' });
+    });
+
+    it.each([
+      ['trailing wildcard with literal prefix', ['/order-confirmation/*']],
+      ['interior wildcard with literal segments', ['/m/appointment/*/details']],
+    ])('accepts targetPagePathnames with at least one literal segment (%s)', (_label, targetPagePathnames) => {
+      const entry = { ...BLANK_ONLY_ENTRY, targetPagePathnames };
+      expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildPathnameTargetsSetting([entry]))).toEqual({
+        entries: [],
+        pathnameTargets: [{ accountId: ACCOUNT_ID, ...entry }],
+      });
+    });
+
+    it.each([
+      ['trailing slash against bare path', '/checkout', ['/checkout/']],
+      ['bare path against trailing slash', '/checkout/', ['/checkout']],
+      ['wildcard against literal segment', '/checkout/*', ['/checkout/complete']],
+      ['literal segment against wildcard', '/checkout/complete', ['/checkout/*']],
+      ['two intersecting wildcards', '/checkout/*/confirm', ['/checkout/us/*']],
+    ])('rejects target pattern intersecting same-entry trigger pathname (%s)', (_label, pathname, targetPagePathnames) => {
+      expect(
+        parsePreselectionConfigSetting(
+          ACCOUNT_ID,
+          buildPathnameTargetsSetting([{ ...BLANK_ONLY_ENTRY, pathname, targetPagePathnames }]),
+        ),
+      ).toEqual({ error: 'pathnameTarget 1 targetPagePathnames' });
+    });
+
+    it('rejects target pattern intersecting same-entry additional trigger pathnames', () => {
+      const entry = {
+        ...BLANK_ONLY_ENTRY,
+        pathname: '/cart',
+        pathnames: ['/checkout/*'],
+        targetPagePathnames: ['/checkout/complete'],
+      };
+
+      expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildPathnameTargetsSetting([entry]))).toEqual({
+        error: 'pathnameTarget 1 targetPagePathnames',
+      });
+    });
+
+    it.each([
+      ['trailing slash against bare path', ['/checkout/'], ['/checkout']],
+      ['wildcard against literal segment', ['/checkout/*'], ['/checkout/complete']],
+      ['literal segment against wildcard', ['/checkout/complete'], ['/checkout/*']],
+      ['two intersecting wildcards', ['/checkout/*/confirm'], ['/checkout/us/*']],
+    ])('rejects intersecting target patterns across entries on a shared host (%s)', (_label, first, second) => {
+      const entryA = {
+        ...BLANK_ONLY_ENTRY,
+        pathname: '/step-a',
+        targetPageIdentifier: 'confirm_a',
+        targetPagePathnames: first,
+        hosts: ['shop.example.com'],
+      };
+      const entryB = {
+        ...BLANK_ONLY_ENTRY,
+        pathname: '/step-b',
+        targetPageIdentifier: 'confirm_b',
+        targetPagePathnames: second,
+        hosts: ['other.example.com', 'shop.example.com'],
+      };
+
+      expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildPathnameTargetsSetting([entryA, entryB]))).toEqual({
+        error: 'pathnameTarget 2 targetPagePathnames',
+      });
+    });
+
+    it('accepts intersecting target patterns across entries on disjoint hosts', () => {
+      const entryA = {
+        ...BLANK_ONLY_ENTRY,
+        pathname: '/step-a',
+        targetPageIdentifier: 'confirm_a',
+        targetPagePathnames: ['/checkout/*'],
+        hosts: ['shop-a.example.com'],
+      };
+      const entryB = {
+        ...BLANK_ONLY_ENTRY,
+        pathname: '/step-b',
+        targetPageIdentifier: 'confirm_b',
+        targetPagePathnames: ['/checkout/complete'],
+        hosts: ['shop-b.example.com'],
+      };
+
+      expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildPathnameTargetsSetting([entryA, entryB]))).toEqual({
+        entries: [],
+        pathnameTargets: [
+          { accountId: ACCOUNT_ID, ...entryA },
+          { accountId: ACCOUNT_ID, ...entryB },
+        ],
+      });
+    });
+
+    it('rejects combining targetPagePathnames with targetPageIdentifierAttribute', () => {
+      const entry = {
+        ...BLANK_ONLY_ENTRY,
+        targetPageIdentifierAttribute: 'pageGroup',
+      };
+
+      expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildPathnameTargetsSetting([entry]))).toEqual({
+        error: 'pathnameTarget 1 targetPagePathnames',
+      });
+    });
+
+    it('rejects combining targetPagePathnames with alternateTargetPageIdentifiers', () => {
+      const entry = {
+        ...BLANK_ONLY_ENTRY,
+        alternateTargetPageIdentifiers: { byHostname: { 'shop.example.com': 'shop_confirm' } },
+      };
+
+      expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildPathnameTargetsSetting([entry]))).toEqual({
+        error: 'pathnameTarget 1 targetPagePathnames',
+      });
+    });
+
+    it.each([
+      ['exact trigger pathname', '/checkout/payment'],
+      ['wildcard trigger pathname', '/checkout/*'],
+    ])(
+      'accepts an ordinary entry and a pathnameTargets entry with intersecting triggers on disjoint hosts (%s)',
+      (_label, ordinaryPathname) => {
+        const ordinaryOnA = {
+          ...ENTRY,
+          pathname: ordinaryPathname,
+          hosts: ['shop-a.example.com'],
+        };
+        const blankOnlyOnB = {
+          ...BLANK_ONLY_ENTRY,
+          pathname: '/checkout/payment',
+          hosts: ['shop-b.example.com'],
+        };
+
+        expect(
+          parsePreselectionConfigSetting(ACCOUNT_ID, buildPathnameTargetsSetting([blankOnlyOnB], [ordinaryOnA])),
+        ).toEqual({
+          entries: [{ accountId: ACCOUNT_ID, ...ordinaryOnA }],
+          pathnameTargets: [{ accountId: ACCOUNT_ID, ...blankOnlyOnB }],
+        });
+      },
+    );
+
+    it.each([
+      [
+        'same-host exact overlap',
+        { ...ENTRY, pathname: '/checkout/payment', hosts: ['shop.example.com'] },
+        { ...BLANK_ONLY_ENTRY, hosts: ['other.example.com', 'shop.example.com'] },
+      ],
+      [
+        'same-host wildcard overlap',
+        { ...ENTRY, pathname: '/checkout/*', hosts: ['shop.example.com'] },
+        BLANK_ONLY_ENTRY,
+      ],
+      [
+        'same-host overlap via ordinary pathnames with trailing slash',
+        {
+          ...ENTRY,
+          pathname: '/step-1',
+          pathnames: ['/checkout/payment/'],
+          hosts: ['other.example.com', 'shop.example.com'],
+        },
+        BLANK_ONLY_ENTRY,
+      ],
+      [
+        'same-host overlap via pathnameTargets pathnames',
+        { ...ENTRY, pathname: '/checkout/payment', hosts: ['shop.example.com'] },
+        {
+          ...BLANK_ONLY_ENTRY,
+          pathname: '/cart',
+          pathnames: ['/checkout/*'],
+          targetPagePathnames: ['/order-confirmation'],
+          hosts: ['shop.example.com'],
+        },
+      ],
+      ['unscoped-host wildcard overlap', { ...ENTRY, pathname: '/checkout/*' }, BLANK_ONLY_ENTRY],
+      ['unscoped-host exact overlap', { ...ENTRY, pathname: '/checkout/payment' }, BLANK_ONLY_ENTRY],
+    ])(
+      'rejects a pathnameTargets trigger shadowed by an ordinary entry (%s)',
+      (_label, ordinaryEntry, blankOnlyEntry) => {
+        expect(
+          parsePreselectionConfigSetting(ACCOUNT_ID, buildPathnameTargetsSetting([blankOnlyEntry], [ordinaryEntry])),
+        ).toEqual({
+          error: 'pathnameTarget 1 pathname',
+        });
+      },
+    );
+  });
+
+  describe('targetPageIdentifier bounded class', () => {
+    const BLANK_ONLY_ENTRY = {
+      pathname: '/checkout/payment',
+      targetPageIdentifier: 'checkout/complete',
+      targetPagePathnames: ['/checkout/complete'],
+      targetPageId: 'page-confirm-1',
+      hosts: ['shop.example.com'],
+      attributeKeys: ['email', 'firstname'],
+    };
+
+    const buildPathnameTargetsSetting = (pathnameTargets: unknown[]): string =>
+      JSON.stringify({ schemaVersion: 1, entries: [], pathnameTargets });
+
+    it.each([
+      ['simple underscore', 'confirmation_page'],
+      ['path fragment with slash', 'checkout/confirm'],
+      ['leading slash path fragment', '/checkout/complete'],
+      ['hyphenated versioned id', 'order-confirm-v1.0'],
+      ['all allowed character classes', 'AZaz09._/-'],
+      ['256 characters', 'a'.repeat(256)],
+    ])('accepts valid blank-only targetPageIdentifier (%s)', (_label, targetPageIdentifier) => {
+      const entry = { ...BLANK_ONLY_ENTRY, targetPageIdentifier };
+      expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildPathnameTargetsSetting([entry]))).toEqual({
+        entries: [],
+        pathnameTargets: [{ accountId: ACCOUNT_ID, ...entry }],
+      });
+    });
+
+    it.each([
+      ['empty string', ''],
+      ['257 characters', 'a'.repeat(257)],
+      ['space', 'confirm page'],
+      ['query string', 'confirm?a=1'],
+      ['fragment', 'confirm#top'],
+      ['colon', 'confirm:1'],
+      ['at sign', 'confirm@1'],
+      ['backslash', 'confirm\\path'],
+      ['newline', 'confirm\npage'],
+      ['non-ASCII', 'confirm\u00e9'],
+      ['non-string', 123],
+    ])('rejects blank-only targetPageIdentifier outside bounded class (%s)', (_label, targetPageIdentifier) => {
+      expect(
+        parsePreselectionConfigSetting(
+          ACCOUNT_ID,
+          buildPathnameTargetsSetting([{ ...BLANK_ONLY_ENTRY, targetPageIdentifier }]),
+        ),
+      ).toEqual({ error: 'pathnameTarget 1 targetPageIdentifier' });
+    });
+
+    it.each([
+      ['space', 'confirm page'],
+      ['over 256 characters', 'a'.repeat(257)],
+    ])('keeps existing ordinary entry parsing for targetPageIdentifier with %s', (_label, targetPageIdentifier) => {
+      const entry = { ...ENTRY, targetPageIdentifier };
+      expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildSetting([entry]))).toEqual({
+        entries: [{ accountId: ACCOUNT_ID, ...entry }],
+      });
+    });
+
+    it.each([
+      ['empty string', ''],
+      ['non-string', 123],
+    ])('still rejects ordinary entry targetPageIdentifier when %s', (_label, targetPageIdentifier) => {
+      expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildSetting([{ ...ENTRY, targetPageIdentifier }]))).toEqual({
+        error: 'entry 1 targetPageIdentifier',
+      });
+    });
+  });
 });
 
 describe('intentTrigger settings', () => {

@@ -19854,4 +19854,556 @@ describe('Rokt Forwarder', () => {
       expect((window as any).mParticle.forwarder.isInitialized).toBeDefined();
     });
   });
+
+  describe('targetPagePathnames preselectTarget option and launcher marker', () => {
+    let kit: any;
+    let placements: ReturnType<typeof vi.fn>;
+    let clock = 5000000000000;
+    const ACCOUNT_ID = 'blank-target-acct';
+    const HOST = window.location.hostname.toLowerCase();
+
+    const BLANK_ONLY_ENTRY = {
+      pathname: '/path-checkout',
+      targetPageIdentifier: 'checkout/complete',
+      targetPagePathnames: ['/path-confirmation'],
+      targetPageId: 'page-confirm-99',
+      hosts: [HOST],
+      attributeKeys: ['tier'],
+    };
+    const ORDINARY_ENTRY = {
+      pathname: '/ordinary-checkout',
+      targetPageIdentifier: 'ordinary-confirm',
+      attributeKeys: ['tier'],
+    };
+
+    const setupKit = async (
+      config: { entries?: Record<string, unknown>[]; pathnameTargets?: Record<string, unknown>[] },
+      launcherExtras: Record<string, unknown> = { supportsPreselectTarget: true },
+    ) => {
+      kit.init(
+        {
+          accountId: ACCOUNT_ID,
+          preselectionConfig: JSON.stringify({
+            schemaVersion: 1,
+            entries: config.entries ?? [],
+            ...(config.pathnameTargets !== undefined ? { pathnameTargets: config.pathnameTargets } : {}),
+          }),
+        },
+        reportService.cb,
+        true,
+        null,
+        {},
+      );
+      await vi.advanceTimersByTimeAsync(1);
+      if (kit.launcher) {
+        Object.assign(kit.launcher, launcherExtras);
+      }
+    };
+
+    const emitCommit = () => {
+      vi.setSystemTime(Date.now() + 1);
+      kit.onCheckoutIntent(Object.freeze({ kind: 'commit', t: Date.now() }));
+    };
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      clock += 10000;
+      vi.setSystemTime(clock);
+      window.history.replaceState({}, '', '/path-checkout');
+      window.sessionStorage.clear();
+      setDevicePersistenceDisabled(false);
+      kit = (window as any).mParticle.forwarder;
+      kit.launcher = null;
+      kit.isInitialized = false;
+      kit._preselectState = { pending: [] };
+      kit._lastPreselectPathname = undefined;
+      kit._launcherAttachState = { lifecycle: 'unattached' };
+      kit._workspaceSearchInFlightPromise = null;
+      kit._workspaceLastSearchedIdentitiesKey = undefined;
+      const user = {
+        getMPID: () => 'path-user',
+        getUserIdentities: () => ({
+          userIdentities: { customerid: 'path-user', email: 'path-user@example.test' },
+        }),
+        getAllUserAttributes: () => ({ tier: 'gold' }),
+      };
+      const rokt = new (MockRoktForwarder as any)();
+      (window as any).Rokt = rokt;
+      (window as any).mParticle.Rokt = rokt;
+      rokt.launcherOptions = {};
+      rokt.attachKit = vi.fn();
+      rokt.filters = {
+        filteredUser: user,
+        userAttributeFilters: [],
+        filterUserAttributes: (attributes: any) => attributes,
+      };
+      kit.filters = rokt.filters;
+      kit.userAttributes = { tier: 'gold' };
+      placements = vi.fn();
+      rokt.createLauncher = vi.fn(async () => ({
+        selectPlacements: placements,
+        terminate: async () => undefined,
+        enablePreselection: true,
+      }));
+      rokt.isCheckoutIntentLive = () => true;
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      window.history.replaceState({}, '', '/');
+      window.sessionStorage.clear();
+      delete (window as any).supportsPreselectTarget;
+      kit.userIdentifiedInWorkspace = false;
+      kit._workspaceSearchInFlightPromise = null;
+      kit._workspaceLastSearchedIdentitiesKey = undefined;
+      kit._preselectState = { pending: [] };
+      kit._lastPreselectPathname = undefined;
+      kit.onCheckoutIntent = undefined;
+      kit.onPaymentPick = undefined;
+      applyPreselectionConfigSetting(ACCOUNT_ID, undefined);
+    });
+
+    it('sets preselectTarget on the early call and blank-identifier arrival for a blank-only entry, and on no other call', async () => {
+      await setupKit({ entries: [ORDINARY_ENTRY], pathnameTargets: [BLANK_ONLY_ENTRY] }, { supportsPreselectTarget: true });
+
+      // Early call for blank-only entry.
+      emitCommit();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(placements).toHaveBeenCalledTimes(1);
+      const earlyOptions = placements.mock.calls[0][0];
+      expect(earlyOptions.preselect).toBe(true);
+      expect(earlyOptions.identifier).toBe('checkout/complete');
+      expect(earlyOptions.preselectTarget).toEqual({
+        key: 'checkout/complete',
+        kind: 'pathname',
+        pageId: 'page-confirm-99',
+      });
+      expect(earlyOptions.attributes.preselectTarget).toBeUndefined();
+
+      // Blank-identifier arrival on the matching path and host.
+      window.history.replaceState({}, '', '/path-confirmation');
+      await kit.selectPlacements({ identifier: '', attributes: { tier: 'gold' } });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(placements).toHaveBeenCalledTimes(2);
+      const arrivalOptions = placements.mock.calls[1][0];
+      expect(arrivalOptions.preselect).toBeUndefined();
+      expect(arrivalOptions.identifier).toBe('');
+      expect(arrivalOptions.preselectTarget).toEqual({
+        key: 'checkout/complete',
+        kind: 'pathname',
+        pageId: 'page-confirm-99',
+      });
+      expect(arrivalOptions.attributes.preselectTarget).toBeUndefined();
+
+      // Non-blank arrival equal to the blank-only entry key gets no preselectTarget.
+      await kit.selectPlacements({
+        identifier: 'checkout/complete',
+        attributes: { tier: 'gold' },
+        preselectTarget: { key: 'spoofed', kind: 'pathname', pageId: 'spoofed' },
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(placements).toHaveBeenCalledTimes(3);
+      expect(placements.mock.calls[2][0].preselectTarget).toBeUndefined();
+
+      // Ordinary entry early call and arrival get no preselectTarget.
+      window.history.replaceState({}, '', '/ordinary-checkout');
+      kit.onRouteChange?.();
+      emitCommit();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(placements).toHaveBeenCalledTimes(4);
+      expect(placements.mock.calls[3][0].preselect).toBe(true);
+      expect(placements.mock.calls[3][0].identifier).toBe('ordinary-confirm');
+      expect(placements.mock.calls[3][0].preselectTarget).toBeUndefined();
+
+      await kit.selectPlacements({ identifier: 'ordinary-confirm', attributes: { tier: 'gold' } });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(placements).toHaveBeenCalledTimes(5);
+      expect(placements.mock.calls[4][0].preselectTarget).toBeUndefined();
+    });
+
+    it('treats a null identifier as blank for cache-entry lookup, preselectTarget, and arrival reporting', async () => {
+      await setupKit({ entries: [ORDINARY_ENTRY], pathnameTargets: [BLANK_ONLY_ENTRY] }, { supportsPreselectTarget: true });
+      const logSpy = vi.spyOn(kit.loggingService, 'logPlacementDiagnostic');
+
+      emitCommit();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(placements).toHaveBeenCalledTimes(1);
+
+      window.history.replaceState({}, '', '/path-confirmation');
+      await kit.selectPlacements({ identifier: null as unknown as string, attributes: { tier: 'gold' } });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(placements).toHaveBeenCalledTimes(2);
+      const arrivalOptions = placements.mock.calls[1][0];
+      expect(arrivalOptions.preselect).toBeUndefined();
+      expect(arrivalOptions.identifier).toBeNull();
+      expect(arrivalOptions.cacheMatchKeys).toEqual(['tier']);
+      expect(arrivalOptions.preselectTarget).toEqual({
+        key: 'checkout/complete',
+        kind: 'pathname',
+        pageId: 'page-confirm-99',
+      });
+      expect(arrivalOptions.attributes.preselectTarget).toBeUndefined();
+      expect(
+        logSpy.mock.calls.some(([entry]) => {
+          const message = String((entry as { message?: string })?.message);
+          return message.includes('[reason=intent_arrival]') && message.includes('[fired=true]');
+        }),
+      ).toBe(true);
+    });
+
+    it('makes no early call for a blank-only entry without the launcher marker, counts it, ignores page globals, and still fires ordinary entries', async () => {
+      (window as any).supportsPreselectTarget = true;
+      await setupKit({ entries: [ORDINARY_ENTRY], pathnameTargets: [BLANK_ONLY_ENTRY] }, { supportsPreselectTarget: undefined });
+      const logSpy = vi.spyOn(kit.loggingService, 'logPlacementDiagnostic');
+
+      // Blank-only entry does not fire when launcher lacks supportsPreselectTarget === true.
+      emitCommit();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(placements).not.toHaveBeenCalled();
+      expect(
+        logSpy.mock.calls.some(([entry]) =>
+          String((entry as { message?: string })?.message).includes('[reason=unsupported_launcher]'),
+        ),
+      ).toBe(true);
+
+      // A later call with a non-blank identifier equal to the entry key goes live with no preselectTarget.
+      window.history.replaceState({}, '', '/path-confirmation');
+      await kit.selectPlacements({ identifier: 'checkout/complete', attributes: { tier: 'gold' } });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(placements).toHaveBeenCalledTimes(1);
+      expect(placements.mock.calls[0][0].preselect).toBeUndefined();
+      expect(placements.mock.calls[0][0].identifier).toBe('checkout/complete');
+      expect(placements.mock.calls[0][0].preselectTarget).toBeUndefined();
+
+      // Ordinary entries still make their early calls on the same launcher.
+      window.history.replaceState({}, '', '/ordinary-checkout');
+      kit.onRouteChange?.();
+      emitCommit();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(placements).toHaveBeenCalledTimes(2);
+      expect(placements.mock.calls[1][0].preselect).toBe(true);
+      expect(placements.mock.calls[1][0].identifier).toBe('ordinary-confirm');
+      expect(placements.mock.calls[1][0].preselectTarget).toBeUndefined();
+    });
+
+    it('selects the host-matching blank-only entry for early call and arrival when two disjoint hosts share a checkout path', async () => {
+      const otherHostEntry = {
+        pathname: '/path-checkout',
+        targetPageIdentifier: 'other_confirm',
+        targetPagePathnames: ['/path-confirmation'],
+        targetPageId: 'page-other',
+        hosts: ['other-store.example.test'],
+        attributeKeys: ['tier'],
+      };
+      const currentHostEntry = {
+        pathname: '/path-checkout',
+        targetPageIdentifier: 'current_confirm',
+        targetPagePathnames: ['/path-confirmation'],
+        targetPageId: 'page-current',
+        hosts: [HOST],
+        attributeKeys: ['tier'],
+      };
+      await setupKit({ pathnameTargets: [otherHostEntry, currentHostEntry] }, { supportsPreselectTarget: true });
+
+      emitCommit();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(placements).toHaveBeenCalledTimes(1);
+      expect(placements.mock.calls[0][0].preselect).toBe(true);
+      expect(placements.mock.calls[0][0].identifier).toBe('current_confirm');
+      expect(placements.mock.calls[0][0].preselectTarget).toEqual({
+        key: 'current_confirm',
+        kind: 'pathname',
+        pageId: 'page-current',
+      });
+
+      window.history.replaceState({}, '', '/path-confirmation');
+      await kit.selectPlacements({ identifier: '', attributes: { tier: 'gold' } });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(placements).toHaveBeenCalledTimes(2);
+      expect(placements.mock.calls[1][0].preselect).toBeUndefined();
+      expect(placements.mock.calls[1][0].preselectTarget).toEqual({
+        key: 'current_confirm',
+        kind: 'pathname',
+        pageId: 'page-current',
+      });
+    });
+
+    it('fires the blank-only entry on its own host when an ordinary entry shares the same checkout path on another host', async () => {
+      const otherHostOrdinaryEntry = {
+        pathname: '/path-checkout',
+        targetPageIdentifier: 'ordinary-other-host',
+        hosts: ['other-store.example.test'],
+        attributeKeys: ['tier'],
+      };
+      await setupKit(
+        { entries: [otherHostOrdinaryEntry], pathnameTargets: [BLANK_ONLY_ENTRY] },
+        { supportsPreselectTarget: true },
+      );
+
+      emitCommit();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(placements).toHaveBeenCalledTimes(1);
+      expect(placements.mock.calls[0][0].preselect).toBe(true);
+      expect(placements.mock.calls[0][0].identifier).toBe('checkout/complete');
+      expect(placements.mock.calls[0][0].preselectTarget).toEqual({
+        key: 'checkout/complete',
+        kind: 'pathname',
+        pageId: 'page-confirm-99',
+      });
+
+      window.history.replaceState({}, '', '/path-confirmation');
+      await kit.selectPlacements({ identifier: '', attributes: { tier: 'gold' } });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(placements).toHaveBeenCalledTimes(2);
+      expect(placements.mock.calls[1][0].preselect).toBeUndefined();
+      expect(placements.mock.calls[1][0].preselectTarget).toEqual({
+        key: 'checkout/complete',
+        kind: 'pathname',
+        pageId: 'page-confirm-99',
+      });
+    });
+
+    it('judges each arrival on its live raw pathname after a route change', async () => {
+      const checkoutEntry = {
+        ...BLANK_ONLY_ENTRY,
+        targetPagePathnames: ['/checkout/complete'],
+      };
+      await setupKit({ pathnameTargets: [checkoutEntry] }, { supportsPreselectTarget: true });
+
+      // Early call fires on /path-checkout.
+      emitCommit();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(placements).toHaveBeenCalledTimes(1);
+      expect(placements.mock.calls[0][0].preselect).toBe(true);
+      expect(placements.mock.calls[0][0].preselectTarget).toEqual({
+        key: 'checkout/complete',
+        kind: 'pathname',
+        pageId: 'page-confirm-99',
+      });
+
+      // Route changes to a non-matching path before arrival: judged on the arrival's own pathname.
+      window.history.replaceState({}, '', '/other-page');
+      await kit.selectPlacements({ identifier: '', attributes: { tier: 'gold' } });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(placements).toHaveBeenCalledTimes(2);
+      expect(placements.mock.calls[1][0].preselectTarget).toBeUndefined();
+
+      // Percent-encoded path does not match raw /checkout/complete.
+      window.history.replaceState({}, '', '/checkout/%63omplete');
+      await kit.selectPlacements({ identifier: '', attributes: { tier: 'gold' } });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(placements).toHaveBeenCalledTimes(3);
+      expect(placements.mock.calls[2][0].preselectTarget).toBeUndefined();
+
+      // Route changes to the matching raw pathname: arrival receives preselectTarget.
+      window.history.replaceState({}, '', '/checkout/complete');
+      await kit.selectPlacements({ identifier: '', attributes: { tier: 'gold' } });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(placements).toHaveBeenCalledTimes(4);
+      expect(placements.mock.calls[3][0].preselectTarget).toEqual({
+        key: 'checkout/complete',
+        kind: 'pathname',
+        pageId: 'page-confirm-99',
+      });
+    });
+
+    it('still fires an ordinary off-route commit when a blank-only entry is present on an unsupported launcher', async () => {
+      const loggedInUser = {
+        getMPID: () => 'path-user',
+        isLoggedIn: () => true,
+        getUserIdentities: () => ({
+          userIdentities: { customerid: 'path-user', email: 'path-user@example.test' },
+        }),
+        getAllUserAttributes: () => ({ tier: 'gold' }),
+      };
+      const originalGetCurrentUser = (window as any).mParticle.Identity?.getCurrentUser;
+      (window as any).mParticle.Identity = {
+        ...((window as any).mParticle.Identity || {}),
+        getCurrentUser: () => loggedInUser,
+      };
+      kit.filters.filteredUser = loggedInUser;
+
+      try {
+        window.history.replaceState({}, '', '/other-page');
+        await setupKit({ entries: [ORDINARY_ENTRY], pathnameTargets: [BLANK_ONLY_ENTRY] }, { supportsPreselectTarget: undefined });
+
+        emitCommit();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(placements).toHaveBeenCalledTimes(1);
+        expect(placements.mock.calls[0][0].preselect).toBe(true);
+        expect(placements.mock.calls[0][0].identifier).toBe('ordinary-confirm');
+        expect(placements.mock.calls[0][0].preselectTarget).toBeUndefined();
+      } finally {
+        if ((window as any).mParticle.Identity) {
+          (window as any).mParticle.Identity.getCurrentUser = originalGetCurrentUser;
+        }
+      }
+    });
+
+    it('fires an eligible blank-only entry on an off-route commit when an ordinary entry is scoped to another host', async () => {
+      const loggedInUser = {
+        getMPID: () => 'path-user',
+        isLoggedIn: () => true,
+        getUserIdentities: () => ({
+          userIdentities: { customerid: 'path-user', email: 'path-user@example.test' },
+        }),
+        getAllUserAttributes: () => ({ tier: 'gold' }),
+      };
+      const originalGetCurrentUser = (window as any).mParticle.Identity?.getCurrentUser;
+      (window as any).mParticle.Identity = {
+        ...((window as any).mParticle.Identity || {}),
+        getCurrentUser: () => loggedInUser,
+      };
+      kit.filters.filteredUser = loggedInUser;
+
+      try {
+        window.history.replaceState({}, '', '/other-page');
+        await setupKit(
+          {
+            entries: [{ ...ORDINARY_ENTRY, hosts: ['other-store.example.test'] }],
+            pathnameTargets: [BLANK_ONLY_ENTRY],
+          },
+          { supportsPreselectTarget: true },
+        );
+
+        emitCommit();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(placements).toHaveBeenCalledTimes(1);
+        expect(placements.mock.calls[0][0].preselect).toBe(true);
+        expect(placements.mock.calls[0][0].identifier).toBe('checkout/complete');
+        expect(placements.mock.calls[0][0].preselectTarget).toEqual({
+          key: 'checkout/complete',
+          kind: 'pathname',
+          pageId: 'page-confirm-99',
+        });
+      } finally {
+        if ((window as any).mParticle.Identity) {
+          (window as any).mParticle.Identity.getCurrentUser = originalGetCurrentUser;
+        }
+      }
+    });
+
+    it('keeps an exact whitespace ordinary entry usable without supportsPreselectTarget and sends no preselectTarget', async () => {
+      const whitespaceOrdinaryEntry = {
+        pathname: '/ordinary-checkout',
+        targetPageIdentifier: '   ',
+        attributeKeys: ['email', 'tier'],
+        identityKeys: ['email'],
+      };
+      window.history.replaceState({}, '', '/ordinary-checkout');
+      await setupKit({ entries: [whitespaceOrdinaryEntry], pathnameTargets: [BLANK_ONLY_ENTRY] }, { supportsPreselectTarget: undefined });
+
+      emitCommit();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(placements).toHaveBeenCalledTimes(1);
+      expect(placements.mock.calls[0][0].preselect).toBe(true);
+      expect(placements.mock.calls[0][0].identifier).toBe('   ');
+      expect(placements.mock.calls[0][0].cacheMatchKeys).toEqual(['email', 'tier']);
+      expect(placements.mock.calls[0][0].preselectTarget).toBeUndefined();
+
+      window.history.replaceState({}, '', '/path-confirmation');
+      await kit.selectPlacements({ identifier: '   ', attributes: { tier: 'gold' } });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(placements).toHaveBeenCalledTimes(2);
+      expect(placements.mock.calls[1][0].preselect).toBeUndefined();
+      expect(placements.mock.calls[1][0].identifier).toBe('   ');
+      expect(placements.mock.calls[1][0].cacheMatchKeys).toEqual(['email', 'tier']);
+      expect(placements.mock.calls[1][0].preselectTarget).toBeUndefined();
+
+      // Even when the launcher supports preselectTarget, the exact whitespace ordinary match sends no preselectTarget.
+      kit.launcher.supportsPreselectTarget = true;
+      await kit.selectPlacements({ identifier: '   ', attributes: { tier: 'gold' } });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(placements).toHaveBeenCalledTimes(3);
+      expect(placements.mock.calls[2][0].cacheMatchKeys).toEqual(['email', 'tier']);
+      expect(placements.mock.calls[2][0].preselectTarget).toBeUndefined();
+    });
+
+    it('blocks an off-route blank-only cart page-view entry on an excluded host even with launcher support', async () => {
+      const populatedCartUser = {
+        getMPID: () => 'path-user',
+        isLoggedIn: () => true,
+        getUserIdentities: () => ({
+          userIdentities: { customerid: 'path-user', email: 'path-user@example.test' },
+        }),
+        getAllUserAttributes: () => ({ tier: 'gold', cart: ['sku-1'] }),
+      };
+      const originalGetCurrentUser = (window as any).mParticle.Identity?.getCurrentUser;
+      (window as any).mParticle.Identity = {
+        ...((window as any).mParticle.Identity || {}),
+        getCurrentUser: () => populatedCartUser,
+      };
+      const otherHostCartEntry = {
+        pathname: '/product/*',
+        targetPageIdentifier: 'other_cart_confirm',
+        targetPagePathnames: ['/bag/complete'],
+        targetPageId: 'page-bag-other',
+        hosts: ['other-store.example.test'],
+        attributeKeys: ['tier'],
+        cartIntent: true,
+        cartUserAttribute: 'cart',
+      };
+      kit.filters.filteredUser = populatedCartUser;
+      kit.userAttributes = { tier: 'gold', cart: ['sku-1'] };
+      window.history.replaceState({}, '', '/browse');
+      try {
+        await setupKit({ pathnameTargets: [otherHostCartEntry] }, { supportsPreselectTarget: true });
+
+        kit.process({ EventDataType: MessageType.PageView, EventName: 'Browse', EventAttributes: {} });
+        await vi.advanceTimersByTimeAsync(1);
+        expect(placements).toHaveBeenCalledTimes(0);
+      } finally {
+        if ((window as any).mParticle.Identity) {
+          (window as any).mParticle.Identity.getCurrentUser = originalGetCurrentUser;
+        }
+      }
+    });
+
+    it('fires an off-route blank-only cart page-view entry on a listed host when the launcher supports preselectTarget', async () => {
+      const populatedCartUser = {
+        getMPID: () => 'path-user',
+        isLoggedIn: () => true,
+        getUserIdentities: () => ({
+          userIdentities: { customerid: 'path-user', email: 'path-user@example.test' },
+        }),
+        getAllUserAttributes: () => ({ tier: 'gold', cart: ['sku-1'] }),
+      };
+      const originalGetCurrentUser = (window as any).mParticle.Identity?.getCurrentUser;
+      (window as any).mParticle.Identity = {
+        ...((window as any).mParticle.Identity || {}),
+        getCurrentUser: () => populatedCartUser,
+      };
+      const listedHostCartEntry = {
+        pathname: '/product/*',
+        targetPageIdentifier: 'listed_cart_confirm',
+        targetPagePathnames: ['/bag/complete'],
+        targetPageId: 'page-bag-listed',
+        hosts: [HOST],
+        attributeKeys: ['tier'],
+        cartIntent: true,
+        cartUserAttribute: 'cart',
+      };
+      kit.filters.filteredUser = populatedCartUser;
+      kit.userAttributes = { tier: 'gold', cart: ['sku-1'] };
+      window.history.replaceState({}, '', '/browse');
+      try {
+        await setupKit({ pathnameTargets: [listedHostCartEntry] }, { supportsPreselectTarget: true });
+
+        kit.process({ EventDataType: MessageType.PageView, EventName: 'Browse', EventAttributes: {} });
+        await vi.advanceTimersByTimeAsync(1);
+        expect(placements).toHaveBeenCalledTimes(1);
+        expect(placements.mock.calls[0][0].preselect).toBe(true);
+        expect(placements.mock.calls[0][0].identifier).toBe('listed_cart_confirm');
+        expect(placements.mock.calls[0][0].preselectTarget).toEqual({
+          key: 'listed_cart_confirm',
+          kind: 'pathname',
+          pageId: 'page-bag-listed',
+        });
+      } finally {
+        if ((window as any).mParticle.Identity) {
+          (window as any).mParticle.Identity.getCurrentUser = originalGetCurrentUser;
+        }
+      }
+    });
+  });
 });

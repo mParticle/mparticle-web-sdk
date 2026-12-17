@@ -53,6 +53,8 @@ import {
   isPreselectTriggerEventName,
   hasPreselectionConfigForAccount,
   applyPreselectionConfigSetting,
+  buildPreselectTarget,
+  isBlankOnlyEntry,
   flushPendingPreselectDispatches as flushPendingPreselectDispatchesExternal,
   applyPreselectAttributeDefaults,
   getPreselectAttributeDefaults,
@@ -209,6 +211,7 @@ interface RoktLauncher {
   setPrivacyControl?(flags: PrivacyFlags): Promise<void> | void;
   enablePreselection?: boolean;
   preselectVariant?: 'widened' | 'standard';
+  supportsPreselectTarget?: boolean;
 }
 
 interface RoktGlobal {
@@ -1240,16 +1243,27 @@ class RoktKit implements KitInterface {
     return this.launcher?.enablePreselection === true;
   }
 
+  private supportsPreselectTarget(): boolean {
+    return this.launcher?.supportsPreselectTarget === true;
+  }
+
   // The entry a target page's own call goes to, matched on the call's own attributes as well as its identifier.
   private findCacheConfigEntry(
-    identifier: string | undefined,
+    identifier: unknown,
     attributes: Record<string, unknown>,
   ): PreselectionConfigEntry | undefined {
     if (!this.isPreselectionEnabled()) {
       return undefined;
     }
-
-    return findPreselectionConfigByIdentifier(this.accountId, identifier, attributes);
+    const entry = findPreselectionConfigByIdentifier(this.accountId, identifier, attributes);
+    if (
+      entry &&
+      isBlankOnlyEntry(entry) &&
+      (!this.supportsPreselectTarget() || !canDispatchPreselection(this.buildPreselectHost()))
+    ) {
+      return undefined;
+    }
+    return entry;
   }
 
   // The entry a speculative call was fired for, by the targetPageIdentifier its fire keys its records under.
@@ -1289,6 +1303,7 @@ class RoktKit implements KitInterface {
       formEmailOwner: this,
       isKitReady: () => this.isKitReady(),
       isPreselectionEnabled: () => this.isPreselectionEnabled(),
+      supportsPreselectTarget: () => this.supportsPreselectTarget(),
       getPreselectVariant: () => this.launcher?.preselectVariant,
       getEventAttributeValue: (event, key) => this.getEventAttributeValue(event, key),
       logPlacementDiagnostic: (entry) => this.loggingService?.logPlacementDiagnostic(entry),
@@ -3448,6 +3463,7 @@ class RoktKit implements KitInterface {
     delete dispatchOptions[PRESELECT_FORM_EMAIL_OPTION];
     delete dispatchOptions[PRESELECT_BOUND_USER_OPTION];
     delete dispatchOptions[PRESELECT_ENTRY_OPTION];
+    delete dispatchOptions.preselectTarget;
     delete dispatchOptions[EXIT_INTENT_ORIGIN_OPTION];
     options = dispatchOptions;
     // A call for an entry naming targetPageIdentifierAttribute carries the trigger page's value of it as its identifier,
@@ -3456,6 +3472,18 @@ class RoktKit implements KitInterface {
     // removes goes out as nothing and undoes its records, as the fire does when the filter removes it at the trigger.
     if (options.preselect === true && !this.isPreselectTargetAllowed(firedEntryOption, options)) {
       return this.dropPreselect(rollback, 'no_target_page_identifier', { cause: 'filtered' });
+    }
+    const blankOnlyFiredEntry =
+      options.preselect === true ? findPreselectionEntryByKey(this.accountId, firedEntryKey) : undefined;
+    if (
+      options.preselect === true &&
+      blankOnlyFiredEntry &&
+      isBlankOnlyEntry(blankOnlyFiredEntry) &&
+      !this.supportsPreselectTarget()
+    ) {
+      rollback?.();
+      this.loggingService?.logPlacementDiagnostic(buildPreselectDiagnosticLogEntry('skipped', 'unsupported_launcher'));
+      return undefined;
     }
     // An off-entry tap goes out only while the user it fired for is still the kit's user, and still logged in when
     // the fire needed that, so a logout or user switch during the wait never sends one user's attributes as another's.
@@ -3651,7 +3679,7 @@ class RoktKit implements KitInterface {
     const cacheConfigEntry =
       options.preselect === true
         ? this.findFiredEntry(firedEntryKey)
-        : this.findCacheConfigEntry(identifier, targetLookupAttributes);
+        : this.findCacheConfigEntry(options.identifier, targetLookupAttributes);
     const preselectFills =
       options.preselect === true ? this.buildPreselectAttributeDefaults(firedEntryKey, attributes) : undefined;
     const partnerAttributes =
@@ -3686,7 +3714,12 @@ class RoktKit implements KitInterface {
       delete selectPlacementsAttributes[MPARTICLE_DEVICE_ID_KEY];
     }
     if (options.preselect !== true) {
-      reportPreselectArrival(this.buildPreselectHost(), identifier, selectPlacementsAttributes, targetLookupAttributes);
+      reportPreselectArrival(
+        this.buildPreselectHost(),
+        options.identifier,
+        selectPlacementsAttributes,
+        targetLookupAttributes,
+      );
     }
 
     // A confirm-click or cart page-view pre-selection whose email went missing while it waited does not go out without one.
@@ -3734,6 +3767,10 @@ class RoktKit implements KitInterface {
       selectPlacementsAttributes[PRESELECT_DEFAULTED_ATTRIBUTE] = defaultedMarker;
     }
 
+    const preselectTarget =
+      this.supportsPreselectTarget() && canDispatchPreselection(this.buildPreselectHost())
+        ? buildPreselectTarget(cacheConfigEntry)
+        : undefined;
     const selectPlacementsOptions: Record<string, unknown> = {
       ...options,
       attributes: selectPlacementsAttributes,
@@ -3741,6 +3778,7 @@ class RoktKit implements KitInterface {
       ...(cacheIdentityKeys ? { cacheIdentityKeys } : {}),
       ...(cacheMatchValues ? { cacheMatchValues } : {}),
       ...(cacheMatchTokens ? { cacheMatchTokens } : {}),
+      ...(preselectTarget ? { preselectTarget } : {}),
     };
     delete selectPlacementsOptions._staleAttrKeys;
 

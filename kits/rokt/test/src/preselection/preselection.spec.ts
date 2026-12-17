@@ -850,6 +850,85 @@ describe('preselection', () => {
           expect.stringContaining('[intent_kind=wallet] [intent_route=before_entry] [has_email=true] [has_identity=true] [logged_in=true] [cause=multiple_entries]'),
         ]);
       });
+      it('excludes unsupported blank-only entries before off-route ambiguity so an ordinary entry still fires', () => {
+        host.supportsPreselectTarget = () => false;
+        mockConfig.current = [
+          { ...CONFIG_ENTRY, dispatchDelayMs: 5000 },
+          {
+            ...CONFIG_ENTRY,
+            pathname: '/blank-checkout',
+            targetPageIdentifier: 'blank-target',
+            targetPagePathnames: ['/blank-complete'],
+            targetPageId: 'page-blank',
+            hosts: [window.location.hostname],
+          },
+        ];
+        tap('commit');
+        expect(selectPlacementsCalls).toEqual([
+          expect.objectContaining({
+            identifier: TARGET_PAGE_IDENTIFIER,
+            attributes: tagged({ [ATTRIBUTE_KEY]: 'gold' }, 'intent_commit_off_entry'),
+          }),
+        ]);
+      });
+      it('excludes other-host blank-only entries before off-route ambiguity so an ordinary entry still fires', () => {
+        host.supportsPreselectTarget = () => true;
+        mockConfig.current = [
+          { ...CONFIG_ENTRY, dispatchDelayMs: 5000 },
+          {
+            ...CONFIG_ENTRY,
+            pathname: '/blank-checkout',
+            targetPageIdentifier: 'blank-target',
+            targetPagePathnames: ['/blank-complete'],
+            targetPageId: 'page-blank',
+            hosts: ['other-store.example.test'],
+          },
+        ];
+        tap('commit');
+        expect(selectPlacementsCalls).toEqual([
+          expect.objectContaining({
+            identifier: TARGET_PAGE_IDENTIFIER,
+            attributes: tagged({ [ATTRIBUTE_KEY]: 'gold' }, 'intent_commit_off_entry'),
+          }),
+        ]);
+      });
+      it('excludes other-host ordinary entries before off-route ambiguity so an eligible blank-only entry still fires', () => {
+        host.supportsPreselectTarget = () => true;
+        mockConfig.current = [
+          { ...CONFIG_ENTRY, dispatchDelayMs: 5000, hosts: ['other-store.example.test'] },
+          {
+            ...CONFIG_ENTRY,
+            pathname: '/blank-checkout',
+            targetPageIdentifier: 'blank-target',
+            targetPagePathnames: ['/blank-complete'],
+            targetPageId: 'page-blank',
+            hosts: [window.location.hostname.toLowerCase()],
+          },
+        ];
+        tap('commit');
+        expect(selectPlacementsCalls).toEqual([
+          expect.objectContaining({
+            identifier: 'blank-target',
+            attributes: tagged({ [ATTRIBUTE_KEY]: 'gold' }, 'intent_commit_off_entry', '/blank-checkout'),
+          }),
+        ]);
+      });
+      it('observes unsupported_launcher when only a blank-only entry is eligible off-route without launcher support', () => {
+        host.supportsPreselectTarget = () => false;
+        mockConfig.current = [
+          {
+            ...CONFIG_ENTRY,
+            pathname: '/blank-checkout',
+            targetPageIdentifier: 'blank-target',
+            targetPagePathnames: ['/blank-complete'],
+            targetPageId: 'page-blank',
+            hosts: [window.location.hostname],
+          },
+        ];
+        tap('commit');
+        expect(selectPlacementsCalls).toHaveLength(0);
+        expect(observedLines()).toEqual([expect.stringContaining('[cause=unsupported_launcher]')]);
+      });
       it('observes several entries even when this tab saw only one of their triggers', () => {
         mockConfig.current = [
           { ...CONFIG_ENTRY, dispatchDelayMs: 5000 },
@@ -3216,6 +3295,26 @@ describe('preselection', () => {
         expect.objectContaining({ identifier: 'deals-bag', attributes: bagTagged('intent_cart', '/deals/*') }),
       ]);
     });
+    it('never fires an unrelated ordinary cart entry when an SPA moves a live cart click off an unsupported blank-only cart route', () => {
+      host.supportsPreselectTarget = () => false;
+      mockConfig.current = [
+        CART_ENTRY,
+        {
+          ...CART_ENTRY,
+          pathname: '/deals/*',
+          targetPageIdentifier: 'deals-bag',
+          targetPagePathnames: ['/deals-complete'],
+          targetPageId: 'page-deals',
+          hosts: [window.location.hostname.toLowerCase()],
+        },
+      ];
+      visit('/bag');
+      click('cart', { pathname: '/deals/7' });
+      expect(selectPlacementsCalls).toHaveLength(0);
+      expect(messages()).toContain(
+        'Rokt Kit: preselect skipped [reason=unsupported_launcher] [intent_kind=cart]',
+      );
+    });
     it('skips a replayed cart click raised on a page the shopper has since left', () => {
       click('cart', { pathname: '/search', t: clock - 5000 });
       click('cart', { pathname: '/product/7', t: clock - 5000 });
@@ -3247,6 +3346,48 @@ describe('preselection', () => {
       click('cart', { pathname: '/search' });
       expect(selectPlacementsCalls).toHaveLength(1);
       expect(messages()).toContainEqual(expect.stringContaining('[cause=unlisted_host]'));
+    });
+    it('excludes other-host ordinary cart entries off-route while preserving the moved live-cart route exemption', () => {
+      host.supportsPreselectTarget = () => true;
+      mockConfig.current = [
+        { ...CART_ENTRY, hosts: ['shop.example.test'] },
+        {
+          ...CART_ENTRY,
+          pathname: '/deals/*',
+          targetPageIdentifier: 'deals-bag',
+          targetPagePathnames: ['/deals-complete'],
+          targetPageId: 'page-deals',
+          hosts: [window.location.hostname.toLowerCase()],
+        },
+      ];
+      visit('/bag');
+      click('cart', { pathname: '/search' });
+      expect(selectPlacementsCalls).toEqual([
+        expect.objectContaining({
+          identifier: 'deals-bag',
+          attributes: bagTagged('intent_cart_off_entry', '/deals/*'),
+        }),
+      ]);
+
+      selectPlacementsCalls.length = 0;
+      mockConfig.current = [
+        { ...CART_ENTRY, hosts: ['shop.example.test'] },
+        {
+          ...CART_ENTRY,
+          pathname: '/deals/*',
+          targetPageIdentifier: 'deals-bag',
+          targetPagePathnames: ['/deals-complete'],
+          targetPageId: 'page-deals',
+          hosts: ['other-store.example.test'],
+        },
+      ];
+      click('cart', { pathname: '/product/7' });
+      expect(selectPlacementsCalls).toEqual([
+        expect.objectContaining({
+          identifier: BAG_TARGET,
+          attributes: bagTagged('intent_cart_off_entry'),
+        }),
+      ]);
     });
     it.each([
       ['off the entry', '/search'],
@@ -3771,6 +3912,44 @@ describe('preselection', () => {
       vi.advanceTimersByTime(2000);
       expect(selectPlacementsCalls.map((call) => call.attributes)).toEqual([
         tagged({ [ATTRIBUTE_KEY]: 'gold' }, 'pageview', PRODUCT_ROUTE),
+      ]);
+    });
+    it('does not fire a blank-only cart page-view entry on an unlisted host even with launcher support, while still stripping its gate-only cart attribute', () => {
+      const otherHostBlankCartEntry: PreselectionConfigEntry = {
+        ...CART_ENTRY,
+        targetPageIdentifier: 'other-host-bag',
+        targetPagePathnames: ['/bag'],
+        targetPageId: 'page-bag-other',
+        hosts: ['other-store.example.test'],
+      };
+      host.supportsPreselectTarget = () => true;
+      mockConfig.current = [otherHostBlankCartEntry];
+
+      pageView('/');
+      expect(selectPlacementsCalls).toHaveLength(0);
+      expect(
+        withoutPreselectCartGateAttribute(ACCOUNT_ID, { [CART_KEY]: ['sku-1'], [ATTRIBUTE_KEY]: 'gold' }, undefined),
+      ).toEqual({
+        [ATTRIBUTE_KEY]: 'gold',
+      });
+    });
+    it('fires a blank-only cart page-view entry on a listed host when the launcher supports preselectTarget', () => {
+      const listedHostBlankCartEntry: PreselectionConfigEntry = {
+        ...CART_ENTRY,
+        targetPageIdentifier: 'listed-host-bag',
+        targetPagePathnames: ['/bag'],
+        targetPageId: 'page-bag-listed',
+        hosts: [window.location.hostname.toLowerCase()],
+      };
+      host.supportsPreselectTarget = () => true;
+      mockConfig.current = [listedHostBlankCartEntry];
+
+      pageView('/');
+      expect(selectPlacementsCalls).toEqual([
+        expect.objectContaining({
+          preselect: true,
+          identifier: 'listed-host-bag',
+        }),
       ]);
     });
     describe('after an add-to-cart click', () => {
@@ -10755,5 +10934,297 @@ describe('getCallIdentifier with alternateTargetPageIdentifiers', () => {
   it('reads no payment pick for alternates that name none', () => {
     getCallIdentifier(entryWith({ byClientType: { MobileWeb: 'mobile-page' } }), {});
     expect(readPreselectPaymentPick).not.toHaveBeenCalled();
+  });
+});
+
+describe('findPreselectionConfigByIdentifier with targetPagePathnames', () => {
+  const BLANK_ONLY_ACCOUNT = 'acct-blank-only';
+  const BLANK_ONLY_ENTRY: PreselectionConfigEntry = {
+    accountId: BLANK_ONLY_ACCOUNT,
+    pathname: '/checkout/payment',
+    targetPageIdentifier: 'checkout/confirm',
+    targetPagePathnames: ['/Checkout/Complete', '/order/*/receipt', '/thank-you'],
+    targetPageId: 'page-42',
+    hosts: ['shop.example.com', 'checkout.example.com', 'store.example.net'],
+    attributeKeys: ['email'],
+  };
+  const ORDINARY_ENTRY: PreselectionConfigEntry = {
+    accountId: BLANK_ONLY_ACCOUNT,
+    pathname: '/cart',
+    targetPageIdentifier: 'ordinary_confirm',
+    attributeKeys: ['email'],
+  };
+
+  beforeEach(() => {
+    mockConfig.current = [BLANK_ONLY_ENTRY, ORDINARY_ENTRY];
+  });
+
+  afterEach(() => {
+    mockConfig.current = [];
+  });
+
+  it.each([
+    ['undefined', undefined],
+    ['null', null],
+    ['empty string', ''],
+    ['whitespace-only', '   \t\n '],
+  ])('matches a blank-only entry when identifier is %s on a matching path and host', (_label, identifier) => {
+    expect(
+      findPreselectionConfigByIdentifier(
+        BLANK_ONLY_ACCOUNT,
+        identifier,
+        {},
+        '/Checkout/Complete',
+        'shop.example.com',
+      ),
+    ).toEqual(BLANK_ONLY_ENTRY);
+  });
+
+  it('matches camel-case path and rejects its lower-case form', () => {
+    expect(
+      findPreselectionConfigByIdentifier(BLANK_ONLY_ACCOUNT, '', {}, '/Checkout/Complete', 'shop.example.com'),
+    ).toEqual(BLANK_ONLY_ENTRY);
+    expect(
+      findPreselectionConfigByIdentifier(BLANK_ONLY_ACCOUNT, '', {}, '/checkout/complete', 'shop.example.com'),
+    ).toBeUndefined();
+  });
+
+  it('matches with a trailing slash on the page pathname', () => {
+    expect(
+      findPreselectionConfigByIdentifier(BLANK_ONLY_ACCOUNT, '', {}, '/Checkout/Complete/', 'shop.example.com'),
+    ).toEqual(BLANK_ONLY_ENTRY);
+  });
+
+  it('matches every path of an entry with three target paths', () => {
+    expect(
+      findPreselectionConfigByIdentifier(BLANK_ONLY_ACCOUNT, undefined, {}, '/Checkout/Complete', 'shop.example.com'),
+    ).toEqual(BLANK_ONLY_ENTRY);
+    expect(
+      findPreselectionConfigByIdentifier(BLANK_ONLY_ACCOUNT, '', {}, '/order/98765/receipt', 'checkout.example.com'),
+    ).toEqual(BLANK_ONLY_ENTRY);
+    expect(
+      findPreselectionConfigByIdentifier(BLANK_ONLY_ACCOUNT, '  ', {}, '/thank-you', 'store.example.net'),
+    ).toEqual(BLANK_ONLY_ENTRY);
+  });
+
+  it('matches all three listed hosts exactly and rejects a near-miss host or unlisted path', () => {
+    expect(
+      findPreselectionConfigByIdentifier(BLANK_ONLY_ACCOUNT, '', {}, '/thank-you', 'shop.example.com'),
+    ).toEqual(BLANK_ONLY_ENTRY);
+    expect(
+      findPreselectionConfigByIdentifier(BLANK_ONLY_ACCOUNT, '', {}, '/thank-you', 'checkout.example.com'),
+    ).toEqual(BLANK_ONLY_ENTRY);
+    expect(
+      findPreselectionConfigByIdentifier(BLANK_ONLY_ACCOUNT, '', {}, '/thank-you', 'store.example.net'),
+    ).toEqual(BLANK_ONLY_ENTRY);
+    expect(
+      findPreselectionConfigByIdentifier(BLANK_ONLY_ACCOUNT, '', {}, '/thank-you', 'www.shop.example.com'),
+    ).toBeUndefined();
+    expect(
+      findPreselectionConfigByIdentifier(BLANK_ONLY_ACCOUNT, '', {}, '/thank-you', 'myshop.example.com'),
+    ).toBeUndefined();
+    expect(
+      findPreselectionConfigByIdentifier(BLANK_ONLY_ACCOUNT, '', {}, '/other-page', 'shop.example.com'),
+    ).toBeUndefined();
+  });
+
+  it('fails closed when two blank-only entries match the same page', () => {
+    const overlappingEntry: PreselectionConfigEntry = {
+      ...BLANK_ONLY_ENTRY,
+      targetPageIdentifier: 'checkout/confirm_2',
+      targetPagePathnames: ['/Checkout/*'],
+    };
+    mockConfig.current = [BLANK_ONLY_ENTRY, overlappingEntry];
+
+    expect(
+      findPreselectionConfigByIdentifier(BLANK_ONLY_ACCOUNT, '', {}, '/Checkout/Complete', 'shop.example.com'),
+    ).toBeUndefined();
+  });
+
+  it('never matches a blank-only entry for a non-blank identifier, even when equal to targetPageIdentifier', () => {
+    expect(
+      findPreselectionConfigByIdentifier(
+        BLANK_ONLY_ACCOUNT,
+        BLANK_ONLY_ENTRY.targetPageIdentifier,
+        {},
+        '/Checkout/Complete',
+        'shop.example.com',
+      ),
+    ).toBeUndefined();
+    expect(
+      findPreselectionConfigByIdentifier(
+        BLANK_ONLY_ACCOUNT,
+        'some_other_identifier',
+        {},
+        '/Checkout/Complete',
+        'shop.example.com',
+      ),
+    ).toBeUndefined();
+    expect(
+      findPreselectionConfigByIdentifier(
+        BLANK_ONLY_ACCOUNT,
+        ORDINARY_ENTRY.targetPageIdentifier,
+        {},
+        '/Checkout/Complete',
+        'shop.example.com',
+      ),
+    ).toEqual(ORDINARY_ENTRY);
+  });
+
+  it('compares pathname raw without percent-decoding', () => {
+    const checkoutEntry: PreselectionConfigEntry = {
+      ...BLANK_ONLY_ENTRY,
+      targetPagePathnames: ['/checkout/complete'],
+    };
+    mockConfig.current = [checkoutEntry];
+
+    expect(
+      findPreselectionConfigByIdentifier(BLANK_ONLY_ACCOUNT, '', {}, '/checkout/complete', 'shop.example.com'),
+    ).toEqual(checkoutEntry);
+    expect(
+      findPreselectionConfigByIdentifier(BLANK_ONLY_ACCOUNT, '', {}, '/checkout/%63omplete', 'shop.example.com'),
+    ).toBeUndefined();
+  });
+
+  it('reads window.location.pathname live at each call when pathname is omitted', () => {
+    const liveEntry: PreselectionConfigEntry = {
+      ...BLANK_ONLY_ENTRY,
+      hosts: [window.location.hostname.toLowerCase()],
+      targetPagePathnames: ['/checkout/complete'],
+    };
+    mockConfig.current = [liveEntry];
+
+    const previousPath = window.location.pathname;
+    try {
+      window.history.replaceState({}, '', '/checkout/payment');
+      expect(findPreselectionConfigByIdentifier(BLANK_ONLY_ACCOUNT, '', {})).toBeUndefined();
+
+      window.history.replaceState({}, '', '/checkout/complete');
+      expect(findPreselectionConfigByIdentifier(BLANK_ONLY_ACCOUNT, '', {})).toEqual(liveEntry);
+
+      window.history.replaceState({}, '', '/checkout/%63omplete');
+      expect(findPreselectionConfigByIdentifier(BLANK_ONLY_ACCOUNT, '', {})).toBeUndefined();
+    } finally {
+      window.history.replaceState({}, '', previousPath);
+    }
+  });
+
+  it('selects blank-only trigger entries by configured host without changing ordinary entries', () => {
+    const entryA: PreselectionConfigEntry = {
+      accountId: BLANK_ONLY_ACCOUNT,
+      pathname: '/checkout',
+      targetPageIdentifier: 'a_confirm',
+      targetPagePathnames: ['/complete'],
+      targetPageId: 'page-a',
+      hosts: ['a.test'],
+      attributeKeys: ['email'],
+    };
+    const entryB: PreselectionConfigEntry = {
+      accountId: BLANK_ONLY_ACCOUNT,
+      pathname: '/checkout',
+      targetPageIdentifier: 'b_confirm',
+      targetPagePathnames: ['/complete'],
+      targetPageId: 'page-b',
+      hosts: ['b.test'],
+      attributeKeys: ['email'],
+    };
+    mockConfig.current = [entryA, entryB, ORDINARY_ENTRY];
+
+    expect(findPreselectionConfig(BLANK_ONLY_ACCOUNT, '/checkout', 'a.test')).toEqual(entryA);
+    expect(findPreselectionConfig(BLANK_ONLY_ACCOUNT, '/checkout', 'b.test')).toEqual(entryB);
+    expect(findPreselectionConfig(BLANK_ONLY_ACCOUNT, '/checkout', 'c.test')).toBeUndefined();
+    expect(findPreselectionConfig(BLANK_ONLY_ACCOUNT, '/cart', 'c.test')).toEqual(ORDINARY_ENTRY);
+  });
+
+  it('prefers a host-eligible blank-only entry over an ordinary entry scoped to another host on the same trigger path', () => {
+    const ordinaryOnA: PreselectionConfigEntry = {
+      accountId: BLANK_ONLY_ACCOUNT,
+      pathname: '/checkout',
+      targetPageIdentifier: 'ordinary_a_confirm',
+      hosts: ['a.test'],
+      attributeKeys: ['email'],
+    };
+    const blankOnlyOnB: PreselectionConfigEntry = {
+      accountId: BLANK_ONLY_ACCOUNT,
+      pathname: '/checkout',
+      targetPageIdentifier: 'blank_b_confirm',
+      targetPagePathnames: ['/complete'],
+      targetPageId: 'page-b',
+      hosts: ['b.test'],
+      attributeKeys: ['email'],
+    };
+    mockConfig.current = [ordinaryOnA, blankOnlyOnB];
+
+    expect(findPreselectionConfig(BLANK_ONLY_ACCOUNT, '/checkout', 'a.test')).toEqual(ordinaryOnA);
+    expect(findPreselectionConfig(BLANK_ONLY_ACCOUNT, '/checkout', 'b.test')).toEqual(blankOnlyOnB);
+    expect(findPreselectionConfig(BLANK_ONLY_ACCOUNT, '/checkout', 'c.test')).toEqual(ordinaryOnA);
+  });
+
+  it('prefers an exact whitespace ordinary match over a blank-only entry, falls back without it, and fails closed on duplicate ordinary matches', () => {
+    const whitespaceOrdinary: PreselectionConfigEntry = {
+      ...ORDINARY_ENTRY,
+      targetPageIdentifier: '   ',
+    };
+    const duplicateWhitespaceOrdinary: PreselectionConfigEntry = {
+      ...ORDINARY_ENTRY,
+      pathname: '/cart-alt',
+      targetPageIdentifier: '   ',
+    };
+
+    mockConfig.current = [BLANK_ONLY_ENTRY, whitespaceOrdinary];
+    expect(
+      findPreselectionConfigByIdentifier(BLANK_ONLY_ACCOUNT, '   ', {}, '/Checkout/Complete', 'shop.example.com'),
+    ).toEqual(whitespaceOrdinary);
+
+    mockConfig.current = [BLANK_ONLY_ENTRY];
+    expect(
+      findPreselectionConfigByIdentifier(BLANK_ONLY_ACCOUNT, '   ', {}, '/Checkout/Complete', 'shop.example.com'),
+    ).toEqual(BLANK_ONLY_ENTRY);
+
+    mockConfig.current = [BLANK_ONLY_ENTRY, whitespaceOrdinary, duplicateWhitespaceOrdinary];
+    expect(
+      findPreselectionConfigByIdentifier(BLANK_ONLY_ACCOUNT, '   ', {}, '/Checkout/Complete', 'shop.example.com'),
+    ).toBeUndefined();
+  });
+
+  it('reads blank-only entries from pathnameTargets when a preselectionConfig setting is applied', () => {
+    const setting = JSON.stringify({
+      schemaVersion: 1,
+      entries: [
+        {
+          pathname: ORDINARY_ENTRY.pathname,
+          targetPageIdentifier: ORDINARY_ENTRY.targetPageIdentifier,
+          attributeKeys: ORDINARY_ENTRY.attributeKeys,
+        },
+      ],
+      pathnameTargets: [
+        {
+          pathname: BLANK_ONLY_ENTRY.pathname,
+          targetPageIdentifier: BLANK_ONLY_ENTRY.targetPageIdentifier,
+          targetPagePathnames: BLANK_ONLY_ENTRY.targetPagePathnames,
+          targetPageId: BLANK_ONLY_ENTRY.targetPageId,
+          hosts: BLANK_ONLY_ENTRY.hosts,
+          attributeKeys: BLANK_ONLY_ENTRY.attributeKeys,
+        },
+      ],
+    });
+    mockConfig.current = [];
+    try {
+      expect(applyPreselectionConfigSetting(BLANK_ONLY_ACCOUNT, setting)).toBeUndefined();
+      expect(
+        findPreselectionConfigByIdentifier(BLANK_ONLY_ACCOUNT, '', {}, '/Checkout/Complete', 'shop.example.com'),
+      ).toEqual(BLANK_ONLY_ENTRY);
+      expect(
+        findPreselectionConfigByIdentifier(
+          BLANK_ONLY_ACCOUNT,
+          ORDINARY_ENTRY.targetPageIdentifier,
+          {},
+          '/Checkout/Complete',
+          'shop.example.com',
+        ),
+      ).toEqual(ORDINARY_ENTRY);
+    } finally {
+      applyPreselectionConfigSetting(BLANK_ONLY_ACCOUNT, undefined);
+    }
   });
 });

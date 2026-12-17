@@ -16,7 +16,12 @@ import {
 } from '../paymentFamily';
 import { isEmpty, isObject, isString, readOwnValue } from '../utils';
 import { type PreselectHost } from './hostChecks';
-import { getPreselectionEntries, usesTargetPageIdentifierAttribute } from './entries';
+import {
+  getBlankOnlyPreselectionEntries,
+  getPreselectionEntries,
+  pathnameMatches,
+  usesTargetPageIdentifierAttribute,
+} from './entries';
 import { isPreselectEmailKey } from './emailKeys';
 import { readPageAttributeFill, readPageValueFill } from './pageValue';
 
@@ -27,26 +32,52 @@ export const PRESELECT_DEFAULTED_ATTRIBUTE = 'rokt.preselectdefaulted';
 const PRESELECT_DEFAULTED_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.]{0,63}$/;
 const PRESELECT_DEFAULTED_MAX_NAMES = 16;
 
-// The entry a target page's own call goes to. A call matches an entry that names targetPageIdentifierAttribute only
-// when its identifier equals the call's own value of that attribute, never by targetPageIdentifier, and any other entry
-// by targetPageIdentifier. A call that matches more than one entry goes to none: two entries' attributes can hold the
-// same value, or one's value can equal another's targetPageIdentifier, and nothing in the call says which entry it is
-// for. It then carries no entry's cache keys and reports no arrival, so it never meets another entry's early call.
+export function isBlankIdentifier(identifier: unknown): boolean {
+  return identifier === undefined || identifier === null || (isString(identifier) && identifier.trim() === '');
+}
+
+// The entry a target page's own call goes to. Non-blank identifiers (and any legacy ordinary entry matching an exact
+// string identifier) match ordinary entries, excluding blank-only entries. A blank identifier that matches no ordinary
+// entry matches only blank-only entries (those setting targetPagePathnames) on a listed host and matching pathname,
+// failing closed when more than one matches. A call that matches more than one entry goes to none.
 export function findPreselectionConfigByIdentifier(
   accountId: string | null | undefined,
   identifier: unknown,
   attributes?: Record<string, unknown>,
+  pathname: string = window.location.pathname,
+  hostname: string = window.location.hostname,
 ): PreselectionConfigEntry | undefined {
-  if (!accountId || !isString(identifier)) {
+  if (!accountId) {
     return undefined;
   }
 
-  const matches = getPreselectionEntries(accountId).filter((entry) =>
-    entry.targetPageIdentifierAttribute === undefined
-      ? getEntryTargetPageIdentifiers(entry).includes(identifier)
-      : attributes !== undefined && getCallIdentifier(entry, attributes) === identifier,
+  if (isString(identifier)) {
+    const ordinaryMatches = getPreselectionEntries(accountId).filter((entry) => {
+      if (entry.targetPagePathnames !== undefined) {
+        return false;
+      }
+      return entry.targetPageIdentifierAttribute === undefined
+        ? getEntryTargetPageIdentifiers(entry).includes(identifier)
+        : attributes !== undefined && getCallIdentifier(entry, attributes) === identifier;
+    });
+    if (ordinaryMatches.length > 0) {
+      return ordinaryMatches.length === 1 ? ordinaryMatches[0] : undefined;
+    }
+  }
+
+  if (!isBlankIdentifier(identifier)) {
+    return undefined;
+  }
+
+  const normalizedHost = hostname.toLowerCase();
+  const blankMatches = getBlankOnlyPreselectionEntries(accountId).filter(
+    (entry) =>
+      entry.targetPagePathnames !== undefined &&
+      entry.hosts !== undefined &&
+      entry.hosts.includes(normalizedHost) &&
+      entry.targetPagePathnames.some((pattern) => pathnameMatches(pattern, pathname)),
   );
-  return matches.length === 1 ? matches[0] : undefined;
+  return blankMatches.length === 1 ? blankMatches[0] : undefined;
 }
 
 // The value under key in any casing: the exact spelling first, else the one value every other spelling agrees on.
@@ -327,8 +358,9 @@ export function getPreselectCacheIdentityKeys(
   }
   const defaults = configEntry.preselectAttributeDefaults;
   const targetPageCallFindsEntry =
-    !usesTargetPageIdentifierAttribute(configEntry.accountId) &&
-    findPreselectionConfigByIdentifier(configEntry.accountId, identifier) === configEntry;
+    configEntry.targetPagePathnames !== undefined ||
+    (!usesTargetPageIdentifierAttribute(configEntry.accountId) &&
+      findPreselectionConfigByIdentifier(configEntry.accountId, identifier) === configEntry);
   const isLeftOut = (key: string): boolean =>
     targetPageCallFindsEntry &&
     ((matchesUnsent(defaults?.[key]) && !isLauncherIdentityKey(key)) ||

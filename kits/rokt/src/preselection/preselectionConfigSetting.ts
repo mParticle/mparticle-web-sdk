@@ -3,6 +3,7 @@ import {
   type PreselectionConfigEntry,
   type PreselectPageAttribute,
   type PreselectPageValue,
+  type PreselectTargetOption,
 } from './preselectionConfig';
 import { isObject, isString, parseKitSettingJson } from '../utils';
 import { isPageAttributeName, isPageAttributeSelector, isPageValuePath } from './pageValue';
@@ -14,7 +15,92 @@ const SUPPORTED_SCHEMA_VERSION = 1;
 // Matches the limit enforced when the setting is saved, and keeps the hold well under the 2^31-1 ms timer cap.
 const MAX_DISPATCH_DELAY_MS = 60000;
 
-export type PreselectionConfigSettingResult = { entries: PreselectionConfigEntry[] } | { error: string };
+// Shared bounded identifier class enforced on blank-only entries across the server validator, SQL check and kit.
+const TARGET_PAGE_IDENTIFIER_PATTERN = /^[A-Za-z0-9._/-]{1,256}$/;
+
+// A site's own router may or may not add a trailing slash, so one is stripped from both
+// sides before any compare. '/' itself is left alone: it has no slash left to strip.
+export function stripTrailingSlash(pathname: string): string {
+  return pathname.length > 1 && pathname.endsWith('/') ? pathname.slice(0, -1) : pathname;
+}
+
+// A '*' in a configured pathname matches exactly one non-empty path segment. Segment counts
+// must be equal, so the pattern is anchored at both ends and cannot widen to another page.
+export function pathnameMatches(configuredPathname: string, pathname: string): boolean {
+  const normalizedConfigured = stripTrailingSlash(configuredPathname);
+  const normalizedPathname = stripTrailingSlash(pathname);
+
+  if (!normalizedConfigured.includes('*')) {
+    return normalizedConfigured === normalizedPathname;
+  }
+
+  const configuredSegments = normalizedConfigured.split('/');
+  const pathnameSegments = normalizedPathname.split('/');
+  if (configuredSegments.length !== pathnameSegments.length) {
+    return false;
+  }
+
+  return configuredSegments.every((segment, index) =>
+    segment === '*' ? pathnameSegments[index] !== '' : segment === pathnameSegments[index],
+  );
+}
+
+// Two pathname patterns intersect when, after the trailing slash is stripped, they have the same
+// number of segments and each position is equal or '*' on either side.
+export function pathPatternsIntersect(a: string, b: string): boolean {
+  const segmentsA = stripTrailingSlash(a).split('/');
+  const segmentsB = stripTrailingSlash(b).split('/');
+  if (segmentsA.length !== segmentsB.length) {
+    return false;
+  }
+  return segmentsA.every((segment, index) => {
+    const other = segmentsB[index];
+    if (segment === other) {
+      return true;
+    }
+    if (segment === '*') {
+      return other !== '';
+    }
+    if (other === '*') {
+      return segment !== '';
+    }
+    return false;
+  });
+}
+
+function isTargetPagePathname(value: unknown): value is string {
+  if (!isString(value) || !value.startsWith('/') || value.includes('?') || value.includes('#') || /\s/.test(value)) {
+    return false;
+  }
+  const normalized = stripTrailingSlash(value);
+  if (normalized === '/') {
+    return false;
+  }
+  const segments = normalized.split('/').slice(1);
+  return (
+    segments.every((segment) => segment !== '' && (!segment.includes('*') || segment === '*')) &&
+    segments.some((segment) => segment !== '*')
+  );
+}
+
+export function isBlankOnlyEntry(entry: PreselectionConfigEntry): boolean {
+  return entry.targetPagePathnames !== undefined;
+}
+
+export function buildPreselectTarget(entry: PreselectionConfigEntry | undefined): PreselectTargetOption | undefined {
+  if (!entry || entry.targetPagePathnames === undefined || entry.targetPageId === undefined) {
+    return undefined;
+  }
+  return {
+    key: entry.targetPageIdentifier,
+    kind: 'pathname',
+    pageId: entry.targetPageId,
+  };
+}
+
+export type PreselectionConfigSettingResult =
+  | { entries: PreselectionConfigEntry[]; pathnameTargets?: PreselectionConfigEntry[] }
+  | { error: string };
 
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(isString);
@@ -258,14 +344,18 @@ export function getEntryTargetPageIdentifiers(entry: PreselectionConfigEntry): s
 }
 
 // Reasons name the field only, never its value, since they ship over the logging pipeline.
-function parseEntry(accountId: string, raw: unknown): PreselectionConfigEntry | string {
+function parseEntry(
+  accountId: string,
+  raw: unknown,
+  kind: 'entry' | 'pathnameTarget' = 'entry',
+): PreselectionConfigEntry | string {
   if (!isObject(raw)) {
     return 'not an object';
   }
 
   const { pathname, pathnames, targetPageIdentifier, attributeKeys, optionalAttributeKeys, identityKeys, dispatchDelayMs } = raw;
   const { triggerEventNames, releaseHoldOnRouteChange, readEmailInput, cartIntent, cartUserAttribute } = raw;
-  const { checkoutStepIntent, intentSelectors, intentLabels, hosts } = raw;
+  const { checkoutStepIntent, intentSelectors, intentLabels, hosts, targetPagePathnames, targetPageId } = raw;
   // The older name for the same field, read until every setting has moved to the new one.
   const legacyDefaults = raw.preselectAttributeOverrides;
   const defaults = raw.preselectAttributeDefaults !== undefined ? raw.preselectAttributeDefaults : legacyDefaults;
@@ -373,6 +463,43 @@ function parseEntry(accountId: string, raw: unknown): PreselectionConfigEntry | 
   ) {
     return 'hosts';
   }
+  if (kind === 'entry') {
+    if (targetPagePathnames !== undefined) {
+      return 'targetPagePathnames';
+    }
+    if (targetPageId !== undefined) {
+      return 'targetPageId';
+    }
+  } else {
+    if (!TARGET_PAGE_IDENTIFIER_PATTERN.test(targetPageIdentifier)) {
+      return 'targetPageIdentifier';
+    }
+    if (
+      !isStringArray(targetPagePathnames) ||
+      targetPagePathnames.length === 0 ||
+      !targetPagePathnames.every(isTargetPagePathname)
+    ) {
+      return 'targetPagePathnames';
+    }
+    // Both match a call by a non-blank identifier, which a blank-only entry never does.
+    if (targetPageIdentifierAttribute !== undefined || alternateTargets !== undefined) {
+      return 'targetPagePathnames';
+    }
+    if (hosts === undefined) {
+      return 'hosts';
+    }
+    if (!isIdentifier(targetPageId)) {
+      return 'targetPageId';
+    }
+    const triggerPathnames = isStringArray(pathnames) ? [pathname, ...pathnames] : [pathname];
+    if (
+      targetPagePathnames.some((target) =>
+        triggerPathnames.some((trigger) => pathPatternsIntersect(target, trigger)),
+      )
+    ) {
+      return 'targetPagePathnames';
+    }
+  }
   // The form fills the email key, or on an entry with no email key in any casing, the hashed one.
   const formEmailKey = attributeKeys.includes('email')
     ? 'email'
@@ -462,6 +589,9 @@ function parseEntry(accountId: string, raw: unknown): PreselectionConfigEntry | 
     'hosts',
     'readEmailInput',
   ]);
+  if (kind === 'pathnameTarget') {
+    copyDefined(raw, entry, ['targetPagePathnames', 'targetPageId']);
+  }
   if (parsedDefaults !== undefined) {
     entry.preselectAttributeDefaults = parsedDefaults as PreselectionConfigEntry['preselectAttributeDefaults'];
   }
@@ -492,7 +622,7 @@ export function parsePreselectionConfigSetting(accountId: string, setting: strin
 
   const entries: PreselectionConfigEntry[] = [];
   for (let i = 0; i < payload.entries.length; i++) {
-    const entry = parseEntry(accountId, payload.entries[i]);
+    const entry = parseEntry(accountId, payload.entries[i], 'entry');
     if (isString(entry)) {
       return { error: `entry ${i + 1} ${entry}` };
     }
@@ -503,5 +633,60 @@ export function parsePreselectionConfigSetting(accountId: string, setting: strin
     }
     entries.push(entry);
   }
-  return { entries };
+
+  if (payload.pathnameTargets === undefined) {
+    return { entries };
+  }
+  if (!Array.isArray(payload.pathnameTargets)) {
+    return { error: 'pathnameTargets' };
+  }
+
+  const pathnameTargets: PreselectionConfigEntry[] = [];
+  for (let i = 0; i < payload.pathnameTargets.length; i++) {
+    const entry = parseEntry(accountId, payload.pathnameTargets[i], 'pathnameTarget');
+    if (isString(entry)) {
+      return { error: `pathnameTarget ${i + 1} ${entry}` };
+    }
+    // Identifiers stay unique across both entries and pathnameTargets.
+    const targets = getEntryTargetPageIdentifiers(entry);
+    if (
+      entries.some((existing) => getEntryTargetPageIdentifiers(existing).some((id) => targets.includes(id))) ||
+      pathnameTargets.some((existing) => getEntryTargetPageIdentifiers(existing).some((id) => targets.includes(id)))
+    ) {
+      return { error: `pathnameTarget ${i + 1} targetPageIdentifier` };
+    }
+    if (entry.targetPagePathnames && entry.hosts) {
+      const entryHosts = entry.hosts;
+      const entryTargets = entry.targetPagePathnames;
+      const overlaps = pathnameTargets.some(
+        (existing) =>
+          existing.targetPagePathnames !== undefined &&
+          existing.hosts !== undefined &&
+          existing.hosts.some((host) => entryHosts.includes(host)) &&
+          existing.targetPagePathnames.some((existingTarget) =>
+            entryTargets.some((target) => pathPatternsIntersect(existingTarget, target)),
+          ),
+      );
+      if (overlaps) {
+        return { error: `pathnameTarget ${i + 1} targetPagePathnames` };
+      }
+      const entryTriggers = entry.pathnames ? [entry.pathname, ...entry.pathnames] : [entry.pathname];
+      const shadowedByOrdinary = entries.some((ordinary) => {
+        const hostOverlaps =
+          ordinary.hosts === undefined || ordinary.hosts.some((host) => entryHosts.includes(host));
+        if (!hostOverlaps) {
+          return false;
+        }
+        const ordinaryTriggers = ordinary.pathnames ? [ordinary.pathname, ...ordinary.pathnames] : [ordinary.pathname];
+        return ordinaryTriggers.some((ordinaryTrigger) =>
+          entryTriggers.some((entryTrigger) => pathPatternsIntersect(ordinaryTrigger, entryTrigger)),
+        );
+      });
+      if (shadowedByOrdinary) {
+        return { error: `pathnameTarget ${i + 1} pathname` };
+      }
+    }
+    pathnameTargets.push(entry);
+  }
+  return { entries, pathnameTargets };
 }

@@ -21,6 +21,9 @@ export interface PreselectHost {
   userAttributes: Record<string, unknown>;
   isKitReady(): boolean;
   isPreselectionEnabled(): boolean;
+  // True only when the attached launcher instance advertises supportsPreselectTarget === true.
+  // Absent or any other value means no support; never read from a page global.
+  supportsPreselectTarget?: () => boolean;
   // The Rokt launcher's pre-selection variant for this tab, read on each call since the launcher can attach late.
   getPreselectVariant(): unknown;
   getEventAttributeValue(event: SDKEvent, key: string): unknown;

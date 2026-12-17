@@ -1,6 +1,7 @@
 import { SDKEvent } from '@mparticle/web-sdk/internal';
 
-import { type PreselectionConfigEntry } from './preselectionConfig';
+import { type PreselectionConfigEntry, type PreselectTargetOption } from './preselectionConfig';
+import { isBlankOnlyEntry } from './preselectionConfigSetting';
 import {
   buildActivePreselectFieldKey,
   getActivePreselect,
@@ -69,6 +70,7 @@ import {
   getCartIntentEntries,
   getEntryPathnames,
   getPreselectionEntries,
+  isBlankOnlyEntryEligibleForHost,
   nearlyMatches,
   stripTrailingSlash,
 } from './entries';
@@ -132,6 +134,8 @@ import {
   signalSource,
 } from './intent';
 
+export { buildPreselectTarget, isBlankOnlyEntry } from './preselectionConfigSetting';
+export type { PreselectTargetOption };
 export { recordShopperInput } from './formEmail';
 export { canDispatchPreselection, type PreselectHost } from './hostChecks';
 export {
@@ -155,6 +159,7 @@ export {
   getPreselectCacheMatchValues,
   getPreselectClientType,
   getPreselectDefaultedMarker,
+  isBlankIdentifier,
   PRESELECT_DEFAULTED_ATTRIBUTE,
 } from './attributeDefaults';
 export { hasPreselectCartPageView, isPreselectCartAttributeKey, withoutPreselectCartGateAttribute } from './cartPageView';
@@ -212,10 +217,28 @@ function fireOrObserveOffEntry(
     if (!waitsForIdentity) return;
   }
   // A cartIntent entry's target page is where a cart click leads, and a commit or wallet tap goes past it.
-  const entries = isCart
+  // Exclude blank-only entries on launchers without supportsPreselectTarget and entries scoped to other hosts
+  // before checking ambiguity so neither suppresses an eligible entry's off-route fire, while preserving the
+  // moved live-cart route exemption.
+  const allEntries = isCart
     ? getCartIntentEntries(accountId)
     : getPreselectionEntries(accountId).filter((entry) => entry.cartIntent !== true);
-  if (entries.length === 0) return observe('cart_entry_only');
+  const supportedEntries = allEntries.filter(
+    (entry) => !isBlankOnlyEntry(entry) || host.supportsPreselectTarget?.() === true,
+  );
+  if (supportedEntries.length === 0)
+    return observe(
+      allEntries.length > 0 ? 'unsupported_launcher' : 'cart_entry_only',
+      allEntries.length > 0 ? waitsForIdentity : afterWait,
+    );
+  const clickEntryTargetId = findPreselectionConfig(accountId, clickPathname)?.targetPageIdentifier;
+  const isHostEligible = (candidate: PreselectionConfigEntry): boolean =>
+    (isBlankOnlyEntry(candidate)
+      ? isBlankOnlyEntryEligibleForHost(candidate)
+      : !candidate.hosts || candidate.hosts.includes(window.location.hostname)) ||
+    clickEntryTargetId === candidate.targetPageIdentifier;
+  const entries = supportedEntries.length > 1 ? supportedEntries.filter(isHostEligible) : supportedEntries;
+  if (entries.length === 0) return observe('unlisted_host', waitsForIdentity);
   if (entries.length !== 1) return observe('multiple_entries');
   // A tap replayed after the shopper moved on is not tied to the page they are on now. A live cart click is
   // exempt: an SPA router can move the page before the click is delivered, and this fire never reads the page.
@@ -225,12 +248,7 @@ function fireOrObserveOffEntry(
   // Ahead of the identity check, so a guest's wallet tap on another storefront never waits for an identity. Its line
   // stands in for the wait's end, so the tap's own line logged above does not hide it. A live cart click on the entry's
   // own route that an SPA router has already moved still counts as on that route, which ignores hosts.
-  if (
-    entry.hosts &&
-    !entry.hosts.includes(window.location.hostname) &&
-    findPreselectionConfig(accountId, clickPathname)?.targetPageIdentifier !== entry.targetPageIdentifier
-  )
-    return observe('unlisted_host', waitsForIdentity);
+  if (!isHostEligible(entry)) return observe('unlisted_host', waitsForIdentity);
   if (!hasValidIdentity(host.filteredUser)) {
     if (waitsForIdentity && !afterWait) return awaitIdentity(state, host, signal, clickPathname, visitKey);
     return observe('no_valid_identity');
@@ -368,7 +386,14 @@ export function handlePreselectIntentSignal(
   // An add-to-cart click opens the cart page view on the shopper's later visits, as the cart attribute holding items
   // would.
   const mpid = getUserId(host.filteredUser);
-  if (signal.kind === 'cart' && signal.adds === true && mpid !== null && getCartPageViewEntry(host.accountId)) {
+  const cartPageViewEntry = getCartPageViewEntry(host.accountId);
+  if (
+    signal.kind === 'cart' &&
+    signal.adds === true &&
+    mpid !== null &&
+    cartPageViewEntry &&
+    isBlankOnlyEntryEligibleForHost(cartPageViewEntry)
+  ) {
     recordPreselectCartAdd(host.accountId!, signal.t, mpid);
   }
   // The path the click happened on: carried by a newer core, otherwise read from the kit's own route
@@ -394,6 +419,10 @@ export function handlePreselectIntentSignal(
   // A live cart click whose page an SPA router already moved fires the way one off the entry's route does,
   // from the user alone, since the entry's page is gone.
   if (isCart && !samePath && isLiveIntent(signal)) {
+    if (isBlankOnlyEntry(clickEntry) && host.supportsPreselectTarget?.() !== true) {
+      logOutcome(host, 'skipped', 'unsupported_launcher', { intent_kind: signal.kind });
+      return;
+    }
     fireOrObserveOffEntry(state, host, signal, clickPathname, visitKey);
     return;
   }
@@ -711,6 +740,9 @@ function getEventDispatchOutcome(
 ): 'now' | 'waits' | 'skipped' {
   if (!host.isKitReady() || !host.isPreselectionEnabled() || !passesIdentityGate(host, configEntry)) {
     return 'waits';
+  }
+  if (isBlankOnlyEntry(configEntry) && host.supportsPreselectTarget?.() !== true) {
+    return 'skipped';
   }
   const { collected, missingKeys } = collectAttributes(host, event, configEntry);
   if (missingKeys.length > 0) {
@@ -1624,6 +1656,13 @@ function fireDispatch(
 
   const intentKindDetail: PreselectDiagnosticDetails = intent ? { intent_kind: intent.replace('intent_', '') } : {};
   const configEntry = findPreselectionEntryByKey(accountId, identifier);
+  if (configEntry && !isBlankOnlyEntryEligibleForHost(configEntry)) {
+    return false;
+  }
+  if (configEntry && isBlankOnlyEntry(configEntry) && host.supportsPreselectTarget?.() !== true) {
+    logOutcome(host, 'skipped', 'unsupported_launcher', intentKindDetail);
+    return false;
+  }
   // An entry naming targetPageIdentifierAttribute goes out under the trigger page's own value of it, read only from the
   // attributes the workspace's attribute filter lets the call send, and without one nothing is sent or recorded, so a
   // filtered value never reaches Rokt as the call's identifier. The filter can change while the call waits for a
@@ -2381,6 +2420,7 @@ function fireCartPageView(state: PreselectState, host: PreselectHost, pathname: 
   const entry = getCartPageViewEntry(host.accountId);
   if (
     !entry ||
+    !isBlankOnlyEntryEligibleForHost(entry) ||
     state.cartPageViewPathname !== stripTrailingSlash(pathname) ||
     // The cart entry's own route waits for its add-to-cart click, and another entry's route is a checkout step the
     // shopper reaches after the cart, where a call made for the cart page is rarely used.

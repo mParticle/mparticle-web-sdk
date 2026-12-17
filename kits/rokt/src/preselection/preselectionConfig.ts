@@ -59,6 +59,12 @@ export interface PreselectAlternateTargetPageIdentifiers {
   byClientType?: Partial<Record<PreselectClientType, string>>;
 }
 
+export interface PreselectTargetOption {
+  key: string;
+  kind: 'pathname';
+  pageId: string;
+}
+
 export interface PreselectIntentSelectors {
   commit?: string[];
   checkoutStep?: string[];
@@ -89,6 +95,13 @@ export interface PreselectionConfigEntry {
   // pick, then the page's host, then the device names, else targetPageIdentifier, which still keys the entry's records.
   // A target page's call matches this entry under any of these identifiers.
   alternateTargetPageIdentifiers?: PreselectAlternateTargetPageIdentifiers;
+  // Opt-in, for a confirmation page that sends a blank page identifier: path patterns (each starting with '/', '*'
+  // matching one segment) that identify the confirmation page on one of `hosts`. Requires `hosts` and `targetPageId`.
+  // Such an entry is blank-only: it matches only a call whose identifier is blank on a listed host and matching path,
+  // and may not also set targetPageIdentifierAttribute or alternateTargetPageIdentifiers.
+  targetPagePathnames?: string[];
+  // The confirmation page's id, pinned on early-call storage and arrival lookup for a targetPagePathnames entry.
+  targetPageId?: string;
   // Attributes that gate the dispatch and form the cache key. Include one only if it is
   // stable between checkout and the target page and is used to select offers; an attribute
   // that moves in between turns every arrival into a miss. Attributes on the
