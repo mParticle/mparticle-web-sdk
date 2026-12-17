@@ -258,11 +258,12 @@ function runRoktSnippetAtProtocol(
             const kept: Array<[string, RoktDomainSetup, string, string]> = [
                 ['a page-level const', { declared: CUSTOM }, CUSTOM + '/js/v3/', 'rkt.yourcompany.com'],
                 ['window.ROKT_DOMAIN', { onWindow: CUSTOM }, CUSTOM + '/js/v3/', 'rkt.yourcompany.com'],
-                ['a trailing slash', { declared: CUSTOM + '/' }, CUSTOM + '//js/v3/', 'rkt.yourcompany.com/'],
+                ['a trailing slash', { declared: CUSTOM + '/' }, CUSTOM + '/js/v3/', 'rkt.yourcompany.com'],
                 ['surrounding whitespace', { declared: '  ' + CUSTOM + ' ' }, CUSTOM + '/js/v3/', 'rkt.yourcompany.com'],
                 ['an upper-case scheme', { declared: 'HTTPS://rkt.yourcompany.com' }, 'HTTPS://rkt.yourcompany.com/js/v3/', 'rkt.yourcompany.com'],
                 ["Rokt's own domain", { declared: 'https://apps.rokt-api.com' }, DEFAULT_PREFIX, 'apps.rokt-api.com'],
                 ['a protocol-relative value, as https', { declared: '//rkt.yourcompany.com' }, CUSTOM + '/js/v3/', 'rkt.yourcompany.com'],
+                ['valid punycode', { declared: 'https://xn--mnchen-3ya.de' }, 'https://xn--mnchen-3ya.de/js/v3/', 'xn--mnchen-3ya.de'],
             ];
 
             kept.forEach(([name, setup, prefix, domain]) => {
@@ -320,13 +321,26 @@ function runRoktSnippetAtProtocol(
                 beforeEach(() => { (globalThis as any).URL = undefined; });
                 afterEach(() => { (globalThis as any).URL = realURL; });
 
-                it('keeps a valid host', () => {
-                    expect(loadWith({ declared: CUSTOM }).src.indexOf(CUSTOM + '/js/v3/')).toBe(0);
+                it('keeps a valid host and trims a trailing slash', () => {
+                    const run = loadWith({ declared: CUSTOM + '/' });
+                    expect(run.src.indexOf(CUSTOM + '/js/v3/')).toBe(0);
+                    expect(run.domain).toBe('rkt.yourcompany.com');
+                    expect(run.windowValue).toBe(CUSTOM);
                 });
 
-                [CUSTOM + ':443', 'https://999.999.999.999', 'https://example.123', 'https://0x1f'].forEach(value => {
+                [
+                    CUSTOM + ':443',
+                    'https://999.999.999.999',
+                    'https://example.123',
+                    'https://0x1f',
+                    'https://xn--zz.yourcompany.com',
+                    'https://sub.XN--ZZ.yourcompany.com',
+                ].forEach(value => {
                     it('still uses the default domain for ' + value, () => {
-                        expect(loadWith({ declared: value }).src.indexOf(DEFAULT_PREFIX)).toBe(0);
+                        const run = loadWith({ declared: value });
+                        expect(run.src.indexOf(DEFAULT_PREFIX)).toBe(0);
+                        expect(run.domain).toBe('apps.rokt-api.com');
+                        expect(run.windowValue).toBe('https://apps.rokt-api.com');
                     });
                 });
             });
