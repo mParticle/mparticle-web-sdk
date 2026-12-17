@@ -59,8 +59,7 @@ const LEAN_PATH = 'core/dist/mparticle.lean.js';
 const MODULE_PATH = 'core/dist/mparticle.buttonTracking.js';
 const FULL_CORE_PATH = 'core/dist/mparticle.js';
 
-// The same cases the server-side reader rejects, so a candidate the producers
-// accept never has its modules ignored there.
+// Invalid modules block cases rejected to match the server contract.
 const INVALID_MODULES: Array<[string, (metadata: any) => void]> = [
     ['the block is null', m => (m.modules = null)],
     ['the block is an array', m => (m.modules = [])],
@@ -83,7 +82,7 @@ const INVALID_MODULES: Array<[string, (metadata: any) => void]> = [
     ['a module misses enabledBy', m => delete m.modules.files[0].enabledBy],
     ['a module named none', m => (m.modules.files[0].name = 'none')],
     ['a module named UNKNOWN', m => (m.modules.files[0].name = 'UNKNOWN')],
-    ['a module name that leaves a comment', m => (m.modules.files[0].name = 'x*/alert(1)//')],
+    ['a module name with characters outside the token alphabet', m => (m.modules.files[0].name = 'x*/alert(1)//')],
     ['a module name with a comma', m => (m.modules.files[0].name = 'a,b')],
     ['a 65-character module name', m => (m.modules.files[0].name = 'a'.repeat(65))],
     ['an empty module name', m => (m.modules.files[0].name = '')],
@@ -100,7 +99,7 @@ const INVALID_MODULES: Array<[string, (metadata: any) => void]> = [
     ['a condition without a value', m => delete m.modules.files[0].enabledBy[0].value],
     ['a boolean condition value', m => (m.modules.files[0].enabledBy[0].value = true)],
     ['an empty condition value', m => (m.modules.files[0].enabledBy[0].value = '')],
-    ['a condition value HTML encoding would change', m => (m.modules.files[0].enabledBy[0].value = 'a&b')],
+    ['a condition value with characters outside the token alphabet', m => (m.modules.files[0].enabledBy[0].value = 'a&b')],
     ['a numeric condition flag', m => (m.modules.files[0].enabledBy[0].flag = 1)],
 ];
 

@@ -230,7 +230,7 @@ describe('V3 candidate checker', () => {
         expect(checkCandidate(root)).toContain(`Listed file is missing: ${modulesBlock.core}`);
     });
 
-    it('rejects a modules block the server would ignore', () => {
+    it('rejects a modules block that violates the server contract', () => {
         const block = JSON.parse(JSON.stringify(modulesBlock));
         block.core = 'core/dist/mparticle.js';
         block.files.push({

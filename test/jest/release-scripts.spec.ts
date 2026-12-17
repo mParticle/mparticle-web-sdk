@@ -3377,10 +3377,20 @@ describe('build-v3-release.sh', () => {
         return `${path.join(fixtureRoot, 'bin')}${path.delimiter}${noSetsidBin}`;
     };
 
+    const isPidAlive = (pid: number): boolean => {
+        try {
+            process.kill(pid, 0);
+            return true;
+        } catch {
+            return false;
+        }
+    };
+
     const withCancelledBuild = async (
         options: {
             ignoreTerm?: boolean;
             noProcessGroupSetsid?: boolean;
+            scriptPath?: string;
             signal?: NodeJS.Signals;
             slowPollSleepMs?: number;
             stopTimeoutSeconds?: string;
@@ -3488,7 +3498,7 @@ describe('build-v3-release.sh', () => {
         }
 
         const cancelSignal: NodeJS.Signals = options.signal || 'SIGTERM';
-        const child = spawn('sh', [script, '3.1.0'], {
+        const child = spawn('sh', [options.scriptPath || script, '3.1.0'], {
             cwd: path.join(fixtureRoot, 'work'),
             detached: cancelSignal === 'SIGHUP',
             env,
@@ -3543,14 +3553,6 @@ describe('build-v3-release.sh', () => {
                 }
             }
             return Array.from(pids);
-        };
-        const isPidAlive = (pid: number): boolean => {
-            try {
-                process.kill(pid, 0);
-                return true;
-            } catch {
-                return false;
-            }
         };
         const signalStubPid = (pid: number, sig: NodeJS.Signals): void => {
             try {
@@ -4128,6 +4130,25 @@ describe('build-v3-release.sh', () => {
         );
     }, 30000);
 
+    it('tears down setsid kit process groups via the parent watchdog when the main script is SIGKILLed', async () => {
+        await withCancelledBuild(
+            {signal: 'SIGKILL'},
+            async ({allTrackedPids, nestedChildPids, npmPids}) => {
+                const deadline = Date.now() + 5000;
+                const tracked = npmPids.concat(nestedChildPids, allTrackedPids);
+                while (
+                    tracked.some(pid => isPidAlive(pid)) &&
+                    Date.now() < deadline
+                ) {
+                    await new Promise(resolve => setTimeout(resolve, 50));
+                }
+                for (const pid of tracked) {
+                    expect(() => process.kill(pid, 0)).toThrow();
+                }
+            }
+        );
+    }, 30000);
+
     it('does not signal the sibling kit when cancelled between STEP_ACTIVE=true and the first step fork', async () => {
         const scriptSource = fs.readFileSync(script, 'utf8');
         expect(scriptSource).toContain('LAST_STEP_PID=${!:-}');
@@ -4255,5 +4276,40 @@ describe('build-v3-release.sh', () => {
             }
             await exitPromise.catch(() => undefined);
         }
+    }, 30000);
+
+    it('stops a kit step without deadlocking when the parent watchdog ignores SIGTERM', async () => {
+        const scriptSource = fs.readFileSync(script, 'utf8');
+        const watchdogMarker = '            MAIN_PID=$1\n';
+        expect(scriptSource).toContain(watchdogMarker);
+        const instrumentedScript = path.join(
+            fixtureRoot,
+            'build-v3-release-ignore-watchdog-term.sh'
+        );
+        fs.writeFileSync(
+            instrumentedScript,
+            scriptSource.replace(
+                watchdogMarker,
+                '            trap "" TERM\n            MAIN_PID=$1\n'
+            ),
+            {mode: 0o755}
+        );
+
+        await withCancelledBuild(
+            {
+                ignoreTerm: true,
+                scriptPath: instrumentedScript,
+                stopTimeoutSeconds: '1',
+            },
+            ({allTrackedPids, code, npmPids, stopDurationMs}) => {
+                expect(typeof code).toBe('number');
+                expect(code).not.toBe(0);
+                expect(stopDurationMs).toBeGreaterThanOrEqual(800);
+                expect(stopDurationMs).toBeLessThan(10000);
+                for (const pid of npmPids.concat(allTrackedPids)) {
+                    expect(() => process.kill(pid, 0)).toThrow();
+                }
+            }
+        );
     }, 30000);
 });

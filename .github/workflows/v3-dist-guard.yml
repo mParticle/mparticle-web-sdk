@@ -122,15 +122,95 @@ jobs:
                       exit 1
                   fi
 
-                  # Every commit on the release branch that touches a bundle,
-                  # merge commits included, must be the release machine user's
-                  # in both git metadata and the GitHub API, signed and verified.
+                  # Every commit on the release branch that introduces a bundle
+                  # change (including evil merges whose bundle tree differs from
+                  # every parent) must be the release machine user's in both git
+                  # metadata and the GitHub API, signed and verified. A clean
+                  # merge whose bundle tree equals one of its parents (such as a
+                  # web-flow Update branch merge of main) introduces no bundle
+                  # change of its own; --full-history still checks every
+                  # ancestor commit that did change a bundle.
                   # Capture the list first so set -e exits if git rev-list fails.
                   SHAS="$(git rev-list --full-history "${MERGE_BASE}..${HEAD_SHA}" -- \
                       dist ':(glob)kits/**/dist' ':(glob)kits/**/dist/**' \
                       ':(exclude,glob)kits/**/node_modules/**')"
                   REFUSED=""
                   for SHA in $SHAS; do
+                      PARENTS="$(git show -s --format='%P' "$SHA")"
+                      case "$PARENTS" in
+                          *' '*)
+                              MATCHES_PARENT=false
+                              for PARENT in $PARENTS; do
+                                  DIFF_STATUS=0
+                                  git diff --quiet "$PARENT" "$SHA" -- \
+                                      dist ':(glob)kits/**/dist' ':(glob)kits/**/dist/**' \
+                                      ':(exclude,glob)kits/**/node_modules/**' || DIFF_STATUS=$?
+                                  if [ "$DIFF_STATUS" -eq 0 ]; then
+                                      # Only trust a merge that preserves one
+                                      # parent's bundle tree when every
+                                      # merge-base of that parent with BASE_SHA
+                                      # matches BASE_SHA's bundle tree and every
+                                      # other parent matches BASE_SHA's bundle
+                                      # tree, so no bundle change from another
+                                      # parent or an older base is retained or
+                                      # discarded without a signed release merge.
+                                      MB_STATUS=0
+                                      PARENT_BASES="$(git merge-base --all "$BASE_SHA" "$PARENT")" || MB_STATUS=$?
+                                      if [ "$MB_STATUS" -eq 0 ] && [ -n "$PARENT_BASES" ]; then
+                                          ALL_MATCH_BASE=true
+                                          for MB in $PARENT_BASES; do
+                                              BASE_DIFF=0
+                                              git diff --quiet "$BASE_SHA" "$MB" -- \
+                                                  dist ':(glob)kits/**/dist' ':(glob)kits/**/dist/**' \
+                                                  ':(exclude,glob)kits/**/node_modules/**' || BASE_DIFF=$?
+                                              if [ "$BASE_DIFF" -eq 1 ]; then
+                                                  ALL_MATCH_BASE=false
+                                                  break
+                                              elif [ "$BASE_DIFF" -ne 0 ]; then
+                                                  exit "$BASE_DIFF"
+                                              fi
+                                          done
+                                          if [ "$ALL_MATCH_BASE" = "true" ]; then
+                                              for OTHER in $PARENTS; do
+                                                  if [ "$OTHER" = "$PARENT" ]; then
+                                                      continue
+                                                  fi
+                                                  OTHER_ANC=0
+                                                  git merge-base --is-ancestor "$OTHER" "$BASE_SHA" || OTHER_ANC=$?
+                                                  if [ "$OTHER_ANC" -eq 1 ]; then
+                                                      ALL_MATCH_BASE=false
+                                                      break
+                                                  elif [ "$OTHER_ANC" -ne 0 ]; then
+                                                      exit "$OTHER_ANC"
+                                                  fi
+                                                  OTHER_DIFF=0
+                                                  git diff --quiet "$BASE_SHA" "$OTHER" -- \
+                                                      dist ':(glob)kits/**/dist' ':(glob)kits/**/dist/**' \
+                                                      ':(exclude,glob)kits/**/node_modules/**' || OTHER_DIFF=$?
+                                                  if [ "$OTHER_DIFF" -eq 1 ]; then
+                                                      ALL_MATCH_BASE=false
+                                                      break
+                                                  elif [ "$OTHER_DIFF" -ne 0 ]; then
+                                                      exit "$OTHER_DIFF"
+                                                  fi
+                                              done
+                                          fi
+                                          if [ "$ALL_MATCH_BASE" = "true" ]; then
+                                              MATCHES_PARENT=true
+                                              break
+                                          fi
+                                      elif [ "$MB_STATUS" -ne 1 ]; then
+                                          exit "$MB_STATUS"
+                                      fi
+                                  elif [ "$DIFF_STATUS" -ne 1 ]; then
+                                      exit "$DIFF_STATUS"
+                                  fi
+                              done
+                              if [ "$MATCHES_PARENT" = "true" ]; then
+                                  continue
+                              fi
+                              ;;
+                      esac
                       AUTHOR="$(git show -s --format='%an <%ae>' "$SHA")"
                       COMMITTER="$(git show -s --format='%cn <%ce>' "$SHA")"
                       API_META="$(gh api "repos/${BASE_REPOSITORY}/commits/${SHA}" \

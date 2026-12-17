@@ -33,6 +33,7 @@ esac
 npm_config_ignore_scripts=true
 export npm_config_ignore_scripts
 
+MAIN_PID=$$
 BUILD_PATHS_FILE=
 KIT_LOG_DIR=
 RUNNING_PIDS=
@@ -56,13 +57,25 @@ cleanup() {
     fi
 }
 
+stop_watchdog() {
+    if [ -n "${WATCHDOG_PID:-}" ]; then
+        kill -KILL "-$WATCHDOG_PID" 2>/dev/null || :
+        kill -KILL "$WATCHDOG_PID" 2>/dev/null || :
+        wait "$WATCHDOG_PID" 2>/dev/null || :
+        WATCHDOG_PID=
+    fi
+}
+
 # A shell runs a trap only once its foreground command ends, so npm runs in
 # the background and the kit's trap can stop it at once. In a backgrounded
 # subshell getpid() != getpgrp(), so setsid execs in place and $! is both the
 # npm PID and its process group; when setsid is missing (such as on local
-# macOS), fall back to the direct npm PID.
+# macOS), fall back to the direct npm PID. A separate setsid watchdog monitors
+# MAIN_PID so a hard SIGKILL of the main script or its process group still
+# tears down the isolated npm process group instead of leaving orphans.
 run_kit_step() {
     STEP_PID=
+    WATCHDOG_PID=
     STEP_ACTIVE=true
     if [ "$HAS_SETSID" = true ]; then
         setsid "$@" 3>&- &
@@ -70,10 +83,37 @@ run_kit_step() {
         "$@" 3>&- &
     fi
     STEP_PID=$!
-    wait "$STEP_PID"
-    LAST_STEP_PID=$STEP_PID
+    if [ "$HAS_SETSID" = true ]; then
+        setsid sh -c '
+            MAIN_PID=$1
+            STEP_PID=$2
+            while kill -0 "$STEP_PID" 2>/dev/null; do
+                if ! kill -0 "$MAIN_PID" 2>/dev/null; then
+                    kill -TERM "-$STEP_PID" 2>/dev/null || kill -TERM "$STEP_PID" 2>/dev/null || :
+                    TICKS=0
+                    while [ "$TICKS" -lt 20 ] && { kill -0 "-$STEP_PID" 2>/dev/null || kill -0 "$STEP_PID" 2>/dev/null; }; do
+                        if sleep 0.05 2>/dev/null; then
+                            TICKS=$(($TICKS + 1))
+                        else
+                            sleep 1
+                            break
+                        fi
+                    done
+                    kill -KILL "-$STEP_PID" 2>/dev/null || kill -KILL "$STEP_PID" 2>/dev/null || :
+                    break
+                fi
+                sleep 0.2 2>/dev/null || sleep 1
+            done
+        ' _ "$MAIN_PID" "$STEP_PID" 3>&- >/dev/null 2>&1 &
+        WATCHDOG_PID=$!
+    fi
+    STEP_STATUS=0
+    wait "$STEP_PID" || STEP_STATUS=$?
+    stop_watchdog
+    LAST_STEP_PID=${!:-}
     STEP_ACTIVE=false
     STEP_PID=
+    return "$STEP_STATUS"
 }
 
 stop_kit_step() {
@@ -134,11 +174,16 @@ stop_kit_step() {
             wait "$STEP_PID" 2>/dev/null || :
         fi
     fi
+    if [ -z "${WATCHDOG_PID:-}" ] && [ -n "$STEP_PID" ] && [ "${!:-}" != "$STEP_PID" ] && [ "${!:-}" != "${LAST_STEP_PID:-}" ]; then
+        WATCHDOG_PID=${!:-}
+    fi
+    stop_watchdog
     exit 143
 }
 
 build_kit() {
     STEP_PID=
+    WATCHDOG_PID=
     LAST_STEP_PID=${!:-}
     STEP_ACTIVE=false
     trap stop_kit_step 1 15

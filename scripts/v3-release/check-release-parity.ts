@@ -74,6 +74,7 @@ export interface ParityReport {
     npmReads: number;
     problems: string[];
     files: GitFileResult[];
+    metadataOnlyModules: string[];
     packages: NpmPackageResult[];
 }
 
@@ -236,7 +237,8 @@ function checkGit(
     metadata: CandidateMetadata,
     tag: string,
     modulePaths: Set<string>,
-    problems: string[]
+    problems: string[],
+    metadataOnlyModules: string[]
 ): GitFileResult[] {
     if (gitText(run, ['rev-parse', '--show-object-format']) !== 'sha1') {
         throw new Error('Only SHA-1 repositories are supported');
@@ -273,8 +275,11 @@ function checkGit(
         const repositoryPath = repositoryPathFor(candidatePath) as string;
         const entry = tree.get(repositoryPath);
         // New module objects are built from the tag rather than committed.
-        // Still compare any module that is present at the tag byte-for-byte.
+        // Still compare any module that is present at the tag byte-for-byte,
+        // and record any absent module so the report states it was verified
+        // against release metadata only and not a git-tag blob.
         if (!entry && modulePaths.has(candidatePath)) {
+            metadataOnlyModules.push(candidatePath);
             continue;
         }
         let status: GitFileResult['status'];
@@ -526,14 +531,17 @@ function checkParity(options: ParityOptions): ParityReport {
             }
         }
     }
+    const metadataOnlyModules: string[] = [];
     const files = checkGit(
         run,
         options.candidate,
         metadata,
         options.tag,
         modulePaths,
-        problems
+        problems,
+        metadataOnlyModules
     );
+    metadataOnlyModules.sort(contract.compareStrings);
     checkCdnArchive(run, options.candidate, metadata, modulePaths, problems);
     for (const file of files) {
         if (file.status !== 'match') {
@@ -592,6 +600,7 @@ function checkParity(options: ParityOptions): ParityReport {
         npmReads,
         problems,
         files,
+        metadataOnlyModules,
         packages,
     };
 }
@@ -610,6 +619,13 @@ function renderSummary(report: ParityReport): string {
         `### V3 shadow parity: ${report.version} build ${report.buildId}`,
         '',
         `- Git parity against \`${report.tag}\`: **${report.git}** (${matched}/${report.files.length} bundles identical)`,
+        ...(report.metadataOnlyModules.length > 0
+            ? [
+                  `- Modular files absent from \`${report.tag}\` (${report.metadataOnlyModules.length}): checked against release metadata digest only, not git-tag blobs (${report.metadataOnlyModules
+                      .map(filePath => `\`${filePath}\``)
+                      .join(', ')})`,
+              ]
+            : []),
         `- npm parity: **${report.npm}**${npmReads}`,
         `- Upload allowed: **${isUploadable(report) ? 'yes' : 'no'}**`,
         '',

@@ -177,7 +177,8 @@ function setUp() {
         headRepo = REPOSITORY,
         headSha = git(PERSON, 'rev-parse', 'HEAD'),
         prAuthor = RELEASE_NAME,
-        pullRefSha: string | null = headSha
+        pullRefSha: string | null = headSha,
+        baseSha = base
     ) => {
         const outputFile = path.join(root, 'github-output');
         fs.writeFileSync(outputFile, '');
@@ -220,7 +221,7 @@ function setUp() {
         return runStep('Check every bundle change', runner, {
             PATH: `${bin}:${process.env.PATH}`,
             COMMITS_FILE: commitsFile,
-            BASE_SHA: base,
+            BASE_SHA: baseSha,
             HEAD_SHA: headSha,
             HEAD_REF: headRef,
             HEAD_REPOSITORY: headRepo,
@@ -436,16 +437,16 @@ describe('V3 bundle change guard', () => {
         expect(result.output).toContain(file);
     });
 
-    it('names a dist that is a file or a symlink in both pathspecs', () => {
+    it('names a dist that is a file or a symlink in every pathspec', () => {
         const script = step('Check every bundle change').run;
         const pathspec = "dist ':(glob)kits/**/dist' ':(glob)kits/**/dist/**'";
-        expect(script.split(pathspec)).toHaveLength(3);
+        expect(script.split(pathspec)).toHaveLength(6);
     });
 
-    it('excludes kit node_modules from both pathspecs', () => {
+    it('excludes kit node_modules from every pathspec', () => {
         const script = step('Check every bundle change').run;
         const exclude = "':(exclude,glob)kits/**/node_modules/**'";
-        expect(script.split(exclude)).toHaveLength(3);
+        expect(script.split(exclude)).toHaveLength(6);
     });
 
     it('passes a feature pull request that only removes a dependency dist under kit node_modules', () => {
@@ -541,21 +542,126 @@ describe('V3 bundle change guard', () => {
         expect(result.output).toContain('Every bundle change is a signed release commit');
     });
 
-    it('checks merge commits and side-branch commits on the release branch with --full-history', () => {
+    it('allows a clean web-flow merge of main into the release branch when bundle commits are verified', () => {
         expect(step('Check every bundle change').run).toContain(
             'SHAS="$(git rev-list --full-history "${MERGE_BASE}..${HEAD_SHA}" --'
         );
         const { base, git, recordCommit, change, guard } = fresh();
-        // A verified release commit changes the bundle on a side branch, then a
-        // person merges that side branch into the release branch. The merge is
-        // TREESAME to the side branch on dist/, so git rev-list without
-        // --full-history simplifies the merge away and checks only the side
-        // branch commit. With --full-history the merge commit is checked too.
+        const webFlow = {
+            GIT_AUTHOR_NAME: 'Contributor',
+            GIT_AUTHOR_EMAIL: 'contributor@example.com',
+            GIT_COMMITTER_NAME: 'GitHub',
+            GIT_COMMITTER_EMAIL: 'noreply@github.com',
+        };
+        // Main advances with a non-bundle commit while the release branch has
+        // a verified release bundle commit, then GitHub Update branch merges
+        // main into the release branch as web-flow. The merge's bundle tree
+        // equals the release branch parent, so the guard skips the merge and
+        // still verifies the release bundle commit.
+        git(PERSON, 'checkout', '-q', '-b', 'release-line', base);
+        change(RELEASE, 'dist/mparticle.js', 'built\n', true);
+        git(PERSON, 'checkout', '-q', 'base-branch');
+        const newBase = change(PERSON, 'src/index.js', 'main-advance\n', false);
+        git(PERSON, 'checkout', '-q', 'release-line');
+        git(webFlow, 'merge', '-q', '--no-ff', 'base-branch', '-m', 'Merge branch main into release');
+        const mergeSha = git(PERSON, 'rev-parse', 'HEAD');
+        recordCommit(mergeSha, webFlow, {
+            verified: true,
+            authorLogin: 'contributor',
+            committerLogin: 'web-flow',
+        });
+
+        const result = guard(
+            RELEASE_BRANCH,
+            'true',
+            REPOSITORY,
+            mergeSha,
+            RELEASE_NAME,
+            mergeSha,
+            newBase
+        );
+
+        expect(result.status).toBe(0);
+        expect(result.output).toContain('Every bundle change is a signed release commit');
+    });
+
+    it('refuses a merge that retains older bundles from a stale side branch', () => {
+        const { git, recordCommit, change, guard } = fresh();
+        git(PERSON, 'checkout', '-q', 'base-branch');
+        const oldBase = change(RELEASE, 'dist/mparticle.js', 'old-main-bundle\n', true);
+        git(PERSON, 'checkout', '-q', '-b', 'stale-side', oldBase);
+        change(PERSON, 'src/side.js', 'side-only\n', false);
+        git(PERSON, 'checkout', '-q', 'base-branch');
+        const newerBase = change(RELEASE, 'dist/mparticle.js', 'newer-main-bundle\n', true);
+        git(PERSON, 'checkout', '-q', '-b', 'release-line', newerBase);
+        git(PERSON, 'merge', '-q', '--no-ff', '-s', 'ours', '--no-commit', 'stale-side');
+        git(PERSON, 'checkout', 'stale-side', '--', 'dist/mparticle.js');
+        git(PERSON, 'commit', '-q', '-m', 'merge stale side retaining older bundle');
+        const mergeSha = git(PERSON, 'rev-parse', 'HEAD');
+        recordCommit(mergeSha, PERSON, { verified: true });
+
+        const result = guard(
+            RELEASE_BRANCH,
+            'true',
+            REPOSITORY,
+            mergeSha,
+            RELEASE_NAME,
+            mergeSha,
+            newerBase
+        );
+
+        expect(result.status).toBe(1);
+        expect(result.output).toContain(mergeSha);
+    });
+
+    it('refuses a merge that discards another parent signed bundle update', () => {
+        const { base, git, recordCommit, change, guard } = fresh();
+        git(PERSON, 'checkout', '-q', '-b', 'side-a', base);
+        change(RELEASE, 'dist/mparticle.js', 'bundle-a\n', true);
+        git(PERSON, 'checkout', '-q', '-b', 'side-b', base);
+        change(RELEASE, 'dist/mparticle.js', 'bundle-b\n', true);
+        git(PERSON, 'merge', '-q', '--no-ff', '-s', 'ours', 'side-a', '-m', 'discard side-a bundle');
+        const mergeSha = git(PERSON, 'rev-parse', 'HEAD');
+        recordCommit(mergeSha, PERSON, { verified: true });
+
+        const result = guard(RELEASE_BRANCH);
+
+        expect(result.status).toBe(1);
+        expect(result.output).toContain(mergeSha);
+    });
+
+    it('refuses a merge that discards a side-branch rollback restoring base bundles', () => {
+        const { base, git, recordCommit, change, guard } = fresh();
+        git(PERSON, 'checkout', '-q', '-b', 'side-rollback', base);
+        change(RELEASE, 'dist/mparticle.js', 'temp-bundle\n', true);
+        git(RELEASE, 'rm', '-q', 'dist/mparticle.js');
+        git(RELEASE, 'commit', '-q', '-m', 'rollback dist');
+        recordCommit(git(PERSON, 'rev-parse', 'HEAD'), RELEASE, { verified: true });
+        git(PERSON, 'checkout', '-q', '-b', 'release-line', base);
+        change(RELEASE, 'dist/mparticle.js', 'release-bundle\n', true);
+        git(PERSON, 'merge', '-q', '--no-ff', '-s', 'ours', 'side-rollback', '-m', 'discard side rollback');
+        const mergeSha = git(PERSON, 'rev-parse', 'HEAD');
+        recordCommit(mergeSha, PERSON, { verified: true });
+
+        const result = guard(RELEASE_BRANCH);
+
+        expect(result.status).toBe(1);
+        expect(result.output).toContain(mergeSha);
+    });
+
+    it('refuses an evil merge whose bundle tree differs from every parent', () => {
+        const { base, git, recordCommit, change, guard } = fresh();
         git(PERSON, 'checkout', '-q', '-b', 'side', base);
         change(RELEASE, 'dist/mparticle.js', 'built\n', true);
         git(PERSON, 'checkout', '-q', '-b', 'release-line', base);
         change(PERSON, 'src/index.js', 'two\n', false);
-        git(PERSON, 'merge', '-q', '--no-ff', 'side', '-m', 'merge side');
+        git(PERSON, 'merge', '-q', '--no-ff', '--no-commit', 'side');
+        fs.writeFileSync(
+            path.join(git(PERSON, 'rev-parse', '--show-toplevel'), 'dist/mparticle.js'),
+            'tampered-during-merge\n'
+        );
+        git(PERSON, 'add', '-f', 'dist/mparticle.js');
+        git(PERSON, 'commit', '-q', '-m', 'evil merge');
         const mergeSha = git(PERSON, 'rev-parse', 'HEAD');
         recordCommit(mergeSha, PERSON, { verified: true });
 

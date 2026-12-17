@@ -51,11 +51,13 @@ jobs:
                       echo "${HEAD_REF} is not the Release Please branch, so there are no release bundles to check."
                   fi
 
-            - name: Checkout the pull request head
+            # Check out the pull request merge ref (default for pull_request)
+            # rather than head.sha so the build includes the current main
+            # source and fails if main moved under the release branch.
+            - name: Checkout the pull request merge ref
               if: ${{ steps.scope.outputs.release == 'true' }}
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
-                  ref: ${{ github.event.pull_request.head.sha }}
                   persist-credentials: false
 
             - name: Setup Node.js
@@ -105,7 +107,7 @@ jobs:
                   if [ -n "$CHANGED" ]; then
                       echo "The committed files do not match a build at ${VERSION}:"
                       printf '%s\n' "$CHANGED"
-                      echo "The bundle commit job pushes the matching bundles; this check reruns on that push."
+                      echo "The bundle commit job pushes the matching bundles; this check reruns on that push. If main has moved since the release branch was last updated, update the release branch from main before rebuilding."
                       exit 1
                   fi
                   echo "dist/ and kits/**/dist match a build at ${VERSION}."

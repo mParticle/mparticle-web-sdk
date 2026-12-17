@@ -1,9 +1,9 @@
 /* eslint-env node, es2021 */
 
 // Schema-1 contract shared by the V3 candidate uploader and release promoter.
-// Every rule the server-side reader enforces is mirrored here. Producers are
-// stricter than the reader: documents must be byte-for-byte canonical, hex is
-// lowercase, inventories are sorted, and versions are V3.
+// Rules match the server contract. Producers are stricter than reader mode:
+// documents must be byte-for-byte canonical, hex is lowercase, inventories
+// are sorted, and versions are V3.
 
 const nodeCrypto: typeof import('node:crypto') = require('node:crypto');
 const { TextDecoder }: typeof import('node:util') = require('node:util');
@@ -61,8 +61,7 @@ export interface ActiveReleasePointer {
     channel?: string;
 }
 
-// One per V3 version, naming the build last promoted for it. Producer-only:
-// the server-side reader never reads it.
+// One per V3 version, naming the build last promoted for it (producer-only).
 export interface ReleaseIndexEntry {
     schemaVersion: 1;
     version: string;
@@ -124,8 +123,7 @@ const REQUIRED_CORE_FILES: readonly string[] = [
     'core/dist/mparticle.stub.js',
 ];
 
-// Release-order names match the server's stored release-order values; "ga"
-// serves every workspace without one.
+// Channel names match the server contract.
 const CHANNELS: readonly string[] = [
     'ga',
     'v3-staging',
@@ -207,14 +205,12 @@ const MODULES_KEY = 'modules';
 const MODULES_KEYS = ['schemaVersion', 'core', 'files'];
 const MODULE_KEYS = ['name', 'path', 'enabledBy'];
 const MODULE_CONDITION_KEYS = ['flag', 'value'];
-// The server's limits and token alphabet for the modules block. Names, flags
-// and values are rendered into the served bundle's build marker and matched
-// against the page's flags, so they stay inside an alphabet that HTML encoding
-// leaves unchanged.
+// Limits and token alphabet for the modules block, to match the server
+// contract.
 const MAX_MODULES = 16;
 const MAX_MODULE_CONDITIONS = 8;
 const MODULE_TOKEN_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
-// The build marker's words for "no module" and "a name it cannot render".
+// Reserved module names disallowed by the server contract.
 const RESERVED_MODULE_NAMES: readonly string[] = ['none', 'unknown'];
 const MODULE_PATH_PATTERN = new RegExp(`^core/dist/${FILE_NAME}\\.js$`);
 
@@ -809,8 +805,7 @@ function parseModulePath(
     return value;
 }
 
-// Every rule the server applies to the block, so a candidate the producers
-// accept never has its modules ignored by the server. Returns the block in
+// Validates the modules block to match the server contract and returns it in
 // canonical order: modules sorted by name, conditions by flag then value.
 function parseModules(
     value: unknown,
@@ -998,8 +993,7 @@ function parseMetadata(
     if (canonical) {
         validateVersion(metadata.version);
         validateBuildId(metadata.buildId);
-        // Reader mode leaves the block alone, as the server does with one it
-        // cannot use: it serves the full core and keeps the candidate.
+        // Reader mode leaves the optional modules block unread.
         if (Object.prototype.hasOwnProperty.call(value, MODULES_KEY)) {
             metadata.modules = parseModules(value[MODULES_KEY], files);
         }

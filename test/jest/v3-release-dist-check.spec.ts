@@ -60,15 +60,14 @@ describe('V3 release bundle check', () => {
         );
     });
 
-    it('builds the pull request head read-only and fails on any difference', () => {
-        const checkout = step(CHECK_JOB, 'Checkout the pull request head');
+    it('builds the pull request merge ref read-only and fails on any difference', () => {
+        const checkout = step(CHECK_JOB, 'Checkout the pull request merge ref');
         const compare = step(
             CHECK_JOB,
             'Compare the build with the committed bundles'
         );
 
         expect(checkout.with).toEqual({
-            ref: '${{ github.event.pull_request.head.sha }}',
             'persist-credentials': false,
         });
         expect(CHECK.permissions).toEqual({});
@@ -82,6 +81,9 @@ describe('V3 release bundle check', () => {
         expect(compare.run.indexOf('git add -A -- kits')).toBeGreaterThan(-1);
         expect(compare.run.indexOf('git add -A -- kits')).toBeLessThan(
             compare.run.indexOf('CHANGED=')
+        );
+        expect(compare.run).toContain(
+            'update the release branch from main before rebuilding'
         );
         expect(compare.run).not.toContain('git commit');
         expect(compare.run).not.toContain('git push');

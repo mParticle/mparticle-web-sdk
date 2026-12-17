@@ -279,6 +279,10 @@ describe('V3 shadow release parity', () => {
         const report = check();
         expect(report.problems).toEqual([]);
         expect(report.git).toBe('pass');
+        expect(report.metadataOnlyModules).toEqual([]);
+        expect(parity.renderSummary(report)).not.toContain(
+            'checked against release metadata digest only'
+        );
         expect(
             report.files
                 .filter((file: any) => /lean|buttonTracking/.test(file.candidatePath))
@@ -294,7 +298,18 @@ describe('V3 shadow release parity', () => {
         const modulePath = MODULES_BLOCK.files[0].path;
         write(candidate, modulePath, 'button tracking');
         writeMetadata(tagSha, [PACKAGE], MODULES_BLOCK);
-        expect(check().problems).toEqual([]);
+        const report = check();
+        expect(report.problems).toEqual([]);
+        expect(report.metadataOnlyModules).toEqual([
+            modulePath,
+            MODULES_BLOCK.core,
+        ]);
+        const summary = parity.renderSummary(report);
+        expect(summary).toContain(
+            `Modular files absent from \`${TAG}\` (2): checked against release metadata digest only, not git-tag blobs`
+        );
+        expect(summary).toContain(`\`${modulePath}\``);
+        expect(summary).toContain(`\`${MODULES_BLOCK.core}\``);
 
         write(candidate, modulePath, 'different button tracking');
         expect(check().problems).toContain(
