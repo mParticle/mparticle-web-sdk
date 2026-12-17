@@ -2420,11 +2420,12 @@ describe('Rokt consent privacy mapping', () => {
         activeManager = newManager;
         const terminate = vi.fn().mockResolvedValue(undefined);
         resolveOldLauncher!({ selectPlacements: vi.fn(), setPrivacyControl: vi.fn(), terminate });
-        await Promise.resolve();
-        await Promise.resolve();
+        for (let i = 0; i < 20; i += 1) {
+          await Promise.resolve();
+        }
 
         expect(attachKit).not.toHaveBeenCalled();
-        expect(terminate).toHaveBeenCalledTimes(1);
+        expect(terminate).not.toHaveBeenCalled();
         expect(oldKit.isInitialized).toBe(false);
       } finally {
         (window as any).Rokt = originalWindowRokt;
@@ -2444,5 +2445,461 @@ describe('Rokt consent privacy mapping', () => {
       kit.onConsentRevoked();
       expect(getPendingPreselect(kit.accountId)).toBeNull();
     });
+
+    const createSharedController = () => {
+      let closed = false;
+      const terminate = vi.fn(() => {
+        closed = true;
+        return Promise.resolve();
+      });
+      const makeLauncher = (selection: Record<string, unknown>) => ({
+        enablePreselection: true,
+        selectPlacements: vi.fn((_options?: Record<string, unknown>) =>
+          closed ? Promise.reject(new Error('Controller terminated')) : Promise.resolve(selection),
+        ),
+        setPrivacyControl: vi.fn(),
+        terminate,
+      });
+      return {
+        get closed() {
+          return closed;
+        },
+        terminate,
+        makeLauncher,
+      };
+    };
+
+    it.each([
+      { label: 'one shared launcher object', distinctLaunchers: false },
+      { label: 'two launcher objects sharing one controller', distinctLaunchers: true },
+    ])(
+      'keeps the shared controller alive across repeated init and delivers confirmation selectPlacements and preselect ($label)',
+      async ({ distinctLaunchers }) => {
+        const originalWindowRokt = (window as any).Rokt;
+        const controller = createSharedController();
+        const expectedSelection = { context: { sessionId: Promise.resolve('sess-1') } };
+        const resolvers: Array<(val: unknown) => void> = [];
+        const createLauncher = vi.fn(
+          () =>
+            new Promise((resolve) => {
+              resolvers.push(resolve);
+            }),
+        );
+        (window as any).Rokt = { createLauncher, createLocalLauncher: vi.fn() };
+        try {
+          const firstKit: any = new mp.forwarder.constructor();
+          const secondKit: any = new mp.forwarder.constructor();
+          const roktManager: any = {
+            filters: { userAttributeFilters: [], filteredUser: null },
+            _s: { initGeneration: 1, d: false },
+            kit: null,
+            attachKit: vi.fn((attached: unknown) => {
+              roktManager.kit = attached;
+            }),
+          };
+          let activeStore: any = {
+            id: 'init-1',
+            isEnabled: true,
+            devToken: 'workspace-key',
+            roktAccountId: '111111',
+            configurationLoaded: true,
+            activeForwarders: [firstKit],
+          };
+          let activeManager = createManager({});
+          mp.getInstance = () => ({
+            _CookieConsentManager: activeManager,
+            _Store: activeStore,
+            _RoktManager: roktManager,
+            setIntegrationAttribute: () => {},
+          });
+
+          firstKit.init({ accountId: '111111' }, null, true, null, {});
+          expect(createLauncher).toHaveBeenCalledTimes(1);
+
+          // Second mParticle.init() on the confirmation page before the first launcher resolves.
+          activeStore = {
+            id: 'init-2',
+            isEnabled: true,
+            devToken: 'workspace-key',
+            roktAccountId: '111111',
+            configurationLoaded: true,
+            activeForwarders: [secondKit],
+          };
+          activeManager = createManager({});
+          roktManager._s.initGeneration = 2;
+
+          secondKit.init({ accountId: '111111' }, null, true, null, {});
+          expect(createLauncher).toHaveBeenCalledTimes(2);
+
+          const firstLauncher = controller.makeLauncher(expectedSelection);
+          const secondLauncher = distinctLaunchers ? controller.makeLauncher(expectedSelection) : firstLauncher;
+          resolvers[0]!(firstLauncher);
+          resolvers[1]!(secondLauncher);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+
+          expect(controller.terminate).not.toHaveBeenCalled();
+          expect(controller.closed).toBe(false);
+          expect(firstKit.isInitialized).toBe(false);
+          expect(secondKit.isInitialized).toBe(true);
+          expect(secondKit.launcher).toBe(secondLauncher);
+          expect(roktManager.attachKit).toHaveBeenCalledTimes(1);
+          expect(roktManager.attachKit).toHaveBeenCalledWith(secondKit);
+
+          const selection = await secondKit.selectPlacements({
+            identifier: 'confirmation',
+            attributes: { email: 'shopper@example.com' },
+          });
+          expect(selection).toBe(expectedSelection);
+
+          const hostLog = vi.fn();
+          const rollback = vi.fn();
+          let preselectPromise: unknown;
+          dispatchPreselect(
+            {
+              selectPlacements: (options: Record<string, unknown>) =>
+                (preselectPromise = secondKit.selectPlacements(options)),
+              log: hostLog,
+            } as any,
+            {
+              identifier: 'confirmation',
+              preselect: true,
+              attributes: { email: 'shopper@example.com' },
+            },
+            rollback,
+          );
+          const preselectResult = await preselectPromise;
+          await new Promise((resolve) => setTimeout(resolve, 0));
+
+          expect(preselectResult).toBe(expectedSelection);
+          expect(rollback).not.toHaveBeenCalled();
+          expect(hostLog).not.toHaveBeenCalledWith(expect.objectContaining({ code: 'PRESELECT_DISPATCH_FAILED' }));
+          expect(secondLauncher.selectPlacements).toHaveBeenCalledTimes(2);
+          expect(secondLauncher.selectPlacements.mock.calls[0][0]?.identifier).toBe('confirmation');
+          expect(secondLauncher.selectPlacements.mock.calls[1][0]?.identifier).toBe('confirmation');
+          expect(secondLauncher.selectPlacements.mock.calls[1][0]?.preselect).toBe(true);
+        } finally {
+          (window as any).Rokt = originalWindowRokt;
+        }
+      },
+    );
+
+    it('keeps the shared controller alive when re-init switches account and workspace key while launcher is pending', async () => {
+      const originalWindowRokt = (window as any).Rokt;
+      const controller = createSharedController();
+      const expectedSelection = { context: { sessionId: Promise.resolve('sess-account-b') } };
+      const resolvers: Array<(val: unknown) => void> = [];
+      const createLauncher = vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolvers.push(resolve);
+          }),
+      );
+      (window as any).Rokt = { createLauncher, createLocalLauncher: vi.fn() };
+      try {
+        const firstKit: any = new mp.forwarder.constructor();
+        const secondKit: any = new mp.forwarder.constructor();
+        const roktManager: any = {
+          filters: { userAttributeFilters: [], filteredUser: null },
+          _s: { initGeneration: 1, d: false },
+          kit: null,
+          attachKit: vi.fn((attached: unknown) => {
+            roktManager.kit = attached;
+          }),
+        };
+        let activeStore: any = {
+          id: 'ws-a',
+          isEnabled: true,
+          devToken: 'workspace-key-a',
+          roktAccountId: '111111',
+          configurationLoaded: true,
+        };
+        let activeManager = createManager({});
+        mp.getInstance = () => ({
+          _CookieConsentManager: activeManager,
+          _Store: activeStore,
+          _RoktManager: roktManager,
+          setIntegrationAttribute: () => {},
+        });
+
+        firstKit.init({ accountId: '111111' }, null, true, null, {});
+
+        activeStore = {
+          id: 'ws-b',
+          isEnabled: true,
+          devToken: 'workspace-key-b',
+          roktAccountId: '222222',
+          configurationLoaded: true,
+        };
+        activeManager = createManager({});
+        roktManager._s.initGeneration = 2;
+
+        secondKit.init({ accountId: '222222' }, null, true, null, {});
+
+        const launcherA = controller.makeLauncher(expectedSelection);
+        const launcherB = controller.makeLauncher(expectedSelection);
+        resolvers[0]!(launcherA);
+        resolvers[1]!(launcherB);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        expect(controller.terminate).not.toHaveBeenCalled();
+        expect(controller.closed).toBe(false);
+        expect(firstKit.isInitialized).toBe(false);
+        expect(secondKit.isInitialized).toBe(true);
+
+        const selection = await secondKit.selectPlacements({ identifier: 'confirmation' });
+        expect(selection).toBe(expectedSelection);
+        expect(launcherB.selectPlacements).toHaveBeenCalledTimes(1);
+      } finally {
+        (window as any).Rokt = originalWindowRokt;
+      }
+    });
+
+    it('blocks dispatch on opt-out while launcher is pending and delivers placements after later opt-in', async () => {
+      const originalWindowRokt = (window as any).Rokt;
+      const controller = createSharedController();
+      const expectedSelection = { context: { sessionId: Promise.resolve('sess-opt-in') } };
+      const resolvers: Array<(val: unknown) => void> = [];
+      const createLauncher = vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolvers.push(resolve);
+          }),
+      );
+      (window as any).Rokt = { createLauncher, createLocalLauncher: vi.fn() };
+      try {
+        const roktManager: any = {
+          filters: { userAttributeFilters: [], filteredUser: null },
+          _s: { initGeneration: 1, d: false },
+          kit: null,
+          attachKit: vi.fn((attached: unknown) => {
+            roktManager.kit = attached;
+          }),
+        };
+        let activeStore: any = {
+          id: 'optout-1',
+          isEnabled: true,
+          devToken: 'workspace-a',
+          roktAccountId: '111111',
+          configurationLoaded: true,
+        };
+        const activeManager = createManager({});
+        mp.getInstance = () => ({
+          _CookieConsentManager: activeManager,
+          _Store: activeStore,
+          _RoktManager: roktManager,
+          setIntegrationAttribute: () => {},
+        });
+
+        const firstKit: any = new mp.forwarder.constructor();
+        firstKit.init({ accountId: '111111' }, null, true, null, {});
+
+        // Opt out during repeated init before the pending launcher resolves.
+        activeStore = {
+          id: 'optout-2',
+          isEnabled: false,
+          devToken: 'workspace-a',
+          roktAccountId: '111111',
+          configurationLoaded: true,
+        };
+        roktManager._s.initGeneration = 2;
+
+        const secondKit: any = new mp.forwarder.constructor();
+        secondKit.init({ accountId: '111111' }, null, true, null, {});
+
+        const launcher1 = controller.makeLauncher(expectedSelection);
+        const launcher2 = controller.makeLauncher(expectedSelection);
+        resolvers[0]!(launcher1);
+        resolvers[1]!(launcher2);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        expect(controller.terminate).not.toHaveBeenCalled();
+        expect(controller.closed).toBe(false);
+        expect(firstKit.isInitialized).toBe(false);
+        expect(secondKit.isInitialized).toBe(true);
+
+        // Opt-out dispatch guard still blocks selectPlacements while opted out.
+        await secondKit.selectPlacements({ identifier: 'confirmation' });
+        expect(launcher2.selectPlacements).not.toHaveBeenCalled();
+
+        // Later opt-in on the same page reaches a live controller.
+        activeStore.isEnabled = true;
+        secondKit.setOptOut(false);
+        const selection = await secondKit.selectPlacements({ identifier: 'confirmation' });
+        expect(selection).toBe(expectedSelection);
+        expect(launcher2.selectPlacements).toHaveBeenCalledTimes(1);
+      } finally {
+        (window as any).Rokt = originalWindowRokt;
+      }
+    });
+
+    it('keeps the shared controller alive on onDetach when a replacement kit holds a different launcher object', async () => {
+      const originalWindowRokt = (window as any).Rokt;
+      const controller = createSharedController();
+      const expectedSelection = { context: { sessionId: Promise.resolve('sess-detached') } };
+      const launcher1 = controller.makeLauncher(expectedSelection);
+      const launcher2 = controller.makeLauncher(expectedSelection);
+      let call = 0;
+      const createLauncher = vi.fn(() => Promise.resolve(call++ === 0 ? launcher1 : launcher2));
+      (window as any).Rokt = { createLauncher, createLocalLauncher: vi.fn() };
+      try {
+        const roktManager: any = {
+          filters: { userAttributeFilters: [], filteredUser: null },
+          _s: { initGeneration: 1, d: false },
+          kit: null,
+          attachKit: vi.fn((attached: unknown) => {
+            roktManager.kit = attached;
+          }),
+        };
+        const activeStore: any = {
+          id: 'detach-1',
+          isEnabled: true,
+          devToken: 'workspace-a',
+          roktAccountId: '111111',
+          configurationLoaded: true,
+        };
+        const activeManager = createManager({});
+        mp.getInstance = () => ({
+          _CookieConsentManager: activeManager,
+          _Store: activeStore,
+          _RoktManager: roktManager,
+          setIntegrationAttribute: () => {},
+        });
+
+        const firstKit: any = new mp.forwarder.constructor();
+        firstKit.init({ accountId: '111111' }, null, true, null, {});
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(firstKit.isInitialized).toBe(true);
+
+        // Detach first kit and attach a replacement kit with a distinct launcher object on the same controller.
+        firstKit.onDetach();
+        roktManager._s.initGeneration = 2;
+        const secondKit: any = new mp.forwarder.constructor();
+        secondKit.init({ accountId: '222222' }, null, true, null, {});
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        expect(controller.terminate).not.toHaveBeenCalled();
+        expect(controller.closed).toBe(false);
+        expect(secondKit.launcher).toBe(launcher2);
+        const selection = await secondKit.selectPlacements({ identifier: 'confirmation' });
+        expect(selection).toBe(expectedSelection);
+        expect(launcher2.selectPlacements).toHaveBeenCalledTimes(1);
+      } finally {
+        (window as any).Rokt = originalWindowRokt;
+      }
+    });
+
+    it.each([
+      { label: 'extension registration resolves', shouldReject: false },
+      { label: 'extension registration rejects', shouldReject: true },
+    ])(
+      'keeps the shared controller alive without attaching when init becomes stale while registerLegacyExtensions is pending ($label)',
+      async ({ shouldReject }) => {
+        const originalWindowRokt = (window as any).Rokt;
+        const controller = createSharedController();
+        const expectedSelection = { context: { sessionId: Promise.resolve('sess-late-stale') } };
+        let resolveExt: (() => void) | undefined;
+        let rejectExt: ((err: Error) => void) | undefined;
+        const firstUse = vi.fn(
+          () =>
+            new Promise<void>((resolve, reject) => {
+              resolveExt = resolve;
+              rejectExt = reject;
+            }),
+        );
+        const firstLauncher = { ...controller.makeLauncher(expectedSelection), use: firstUse };
+        const secondLauncher = {
+          ...controller.makeLauncher(expectedSelection),
+          use: vi.fn().mockResolvedValue(undefined),
+        };
+        let call = 0;
+        const createLauncher = vi.fn(() => Promise.resolve(call++ === 0 ? firstLauncher : secondLauncher));
+        (window as any).Rokt = { createLauncher, createLocalLauncher: vi.fn() };
+        try {
+          const roktManager: any = {
+            filters: { userAttributeFilters: [], filteredUser: null },
+            _s: { initGeneration: 1, d: false },
+            kit: null,
+            attachKit: vi.fn((attached: unknown) => {
+              roktManager.kit = attached;
+            }),
+          };
+          let activeStore: any = {
+            id: 'late-stale-1',
+            isEnabled: true,
+            devToken: 'workspace-a',
+            roktAccountId: '111111',
+            configurationLoaded: true,
+          };
+          let activeManager = createManager({});
+          mp.getInstance = () => ({
+            _CookieConsentManager: activeManager,
+            _Store: activeStore,
+            _RoktManager: roktManager,
+            setIntegrationAttribute: () => {},
+          });
+
+          const firstKit: any = new mp.forwarder.constructor();
+          firstKit.init(
+            {
+              accountId: '111111',
+              roktExtensions: '[{"jsmap":null,"map":null,"maptype":"StaticList","value":"thank-you-journey"}]',
+            },
+            null,
+            false,
+            null,
+            {},
+          );
+          for (let i = 0; i < 10; i += 1) {
+            await Promise.resolve();
+          }
+          expect(firstUse).toHaveBeenCalledTimes(1);
+          expect(firstUse).toHaveBeenCalledWith('ThankYouPageJourney');
+          expect(firstKit.isInitialized).toBe(false);
+
+          // Replace the owning init while registerLegacyExtensions is still pending.
+          activeStore = {
+            id: 'late-stale-2',
+            isEnabled: true,
+            devToken: 'workspace-a',
+            roktAccountId: '111111',
+            configurationLoaded: true,
+          };
+          activeManager = createManager({});
+          roktManager._s.initGeneration = 2;
+
+          const secondKit: any = new mp.forwarder.constructor();
+          secondKit.init({ accountId: '111111' }, null, false, null, {});
+          for (let i = 0; i < 10; i += 1) {
+            await Promise.resolve();
+          }
+          expect(secondKit.isInitialized).toBe(true);
+
+          if (shouldReject) {
+            rejectExt!(new Error('Extension registration failed'));
+          } else {
+            resolveExt!();
+          }
+          for (let i = 0; i < 20; i += 1) {
+            await Promise.resolve();
+          }
+
+          expect(controller.terminate).not.toHaveBeenCalled();
+          expect(controller.closed).toBe(false);
+          expect(firstKit.isInitialized).toBe(false);
+          expect(secondKit.isInitialized).toBe(true);
+          expect(secondKit.launcher).toBe(secondLauncher);
+          expect((window as any).Rokt.currentLauncher).toBe(secondLauncher);
+          expect(roktManager.attachKit).toHaveBeenCalledTimes(1);
+          expect(roktManager.attachKit).toHaveBeenCalledWith(secondKit);
+
+          const selection = await secondKit.selectPlacements({ identifier: 'confirmation' });
+          expect(selection).toBe(expectedSelection);
+          expect(secondLauncher.selectPlacements).toHaveBeenCalledTimes(1);
+        } finally {
+          document.getElementById('rokt-thank-you-element')?.remove();
+          (window as any).Rokt = originalWindowRokt;
+        }
+      },
+    );
   });
 });

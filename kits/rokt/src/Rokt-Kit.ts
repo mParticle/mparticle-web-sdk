@@ -1522,31 +1522,20 @@ class RoktKit implements KitInterface {
     const initStore = this._initStore;
     const initManager = this._initManager;
     const initRoktGen = this._initRoktGen;
-    const tearDownStaleLauncher = async (l: unknown): Promise<void> => {
-      try {
-        const fn = (l as { terminate?: () => Promise<void> | void } | null | undefined)?.terminate;
-        if (isFunction(fn)) await Promise.resolve(fn.call(l));
-      } catch {
-        return;
-      }
-    };
     return launcherPromise
       .then(async (launcher) => {
         if (attachSeq !== this._launcherAttachSeq || !this.isOwningInitCurrent(initStore, initManager, initRoktGen)) {
-          await tearDownStaleLauncher(launcher);
           return;
         }
         try {
           await registerLegacyExtensions([...legacyRoktExtensions], launcher);
         } catch (err) {
           if (attachSeq !== this._launcherAttachSeq || !this.isOwningInitCurrent(initStore, initManager, initRoktGen)) {
-            await tearDownStaleLauncher(launcher);
             return;
           }
           throw err;
         }
         if (attachSeq !== this._launcherAttachSeq || !this.isOwningInitCurrent(initStore, initManager, initRoktGen)) {
-          await tearDownStaleLauncher(launcher);
           return;
         }
         this.initRoktLauncher(launcher);
@@ -3103,11 +3092,6 @@ class RoktKit implements KitInterface {
     const liveStore = this.getOwningInstance()?._Store as { configurationLoaded?: boolean } | undefined;
     if (liveStore?.configurationLoaded !== false) {
       this.setOwnerDevicePersistenceDisabled(false);
-    }
-    if (this.isKitReady() && isFunction(this.launcher?.terminate)) {
-      void Promise.resolve()
-        .then(() => this.terminate())
-        .catch(() => undefined);
     }
   }
 
