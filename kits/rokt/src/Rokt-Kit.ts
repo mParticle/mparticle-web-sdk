@@ -3941,6 +3941,31 @@ class RoktKit implements KitInterface {
     return this.isCheckoutIntentActive() && this.isForwardingAllowed() && isFunction(this.getOwningLogEvent());
   }
 
+  private canLogPlacementLink(
+    dispatchSnap?: CallTimeUser,
+    dispatchOptOutGen?: number,
+    dispatchAttrs?: Record<string, unknown>,
+  ): boolean {
+    if (!this.canLogPlacementClick(dispatchSnap, dispatchOptOutGen, dispatchAttrs)) {
+      return false;
+    }
+    const rokt = this.getOwningRoktManager() as unknown as {
+      areAutoLinkClicksForwarded?: () => boolean;
+    } | undefined;
+    try {
+      const store = this.getOwningInstance()?._Store as
+        | { SDKConfig?: { flags?: { autoLinkTracking?: boolean } } }
+        | undefined;
+      const linkTrackingOn = store?.SDKConfig?.flags?.autoLinkTracking === true;
+      const linkClicksForwarded = isFunction(rokt?.areAutoLinkClicksForwarded)
+        ? rokt!.areAutoLinkClicksForwarded!() === true
+        : true;
+      return linkTrackingOn && linkClicksForwarded;
+    } catch {
+      return false;
+    }
+  }
+
   private logPlacementEngagement(
     placementId: string,
     response: 'positive' | 'negative' | 'close',
@@ -3976,7 +4001,7 @@ class RoktKit implements KitInterface {
     dispatchAttrs?: Record<string, unknown>,
   ): void {
     const logEvent = this.getOwningLogEvent();
-    if (!this.canLogPlacementClick(dispatchSnap, dispatchOptOutGen, dispatchAttrs) || !logEvent) {
+    if (!this.canLogPlacementLink(dispatchSnap, dispatchOptOutGen, dispatchAttrs) || !logEvent) {
       return;
     }
     const attributes: Record<string, string | boolean> = {

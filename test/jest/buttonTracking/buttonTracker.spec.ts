@@ -1119,13 +1119,24 @@ describe('ButtonTracker', () => {
             ['test id', 'data-testid', 'applePayPlaceOrder'],
             ['name', 'name', 'venmo_checkout'],
             ['numbered id', 'id', 'paypal2'],
-            ['labelling element', 'aria-labelledby', 'pay-label'],
-        ])('hands over no checked payment radio on a confirm click whose %s names a wallet', (_, attribute, value) => {
+        ])('hands the kit the checked payment radio on a named confirm button whose %s names a wallet', (_, attribute, value) => {
+            startTracker();
+            paymentRadio(true);
+            const control = button('Place order');
+            control.setAttribute(attribute, value);
+
+            click(control);
+
+            expect(pick).toHaveBeenCalledWith(expect.objectContaining({ names: ['paypal', 'paypal-option'] }));
+            expect(notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'commit' }));
+        });
+
+        it('hands over no checked payment radio on a confirm click whose labelling element names a wallet', () => {
             startTracker();
             paymentRadio(true);
             document.body.insertAdjacentHTML('beforeend', '<span id="pay-label">Pay with PayPal</span>');
             const control = button('Place order');
-            control.setAttribute(attribute, value);
+            control.setAttribute('aria-labelledby', 'pay-label');
 
             click(control);
 

@@ -1,6 +1,7 @@
 import {
+    attr,
     CONTROL_SELECTOR,
-    hasComposedAncestor,
+    isNoTrack,
     isQuietIntentControl,
     isRoktElement,
     isUnsafeTextSource,
@@ -39,9 +40,12 @@ const checkoutPath = new RegExp(
     '(?:^|\\/)(?:' + CHECKOUT_SEGMENT + '|payment|order|kasse|paiement|commander?|pago)(?:\\/|$)',
     'i'
 );
-// An order flow with a step after the order id, such as /orders/<id>/purchase, or a /purchase route. A bare /orders or
-// /orders/<id> is an order list or status page, and an account's order history never counts.
+// An order flow with a step after the order id, such as /orders/<id>/purchase, or a /purchase route. A bare /orders,
+// /orders/<id>, or post-purchase page such as /orders/<id>/tracking is not a checkout route, and an account's order
+// history never counts.
 const orderFlowPath = /(?:^|\/)(?:orders\/[^/]+\/[^/]+|purchase)(?:\/|$)/i;
+const postPurchaseOrderPath =
+    /(?:^|\/)orders\/[^/]+\/(?:(?:details?|status|help|support)(?:\.[a-z]+)?\/?$|(?:[^/]+\/)*(?:returns?|cancel(?:lation)?|track(?:ing)?|invoices?|refunds?|receipts?)(?:\/|\.[a-z]+\/?$|$))/i;
 const accountAreaPath = /(?:^|\/)(?:accounts?|my-?account|profile|order-?history|history)(?:\/|$)/i;
 // A route with a checkout segment itself, not just a payment or order one, which account pages also use.
 const checkoutSegmentPath = new RegExp('(?:^|\\/)' + CHECKOUT_SEGMENT + '(?:\\/|$)', 'i');
@@ -214,7 +218,9 @@ const EDGE_SYMBOLS = new RegExp('^' + EDGE + '|' + EDGE + '$', 'g');
 function isCheckoutRoute(pathname: string): boolean {
     return (
         (checkoutPath.test(pathname) ||
-            (orderFlowPath.test(pathname) && !accountAreaPath.test(pathname))) &&
+            (orderFlowPath.test(pathname) &&
+                !accountAreaPath.test(pathname) &&
+                !postPurchaseOrderPath.test(pathname))) &&
         !confirmationPath.test(pathname)
     );
 }
@@ -278,15 +284,15 @@ function labelSources(element: Element): Array<string | null> {
         if (type === 'submit' || type === 'button') {
             text = element.value;
         } else if (type === 'image') {
-            text = element.getAttribute('alt');
+            text = attr(element, 'alt');
         }
-        return [element.getAttribute('aria-label'), text];
+        return [attr(element, 'aria-label'), text];
     }
     if (element.children.length > 4 || isUnsafeTextSource(element)) {
-        return [element.getAttribute('aria-label')];
+        return [attr(element, 'aria-label')];
     }
     return [
-        element.getAttribute('aria-label'),
+        attr(element, 'aria-label'),
         renderedText(element, NOT_DRAWN) || element.textContent,
     ];
 }
@@ -302,7 +308,7 @@ function labels(element: Element): string[] {
 // control that opens it on the page, such as a flyout: one that leads to the cart
 // page unloads before a call made on the click can return.
 function cartIntent(control: Element, cores: string[]): ICheckoutIntent | undefined {
-    const title = cores.length ? undefined : normalize(control.getAttribute('title'));
+    const title = cores.length ? undefined : normalize(attr(control, 'title'));
     const texts = title ? [coreLabel(title)] : cores;
     if (texts.some(text => addToCartLabels.test(text))) {
         return { kind: 'cart', source: 'label', adds: true };
@@ -502,7 +508,8 @@ function classifyLabels(
         return { kind: 'wallet', source: 'name' };
     }
     const isButton = !isLink && control.matches(CONTROL_SELECTOR);
-    for (const text of cores) {
+    for (let i = 0; i < cores.length; i++) {
+        const text = cores[i];
         if (isButton && walletPhrases.test(text)) {
             return { kind: 'wallet', source: 'label' };
         }
@@ -533,24 +540,24 @@ function kitWords(value: string | null | undefined): string {
         .trim();
 }
 
-// A confirm control may name its wallet, so "Place order with PayPal" and a
-// "Place order" button with id paypal-pay-button are confirm clicks that still
-// name their own method. A logged click is judged on the fields the kit reads
-// a method from; a click that isn't logged, on the control's own label and
-// identifiers.
+// A confirm control may name its wallet, so "Place order with PayPal" names
+// its own method. Matching the Rokt kit's paymentFamilyFromClick rule, a
+// button with its own name (aria-label or a non-heading label) is judged by
+// its name alone so a "Place order" button whose id names a wallet still
+// records the checked payment radio.
 export function namesWallet(control: Element, click?: IButtonClick): boolean {
     const values = click
-        ? [
-              click.label,
-              click.ariaLabel,
-              click.elementId,
-              click.elementName,
-              click.testId,
-          ]
+        ? [click.label, click.ariaLabel].concat(
+              click.element !== 'link' &&
+                  ((click.label && click.labelSource !== 'heading') ||
+                      click.ariaLabel)
+                  ? []
+                  : [click.elementId, click.elementName, click.testId]
+          )
         : labelSources(control).concat(
               ['id', 'name']
                   .concat(TEST_ID_ATTRIBUTES)
-                  .map(attribute => control.getAttribute(attribute))
+                  .map(attribute => attr(control, attribute))
           );
     return values.some(value => KIT_WALLET_WORDS.test(kitWords(value)));
 }
@@ -592,10 +599,7 @@ export function classifyPaymentFrame(
     ) {
         return undefined;
     }
-    if (
-        isRoktElement(target) ||
-        hasComposedAncestor(target, '[data-mp-no-track]')
-    ) {
+    if (isRoktElement(target) || isNoTrack(target)) {
         return undefined;
     }
     // A frame that has its own src is judged by that address, never by its name.

@@ -1912,6 +1912,42 @@ describe('describeCheckedPaymentChoice', () => {
         );
     });
 
+    it('drops a hidden responsive copy of the payment group so the shown copy still resolves', () => {
+        document.body.innerHTML =
+            '<div style="display:none"><input type="radio" name="payment_mobile" id="mobile_card" checked><label for="mobile_card">Credit card</label></div>' +
+            '<div><input type="radio" name="payment_desktop" id="desktop_card" checked><label for="desktop_card">Credit card</label></div>';
+
+        expect(describeCheckedPaymentChoice()).toEqual(
+            expect.objectContaining({ radio: byId('desktop_card') })
+        );
+    });
+
+    it('keeps a hidden native payment radio when its label is shown', () => {
+        document.body.innerHTML =
+            '<div style="display:none"><input type="radio" name="payment_mobile" id="mobile_paypal" checked><label for="mobile_paypal">PayPal</label></div>' +
+            '<div><input type="radio" name="payment_desktop" id="desktop_card" style="display:none" checked><label for="desktop_card">Credit card</label></div>';
+
+        expect(describeCheckedPaymentChoice()).toEqual(
+            expect.objectContaining({
+                radio: byId('desktop_card'),
+                names: ['credit card', 'desktop_card'],
+            })
+        );
+    });
+
+    it('keeps an opacity-zero native payment radio as shown', () => {
+        document.body.innerHTML =
+            '<div style="display:none"><input type="radio" name="payment_mobile" id="mobile_paypal" checked><label for="mobile_paypal">PayPal</label></div>' +
+            '<div><input type="radio" name="payment_desktop" id="desktop_card" style="opacity:0" checked aria-label="Credit card"></div>';
+
+        expect(describeCheckedPaymentChoice()).toEqual(
+            expect.objectContaining({
+                radio: byId('desktop_card'),
+                names: ['credit card', 'desktop_card'],
+            })
+        );
+    });
+
     it.each([
         ['no payment radio is checked', '<input type="radio" name="payment_method" id="card"><label for="card">Card</label>'],
         ['only a radio whose question is not about payment is checked', '<input type="radio" name="disability" id="target" checked><label for="target">PayPal</label>'],

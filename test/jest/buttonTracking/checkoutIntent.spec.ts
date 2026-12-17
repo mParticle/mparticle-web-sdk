@@ -1485,13 +1485,42 @@ describe('checkoutIntent', () => {
     ])('still classes %s as a checkout route or not', (pathname, expected) => {
         expect(classify([control('<button>Purchase</button>')], pathname)).toBe(expected);
     });
-    it.each(['/orders/12345/purchase', '/orders/12345/food-and-drink', '/purchase', '/en/purchase/step-2', '/ORDERS/abc/PURCHASE'])(
+    it.each([
+        '/orders/12345/purchase',
+        '/orders/12345/food-and-drink',
+        '/orders/12345/shipping/details',
+        '/purchase',
+        '/en/purchase/step-2',
+        '/ORDERS/abc/PURCHASE',
+    ])(
         'counts the order flow %s as a checkout path',
         pathname => {
             expect(classify([control('<button>Purchase</button>')], pathname)).toBe('commit');
             expect(classify([control('<button>Buy now</button>')], pathname)).toBe('commit');
         }
     );
+    it.each([
+        '/orders/12345/tracking',
+        '/orders/12345/tracking.html',
+        '/orders/12345/delivery/tracking',
+        '/orders/7/tracking/details',
+        '/orders/12345/delivery/return',
+        '/orders/12345/details',
+        '/orders/12345/invoice',
+        '/orders/12345/return',
+        '/orders/12345/cancel',
+    ])('never counts post-purchase order route %s as a checkout path', pathname => {
+        expect(classify([control('<button>Buy now</button>')], pathname)).toBeUndefined();
+    });
+    it.each([
+        '/orders/12345/details/payment',
+        '/orders/12345/details/payment.html',
+        '/orders/12345/details/purchase',
+        '/orders/12345/payment/return',
+        '/orders/7/purchase/details',
+    ])('keeps explicit payment or purchase route %s as a checkout path', pathname => {
+        expect(classify([control('<button>Buy now</button>')], pathname)).toBe('commit');
+    });
     it.each([
         '/orders/12345/confirmation',
         '/orders/12345/purchase/thank-you',
@@ -1994,11 +2023,20 @@ describe('namesWallet', () => {
     it.each([
         ['its label', { label: 'pay with paypal' }],
         ['its aria-label', { ariaLabel: 'Pay with PayPal' }],
-        ['its id', { elementId: 'paypal2' }],
-        ['its name', { elementName: 'applePayCheckout' }],
-        ['its test id', { testId: 'venmo-place-order' }],
+        ['its id when unnamed', { elementId: 'paypal2' }],
+        ['its name when unnamed', { elementName: 'applePayCheckout' }],
+        ['its test id when unnamed', { testId: 'venmo-place-order' }],
+        ['its id when label came from a heading', { label: 'review order', labelSource: 'heading' as const, elementId: 'paypal2' }],
     ])('reads a wallet from %s on a logged click', (_, fields) => {
         expect(namesWallet(control('Place order'), loggedClick(fields))).toBe(true);
+    });
+
+    it.each([
+        ['its id', { label: 'place order', elementId: 'paypal2' }],
+        ['its name', { label: 'place order', elementName: 'applePayCheckout' }],
+        ['its test id', { label: 'place order', testId: 'venmo-place-order' }],
+    ])('ignores %s on a named confirm button, matching the Rokt kit', (_, fields) => {
+        expect(namesWallet(control('Place order'), loggedClick(fields))).toBe(false);
     });
 
     it('judges a logged click on its own fields, not the control it came from', () => {

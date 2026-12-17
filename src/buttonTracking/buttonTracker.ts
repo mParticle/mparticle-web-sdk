@@ -112,8 +112,8 @@ const hookApplePay = (win: Window): void => {
         if (!isFunction(begin) || begin[APPLE_PAY_HOOK]) {
             return;
         }
-        const opened = function(this: unknown, ...args: unknown[]) {
-            const result = begin.apply(this, args);
+        const opened = function(this: unknown) {
+            const result = begin.apply(this, arguments as unknown as unknown[]);
             try {
                 const tracker = getActiveButtonTracker();
                 if (tracker) {

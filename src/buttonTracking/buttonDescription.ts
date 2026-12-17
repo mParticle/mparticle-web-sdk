@@ -1,10 +1,13 @@
 import { isFunction, queryStringParser } from '../utils';
 import {
+    attr,
     CONTROL_SELECTOR,
     hasComposedAncestor,
+    isNoTrack,
     isUnsafeTextSource,
     isWalletElement,
     nameWords,
+    rootNode,
     someComposedAncestor,
 } from './controls';
 import { maskLabel, maskNumbers, MAX_RAW_LABEL_LENGTH } from './labelMasking';
@@ -129,6 +132,16 @@ function isShown(element: Element, until?: Element): boolean {
     return !someComposedAncestor(element, hidesSubtree, until);
 }
 
+function isElementVisible(element: Element, until?: Element): boolean {
+    return isShown(element, until) && isVisible(element);
+}
+
+function inputLabels(element: Element): HTMLLabelElement[] {
+    return element instanceof HTMLInputElement && element.labels
+        ? Array.from(element.labels)
+        : [];
+}
+
 // A shadow host shows a light child only through a slot, and only while
 // nothing from that slot up to the host hides it. This always goes by the
 // label's rule, so a slot inside aria-hidden or inert reads as hidden even for
@@ -222,10 +235,9 @@ function shownImageAlt(control: Element): string | undefined {
     );
     for (let i = 0; i < images.length && i < MAX_READS; i++) {
         const alt = nonBlank(
-            images[i].getAttribute('alt') ||
-                images[i].getAttribute('aria-label')
+            attr(images[i], 'alt') || attr(images[i], 'aria-label')
         );
-        if (alt && isShown(images[i], control) && isVisible(images[i])) {
+        if (alt && isElementVisible(images[i], control)) {
             return alt;
         }
     }
@@ -243,11 +255,9 @@ function nonBlank(value: string | null): string | undefined {
 function accessibleName(
     control: Element
 ): { raw?: string; source: ButtonLabelSource } {
-    const labelledBy = control.getAttribute('aria-labelledby');
+    const labelledBy = attr(control, 'aria-labelledby');
     if (labelledBy) {
-        const root = (isFunction(control.getRootNode)
-            ? control.getRootNode()
-            : document) as Document | ShadowRoot;
+        const root = rootNode(control);
         const parts = labelledBy
             .split(/\s+/)
             .map(id =>
@@ -261,7 +271,7 @@ function accessibleName(
             return { raw: text, source: 'labelledby' };
         }
     }
-    const aria = nonBlank(control.getAttribute('aria-label'));
+    const aria = nonBlank(attr(control, 'aria-label'));
     if (aria) {
         return { raw: aria, source: 'aria' };
     }
@@ -271,7 +281,7 @@ function accessibleName(
         // The browser's normalised type: an unknown value reads as 'text'.
         const type = control.type;
         if (type === 'image') {
-            const alt = nonBlank(control.getAttribute('alt'));
+            const alt = nonBlank(attr(control, 'alt'));
             if (alt) {
                 return { raw: alt, source: 'alt' };
             }
@@ -304,7 +314,7 @@ function accessibleName(
             return heading;
         }
     }
-    const title = nonBlank(control.getAttribute('title'));
+    const title = nonBlank(attr(control, 'title'));
     if (title) {
         return { raw: title, source: 'title' };
     }
@@ -353,12 +363,10 @@ function iconToken(candidate: string | null): string | undefined {
 // An icon name from an SVG sprite reference or an icon-font class, for buttons
 // whose only content is an icon. Letters and hyphens only.
 function iconHint(control: Element): string | undefined {
-    const allowed = (element: Element) =>
-        !hasComposedAncestor(element, '[data-mp-no-track]');
+    const allowed = (element: Element) => !isNoTrack(element);
     const use = Array.from(control.querySelectorAll('use')).filter(allowed)[0];
     if (use) {
-        const href =
-            use.getAttribute('href') || use.getAttribute('xlink:href') || '';
+        const href = attr(use, 'href') || attr(use, 'xlink:href') || '';
         const hash = href.indexOf('#');
         const sprite = iconToken(hash === -1 ? null : href.slice(hash + 1));
         if (sprite) {
@@ -369,10 +377,10 @@ function iconHint(control: Element): string | undefined {
         .concat(Array.from(control.querySelectorAll('i, span, svg')))
         .filter(allowed)
         .slice(0, 5);
-    for (const element of candidates) {
-        const classes = (element.getAttribute('class') || '').split(/\s+/);
-        for (const name of classes) {
-            const match = ICON_CLASS.exec(name.toLowerCase());
+    for (let i = 0; i < candidates.length; i++) {
+        const classes = (attr(candidates[i], 'class') || '').split(/\s+/);
+        for (let j = 0; j < classes.length; j++) {
+            const match = ICON_CLASS.exec(classes[j].toLowerCase());
             if (match && !ICON_MODIFIER.test(match[1])) {
                 return match[1];
             }
@@ -445,8 +453,8 @@ function firstIdentifier(
     control: Element,
     attributes: string[]
 ): string | undefined {
-    for (const attribute of attributes) {
-        const id = stableIdentifier(control.getAttribute(attribute));
+    for (let i = 0; i < attributes.length; i++) {
+        const id = stableIdentifier(attr(control, attributes[i]));
         if (id) {
             return id;
         }
@@ -457,7 +465,7 @@ function firstIdentifier(
 // What the button opens or acts on: a menu, drawer or dialog. aria-controls can
 // list several ids, so only the first is used.
 function controlsIdentifier(control: Element): string | undefined {
-    const ariaControls = control.getAttribute('aria-controls');
+    const ariaControls = attr(control, 'aria-controls');
     return (
         stableIdentifier(
             ariaControls ? ariaControls.trim().split(/\s+/)[0] : null
@@ -479,7 +487,7 @@ function formIdentifier(control: Element): string | undefined {
             : control.matches(LINK_CONTROL)
             ? null
             : control.closest('form');
-    return form ? stableIdentifier(form.getAttribute('id')) : undefined;
+    return form ? stableIdentifier(attr(form, 'id')) : undefined;
 }
 
 // The browser's normalised type: a button defaults to 'submit' and an unknown
@@ -506,10 +514,10 @@ function controlType(control: Element): string {
     if (control.matches('[role~="button"]')) {
         return 'button';
     }
-    const roles = (control.getAttribute('role') || '').trim().split(/\s+/);
-    for (const role of roles) {
-        if (CONTROL_ROLES.indexOf(role) !== -1) {
-            return role;
+    const roles = (attr(control, 'role') || '').trim().split(/\s+/);
+    for (let i = 0; i < roles.length; i++) {
+        if (CONTROL_ROLES.indexOf(roles[i]) !== -1) {
+            return roles[i];
         }
     }
     return 'button';
@@ -565,8 +573,8 @@ function productIdAttribute(control: Element): string | undefined {
 }
 
 function productIdOn(element: Element): string | undefined {
-    for (const name of PRODUCT_ID_ATTRIBUTES) {
-        const id = catalogKey(element.getAttribute(name));
+    for (let i = 0; i < PRODUCT_ID_ATTRIBUTES.length; i++) {
+        const id = catalogKey(attr(element, PRODUCT_ID_ATTRIBUTES[i]));
         if (id) {
             return id;
         }
@@ -577,8 +585,8 @@ function productIdOn(element: Element): string | undefined {
 // The first catalog key among a link's product query params.
 function linkProductId(link: HTMLAnchorElement): string | undefined {
     const found = queryStringParser(link.href, PRODUCT_ID_QUERY_PARAMS);
-    for (const name of PRODUCT_ID_QUERY_PARAMS) {
-        const id = catalogKey(found[name]);
+    for (let i = 0; i < PRODUCT_ID_QUERY_PARAMS.length; i++) {
+        const id = catalogKey(found[PRODUCT_ID_QUERY_PARAMS[i]]);
         if (id) {
             return id;
         }
@@ -651,7 +659,7 @@ function linkPath(link: HTMLAnchorElement): string | undefined {
 // page of the site and the extension of a file it downloads travel. mailto:, tel:
 // and other schemes give undefined.
 function describeLink(link: Element): ILinkDetails | undefined {
-    const href = (link.getAttribute('href') || '').trim();
+    const href = (attr(link, 'href') || '').trim();
     if (!href || href.charAt(0) === '#') {
         return { type: 'same_page' };
     }
@@ -723,7 +731,8 @@ function choiceOf(
     control: Element,
     path: Array<EventTarget | null>
 ): Element | null {
-    for (const target of path) {
+    for (let i = 0; i < path.length; i++) {
+        const target = path[i];
         if (target === control) {
             break;
         }
@@ -796,15 +805,11 @@ export function describeButtonClick(
         labelSource: label ? name.source : 'none',
         // Kept on its own as well: it often says more than the visible text,
         // such as which item a remove button removes.
-        ariaLabel: textless
-            ? undefined
-            : maskLabel(control.getAttribute('aria-label')),
+        ariaLabel: textless ? undefined : maskLabel(attr(control, 'aria-label')),
         icon: choice ? undefined : iconHint(control),
-        elementId: radio
-            ? undefined
-            : stableIdentifier(control.getAttribute('id')),
+        elementId: radio ? undefined : stableIdentifier(attr(control, 'id')),
         elementName: (choice ? questionName : stableIdentifier)(
-            named && named.getAttribute('name')
+            named && attr(named, 'name')
         ),
         testId: radio
             ? undefined
@@ -856,7 +861,7 @@ function optionKind(option: Element): string | undefined {
     if (option instanceof HTMLInputElement) {
         return option.type;
     }
-    const roles = (option.getAttribute('role') || '').trim().split(/\s+/);
+    const roles = (attr(option, 'role') || '').trim().split(/\s+/);
     return roles.filter(role => OPTION_KINDS.indexOf(role) !== -1)[0];
 }
 
@@ -873,12 +878,12 @@ function sameQuestion(option: Element, choice: Element): boolean {
             option.closest(container) === choice.closest(container)
         );
     }
-    const name = choice.getAttribute('name');
+    const name = attr(choice, 'name');
     return (
         option instanceof HTMLInputElement &&
         option.type === choice.type &&
         !!name &&
-        option.getAttribute('name') === name &&
+        attr(option, 'name') === name &&
         option.form === choice.form
     );
 }
@@ -960,7 +965,7 @@ function isDrawn(text: Node): boolean {
 function showsText(row: Element, own: Element): boolean {
     if (
         isUnsafeTextSource(row, own) ||
-        hasComposedAncestor(own, '[data-mp-no-track]') ||
+        isNoTrack(own) ||
         row.shadowRoot ||
         row.tagName.indexOf('-') !== -1 ||
         row.querySelector('slot')
@@ -990,8 +995,7 @@ function showsText(row: Element, own: Element): boolean {
             // which browsers still give layout boxes.
             !parent.closest(UNDRAWN) &&
             !isInClosedDetails(walker.currentNode, parent) &&
-            isShown(parent, row) &&
-            isVisible(parent) &&
+            isElementVisible(parent, row) &&
             !isTransparent(parent, row) &&
             isComposedVisible(parent) &&
             isDrawn(walker.currentNode)
@@ -1014,8 +1018,7 @@ function showsRow(option: Element, choice: Element, group: Element): boolean {
         !!row &&
         group.contains(row) &&
         !row.contains(choice) &&
-        isShown(row, group) &&
-        isVisible(row) &&
+        isElementVisible(row, group) &&
         !isTransparent(row, group) &&
         showsText(row, option)
     );
@@ -1036,8 +1039,8 @@ function unnamedOptionRows(
         option instanceof HTMLInputElement &&
         choice instanceof HTMLInputElement &&
         option.type === choice.type &&
-        !option.getAttribute('name') &&
-        !choice.getAttribute('name') &&
+        !attr(option, 'name') &&
+        !attr(choice, 'name') &&
         option.form === choice.form &&
         option.closest(NAMED_GROUP) === group &&
         choice.closest(NAMED_GROUP) === group &&
@@ -1053,16 +1056,13 @@ function unnamedOptionRows(
 // input nor an opted-out label counts.
 function showsLabel(option: Element, choice: Element, group: Element): boolean {
     return (
-        option instanceof HTMLInputElement &&
-        !!option.labels &&
-        !hasComposedAncestor(option, '[data-mp-no-track]') &&
-        Array.from(option.labels).some(
+        !isNoTrack(option) &&
+        inputLabels(option).some(
             label =>
                 group.contains(label) &&
                 !label.contains(choice) &&
-                !hasComposedAncestor(label, '[data-mp-no-track]') &&
-                isShown(label, group) &&
-                isVisible(label) &&
+                !isNoTrack(label) &&
+                isElementVisible(label, group) &&
                 !isTransparent(label, group) &&
                 isComposedVisible(label) &&
                 showsText(label, option)
@@ -1083,8 +1083,7 @@ function holdsOptions(group: Element, choice: Element): boolean {
             !choice.contains(option) &&
             (sameQuestion(option, choice) ||
                 unnamedOptionRows(option, choice, group)) &&
-            ((isShown(option, group) &&
-                isVisible(option) &&
+            ((isElementVisible(option, group) &&
                 // A fully transparent option, as a native input behind a
                 // styled one often is, shows the shopper no second answer,
                 // unless a shown row around it does.
@@ -1101,11 +1100,8 @@ function holdsOptions(group: Element, choice: Element): boolean {
 // The elements an option is named by: those its aria-labelledby points at and
 // a native box's labels.
 function optionLabels(option: Element, root: Document | ShadowRoot): Element[] {
-    const labels: Element[] =
-        option instanceof HTMLInputElement && option.labels
-            ? Array.from(option.labels)
-            : [];
-    (option.getAttribute('aria-labelledby') || '')
+    const labels: Element[] = inputLabels(option);
+    (attr(option, 'aria-labelledby') || '')
         .trim()
         .split(/\s+/)
         .forEach(ref => {
@@ -1158,7 +1154,7 @@ function showsQuestion(group: Element): boolean {
         return namedByLegend(group);
     }
     return (
-        !nonBlank(group.getAttribute('aria-label')) &&
+        !nonBlank(attr(group, 'aria-label')) &&
         opensRegion(group, labelledBy(group))
     );
 }
@@ -1178,17 +1174,15 @@ function namedByLegend(group: Element): boolean {
     const legend = legendOf(group);
     return (
         !!legend &&
-        !nonBlank(group.getAttribute('aria-label')) &&
-        (!group.getAttribute('aria-labelledby') || labelledBy(group) === legend)
+        !nonBlank(attr(group, 'aria-label')) &&
+        (!attr(group, 'aria-labelledby') || labelledBy(group) === legend)
     );
 }
 
 // The first element a group's aria-labelledby points at.
 function labelledBy(group: Element): Element | null {
-    const ids = group.getAttribute('aria-labelledby');
-    const root = (isFunction(group.getRootNode)
-        ? group.getRootNode()
-        : document) as Document | ShadowRoot;
+    const ids = attr(group, 'aria-labelledby');
+    const root = rootNode(group);
     return ids && root.getElementById
         ? root.getElementById(ids.trim().split(/\s+/)[0])
         : null;
@@ -1200,20 +1194,18 @@ function opensRegion(group: Element, header: Element | null): boolean {
     return (
         !!header &&
         group.matches('[role="region"]') &&
-        (header.getAttribute('role') || '').trim() === 'tab' &&
+        (attr(header, 'role') || '').trim() === 'tab' &&
         !hasComposedAncestor(header, '[role~="tablist"]') &&
         !header.querySelector(NOT_A_QUESTION)
     );
 }
 
 function nameOf(group: Element): string | undefined {
-    let raw = nonBlank(group.getAttribute('aria-label'));
+    let raw = nonBlank(attr(group, 'aria-label'));
     if (!raw) {
-        const ids = group.getAttribute('aria-labelledby');
+        const ids = attr(group, 'aria-labelledby');
         const legend = legendOf(group);
-        const root = (isFunction(group.getRootNode)
-            ? group.getRootNode()
-            : document) as Document | ShadowRoot;
+        const root = rootNode(group);
         const target = ids ? labelledBy(group) : legend || null;
         // A region opened by an accordion header is named by the header's
         // first heading, never the rest of what it shows.
@@ -1256,14 +1248,10 @@ const PAYMENT_QUESTION = /(?:^| )(?:pay|payment\w*|tenders?|gateways?)(?: |$)/;
 const QUESTION_GROUP = '[role="radiogroup"], fieldset';
 
 function isPaymentQuestion(radio: Element): boolean {
-    const name = radio.getAttribute('name');
+    const name = attr(radio, 'name');
     const group = name ? null : radio.closest(QUESTION_GROUP);
     const question = group
-        ? [
-              group.getAttribute('id'),
-              group.getAttribute('name'),
-              group.getAttribute('aria-label'),
-          ]
+        ? [attr(group, 'id'), attr(group, 'name'), attr(group, 'aria-label')]
         : [name];
     return question.some(words => PAYMENT_QUESTION.test(nameWords(words)));
 }
@@ -1274,11 +1262,9 @@ function shownOptionNames(radio: Element): Array<string | undefined> {
     const names: Array<string | undefined> = [
         maskLabel(accessibleName(radio).raw),
     ];
-    const labels =
-        radio instanceof HTMLInputElement && radio.labels
-            ? Array.from(radio.labels).slice(0, 2)
-            : [];
-    labels.forEach(label => {
+    inputLabels(radio)
+        .slice(0, 2)
+        .forEach(label => {
         if (isShown(label) && !isUnsafeTextSource(label, radio)) {
             names.push(maskLabel(renderedText(label)));
             names.push(maskLabel(shownImageAlt(label)));
@@ -1300,11 +1286,11 @@ function optionNames(radio: Element): string[] {
     const shown = shownOptionNames(radio);
     return distinctNames(
         shown.concat(
-            stableIdentifier(radio.getAttribute('id')),
+            stableIdentifier(attr(radio, 'id')),
             firstIdentifier(radio, TEST_ID_ATTRIBUTES),
             distinctNames(shown).length
                 ? undefined
-                : stableIdentifier(radio.getAttribute('value'))
+                : stableIdentifier(attr(radio, 'value'))
         )
     );
 }
@@ -1324,7 +1310,7 @@ export function describePaymentChoice(
     const choice = choiceOf(control, path);
     if (
         !isRadio(choice) ||
-        hasComposedAncestor(choice, '[data-mp-no-track]') ||
+        isNoTrack(choice) ||
         !isPaymentQuestion(choice)
     ) {
         return undefined;
@@ -1336,6 +1322,15 @@ export function describePaymentChoice(
 const CHECKED_RADIO =
     'input[type="radio"]:checked, [role~="radio"][aria-checked="true"], [role~="menuitemradio"][aria-checked="true"]';
 
+function isRadioShown(radio: Element): boolean {
+    return (
+        isElementVisible(radio) ||
+        inputLabels(radio).some(
+            label => !isNoTrack(label) && isElementVisible(label)
+        )
+    );
+}
+
 // The payment radio the page holds checked, such as a card option checked by
 // default that the shopper never clicked. A page holding more than one option
 // names no single method, so it describes nothing. One option drawn twice
@@ -1344,19 +1339,20 @@ const CHECKED_RADIO =
 // layouts, whose copies share the names shoppers read but not their ids. An
 // option shoppers see no name for is told apart by its ids.
 export function describeCheckedPaymentChoice(): IPaymentChoice | undefined {
-    const radios = Array.from(document.querySelectorAll(CHECKED_RADIO)).filter(
+    const allRadios = Array.from(document.querySelectorAll(CHECKED_RADIO)).filter(
         radio =>
             isPicked(radio) &&
-            radio.getAttribute('aria-hidden') !== 'true' &&
-            !hasComposedAncestor(radio, '[data-mp-no-track]') &&
+            attr(radio, 'aria-hidden') !== 'true' &&
+            !isNoTrack(radio) &&
             isPaymentQuestion(radio)
     );
-    const choices = radios
-        .filter(
-            radio =>
-                !radios.some(other => other !== radio && radio.contains(other))
-        )
-        .map(radio => {
+    const leafRadios = allRadios.filter(
+        radio =>
+            !allRadios.some(other => other !== radio && radio.contains(other))
+    );
+    const shownRadios = leafRadios.filter(isRadioShown);
+    const radios = shownRadios.length ? shownRadios : leafRadios;
+    const choices = radios.map(radio => {
             const shown = distinctNames(shownOptionNames(radio));
             const names = optionNames(radio);
             return {
@@ -1375,5 +1371,5 @@ export function describeCheckedPaymentChoice(): IPaymentChoice | undefined {
 export function isPicked(radio: Element): boolean {
     return radio instanceof HTMLInputElement
         ? radio.checked
-        : radio.getAttribute('aria-checked') === 'true';
+        : attr(radio, 'aria-checked') === 'true';
 }

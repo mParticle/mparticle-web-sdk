@@ -6,13 +6,28 @@ import { isFunction } from '../utils';
 export const CONTROL_SELECTOR =
     'button, input[type="submit"], input[type="button"], input[type="image"], [role="button"]';
 
+/** @internal */
+export function attr(element: Element, name: string): string | null {
+    return element.getAttribute(name);
+}
+
+/** @internal */
+export function rootNode(element: Element): Document | ShadowRoot {
+    return (isFunction(element.getRootNode)
+        ? element.getRootNode()
+        : document) as Document | ShadowRoot;
+}
+
+/** @internal */
+export function isNoTrack(element: Element): boolean {
+    return hasComposedAncestor(element, '[data-mp-no-track]');
+}
+
 const EDITABLE = '[contenteditable]:not([contenteditable="false"])';
 
 // One step up the composed tree: the slot, the parent, then the shadow host.
 function composedParent(node: Element): Element | null {
-    const root = isFunction(node.getRootNode)
-        ? (node.getRootNode() as ShadowRoot)
-        : null;
+    const root = rootNode(node) as ShadowRoot;
     return (
         (node as Element & { assignedSlot?: Element | null }).assignedSlot ||
         node.parentElement ||
@@ -50,7 +65,7 @@ const ROKT_SELECTOR = '[data-core-type], #rokt-controller-frame';
 
 // A Rokt frame or script is served from a /wsdk/ path.
 function hasRoktSrc(element: Element): boolean {
-    const src = element.getAttribute('src');
+    const src = attr(element, 'src');
     if (!src) {
         return false;
     }
@@ -111,9 +126,7 @@ export function vendorButtonKind(
 ): 'wallet' | 'checkout_step' | 'none' | undefined {
     let host: Element | null = control.matches(VENDOR_BUTTON) ? control : null;
     if (!host) {
-        const root = isFunction(control.getRootNode)
-            ? (control.getRootNode() as ShadowRoot)
-            : null;
+        const root = rootNode(control) as ShadowRoot;
         host = root && root.host && root.host.matches(VENDOR_BUTTON)
             ? root.host
             : null;
@@ -149,7 +162,7 @@ export function nameWords(value: string | null): string {
 }
 
 export function isWalletNamed(element: Element): boolean {
-    return [element.getAttribute('id'), element.getAttribute('data-testid')]
+    return [attr(element, 'id'), attr(element, 'data-testid')]
         .map(nameWords)
         .some(
             words =>
@@ -255,7 +268,8 @@ export function isWalletNamedControl(element: Element): boolean {
 export function isExcludedPath(path: Array<EventTarget | null>): boolean {
     const entries = path.slice(0, 12);
     let first: Element | undefined;
-    for (const target of entries) {
+    for (let i = 0; i < entries.length; i++) {
+        const target = entries[i];
         if (target instanceof Element) {
             first = target;
             break;
@@ -267,7 +281,8 @@ export function isExcludedPath(path: Array<EventTarget | null>): boolean {
     ) {
         return true;
     }
-    for (const target of entries) {
+    for (let i = 0; i < entries.length; i++) {
+        const target = entries[i];
         if (target instanceof Element && hasRoktSrc(target)) {
             return true;
         }
@@ -292,7 +307,9 @@ export function findControl(
     let control: Element | undefined;
     let option: Element | undefined;
     let picked = false;
-    for (const target of path.slice(0, limit)) {
+    const entries = path.slice(0, limit);
+    for (let i = 0; i < entries.length; i++) {
+        const target = entries[i];
         if (control) {
             break;
         }
@@ -355,7 +372,8 @@ export function findRoleControl(
     ) {
         return undefined;
     }
-    for (const target of entries) {
+    for (let i = 0; i < entries.length; i++) {
+        const target = entries[i];
         if (target.matches(ROLE_CONTROL)) {
             // A typing field, or anything in an editable region, takes typing
             // whatever role it carries.

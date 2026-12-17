@@ -4686,12 +4686,16 @@ describe('Rokt Forwarder', () => {
         vi.useFakeTimers({ shouldAdvanceTime: true });
       });
       afterEach(() => {
+        delete (window as any).mParticle._Store.SDKConfig;
+        delete (window as any).mParticle.Rokt.areAutoLinkClicksForwarded;
         vi.useRealTimers();
       });
 
       const setUp = async (selection?: Record<string, unknown>) => {
         listeners = {};
         (window as any).mParticle.Rokt.isCheckoutIntentLive = () => true;
+        (window as any).mParticle._Store.SDKConfig = { flags: { autoLinkTracking: true } };
+        (window as any).mParticle.Rokt.areAutoLinkClicksForwarded = () => true;
         (window as any).Rokt.createLauncher = async () => ({
           selectPlacements: () =>
             Promise.resolve(
@@ -5010,6 +5014,48 @@ describe('Rokt Forwarder', () => {
         emit('LINK_ENGAGEMENT', 'p1', { domain: 'example.com' });
 
         expect(mParticle.loggedEvents.filter((e: any) => e.eventName === 'Auto Link Click')).toHaveLength(0);
+      });
+
+      it('logs no placement link when auto link tracking is off even if link forwarding reads true', async () => {
+        await setUp();
+        (window as any).mParticle._Store.SDKConfig = { flags: { autoLinkTracking: false } };
+        (window as any).mParticle.Rokt.areAutoLinkClicksForwarded = () => true;
+
+        emit('LINK_ENGAGEMENT', 'p1', { domain: 'example.com' });
+
+        expect(mParticle.loggedEvents.filter((e: any) => e.eventName === 'Auto Link Click')).toHaveLength(0);
+      });
+
+      it('logs placement links on an older core without areAutoLinkClicksForwarded only when autoLinkTracking is on', async () => {
+        await setUp();
+        const rokt = (window as any).mParticle.Rokt;
+        const instance = (window as any).mParticle.getInstance();
+        const originalStore = instance._Store;
+        delete rokt.areAutoLinkClicksForwarded;
+
+        try {
+          instance._Store = { SDKConfig: { flags: { autoLinkTracking: false } } };
+          emit('LINK_ENGAGEMENT', 'p1', { domain: 'example.com' });
+          expect(mParticle.loggedEvents.filter((e: any) => e.eventName === 'Auto Link Click')).toHaveLength(0);
+
+          instance._Store = { SDKConfig: { flags: { autoLinkTracking: true } } };
+          emit('LINK_ENGAGEMENT', 'p1', { domain: 'example.com' });
+          expect(mParticle.loggedEvents.filter((e: any) => e.eventName === 'Auto Link Click')).toHaveLength(1);
+        } finally {
+          instance._Store = originalStore;
+        }
+      });
+
+      it('logs no placement link when auto link clicks are not forwarded', async () => {
+        await setUp();
+        const rokt = (window as any).mParticle.Rokt;
+        const original = rokt.areAutoLinkClicksForwarded;
+        rokt.areAutoLinkClicksForwarded = () => false;
+
+        emit('LINK_ENGAGEMENT', 'p1', { domain: 'example.com' });
+
+        expect(mParticle.loggedEvents.filter((e: any) => e.eventName === 'Auto Link Click')).toHaveLength(0);
+        rokt.areAutoLinkClicksForwarded = original;
       });
 
       it('logs no placement link once the kit may no longer forward', async () => {

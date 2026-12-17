@@ -46,7 +46,9 @@ const clickAttributes = (
         file_extension: click.fileExtension,
         product_id: click.productId,
     };
-    for (const key of Object.keys(optional)) {
+    const keys = Object.keys(optional);
+    for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
         if (optional[key]) {
             data[key] = optional[key];
         }
