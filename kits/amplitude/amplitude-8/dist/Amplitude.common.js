@@ -294,11 +294,12 @@ var constructor = function() {
         if (isInitialized) {
             getInstance().setOptOut(isOptingOut);
         } else {
-            return (
-                'Cannot call setOptOut on forwarder ' +
-                name +
-                ', not initialized'
-            );
+            return {
+                error:
+                    'Cannot call setOptOut on forwarder ' +
+                    name +
+                    ', not initialized',
+            };
         }
     }
 

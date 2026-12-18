@@ -1,6 +1,6 @@
 {
     "name": "@mparticle/web-adobe-client-kit",
-    "version": "3.44.2",
+    "version": "3.45.0",
     "description": "mParticle integration sdk for Adobe (client side)",
     "main": "dist/AdobeClientSideKit.common.js",
     "files": [

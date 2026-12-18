@@ -12053,13 +12053,15 @@ window.braze = require$$0;
 var name = 'Appboy',
     suffix = 'v6',
     moduleId = 28,
-    version = "3.44.2",
+    version = "3.45.0",
     MessageType = {
         PageView: 3,
         PageEvent: 4,
         Commerce: 16,
     },
     CommerceEventType = mParticle.CommerceEventType;
+
+var managedKitSeq = 0;
 
 var clusterMapping = {
     '01': 'sdk.iad-01.braze.com',
@@ -12139,6 +12141,911 @@ var constructor = function() {
     ];
 
     var latestUserBrazeConsentString;
+    var managedMode = false;
+    var managedCapability = null;
+    var pendingManagedProfileContext = null;
+    var managedDeferredInit = null;
+    var managedBrazeRunning = false;
+    var managedSessionOpened = false;
+    var managedForwardingAllowed = false;
+    var activeManagedBinding = null;
+    var lastManagedConsentAppliedKey = null;
+    var lastManagedIdentityGeneration = -1;
+    var managedWebPushPrimed = false;
+    var managedGrantedKeysByMpid = {};
+    var pendingManagedWithdrawalsByMpid = {};
+    var managedIdentityGen = 0;
+    var managedConsentGen = 0;
+    var managedLifecycleSeq = 0;
+
+    var googleToBrazeConsentMap = {
+        google_ad_user_data: '$google_ad_user_data',
+        google_ad_personalization: '$google_ad_personalization',
+    };
+
+    function isNonEmptyString(val) {
+        return typeof val === 'string' && val.trim().length > 0;
+    }
+
+    function isValidManagedEnvelope(env) {
+        if (!isObject(env) || !Object.isFrozen(env)) {
+            return false;
+        }
+        var kd = isObject(env.kitDigests) ? env.kitDigests : null;
+        if (!kd || !Object.isFrozen(kd)) {
+            return false;
+        }
+        var keys = Object.keys(kd);
+        if (!keys.length) {
+            return false;
+        }
+        for (var i = 0; i < keys.length; i++) {
+            if (!isNonEmptyString(kd[keys[i]])) {
+                return false;
+            }
+        }
+        return (
+            env.schemaVersion === 1 &&
+            env.runtimeClass === 'managed-v3' &&
+            isNonEmptyString(env.installationId) &&
+            (env.coreVersion == null || typeof env.coreVersion === 'string') &&
+            (env.coreSourceSha == null || typeof env.coreSourceSha === 'string')
+        );
+    }
+
+    function buildManagedProfileContext(
+        filteredUser,
+        consentSource,
+        isLoggedIn
+    ) {
+        if (!filteredUser || !managedCapability) {
+            return null;
+        }
+        var raw =
+            typeof filteredUser.getUserIdentities === 'function' &&
+            filteredUser.getUserIdentities()
+                ? filteredUser.getUserIdentities().userIdentities || {}
+                : {};
+        var ids = {};
+        for (var k in raw) {
+            if (
+                Object.prototype.hasOwnProperty.call(raw, k) &&
+                typeof raw[k] === 'string'
+            ) {
+                ids[k] = raw[k];
+            }
+        }
+        var cObj =
+            consentSource && typeof consentSource.getConsentState === 'function'
+                ? consentSource.getConsentState()
+                : consentSource;
+        var gdpr =
+            cObj && typeof cObj.getGDPRConsentState === 'function'
+                ? cObj.getGDPRConsentState()
+                : null;
+        var gdprSnap = null;
+        if (isObject(gdpr)) {
+            gdprSnap = {};
+            for (var p in gdpr) {
+                if (
+                    Object.prototype.hasOwnProperty.call(gdpr, p) &&
+                    gdpr[p] &&
+                    typeof gdpr[p].Consented === 'boolean'
+                ) {
+                    gdprSnap[p.toLowerCase()] = gdpr[p].Consented;
+                }
+            }
+            Object.freeze(gdprSnap);
+        }
+        var mpid =
+            typeof filteredUser.getMPID === 'function'
+                ? filteredUser.getMPID() || null
+                : null;
+        return Object.freeze({
+            mpid: mpid,
+            approvedIdentities: Object.freeze(ids),
+            gdprConsentState: gdprSnap,
+            isLoggedIn: isLoggedIn === true,
+            consentGeneration: managedConsentGen,
+            identityGeneration: managedIdentityGen,
+            initGeneration: managedCapability.initGeneration,
+        });
+    }
+
+    function retryPendingManagedWithdrawal() {
+        if (
+            !managedMode ||
+            !activeManagedBinding ||
+            !pendingManagedWithdrawalsByMpid[activeManagedBinding.mpid]
+        ) {
+            return;
+        }
+        var pending =
+            pendingManagedWithdrawalsByMpid[activeManagedBinding.mpid];
+        var res = onManagedConsentWithdrawal(pending);
+        if (res && res.status === 'queued_locally') {
+            delete pendingManagedWithdrawalsByMpid[activeManagedBinding.mpid];
+        }
+    }
+
+    function onManagedRuntime(type, arg1, arg2, arg3, arg4) {
+        if (type === 'b') {
+            if (isValidManagedEnvelope(arg1) && typeof arg2 === 'function') {
+                var instName =
+                    typeof self._instanceName === 'string'
+                        ? self._instanceName
+                        : 'default_instance';
+                var initGen =
+                    typeof self._initGeneration === 'number'
+                        ? self._initGeneration
+                        : 0;
+                bindManagedCapability(
+                    Object.freeze({
+                        schemaVersion: 1,
+                        runtimeClass: 'managed-v3',
+                        installationId: arg1.installationId,
+                        instanceName: instName,
+                        initGeneration: initGen,
+                        kitInstanceToken: [
+                            arg1.installationId,
+                            instName,
+                            String(initGen),
+                            String(++managedKitSeq),
+                        ].join(':'),
+                        isCurrent: arg2,
+                    })
+                );
+            } else {
+                bindManagedCapability(null);
+            }
+            return;
+        }
+        if (type === 'i') {
+            retryPendingManagedWithdrawal();
+            setManagedProfileContext(
+                arg3 ? buildManagedProfileContext(arg1, arg2, arg4) : null
+            );
+            return;
+        }
+        if (type === 'c') {
+            retryPendingManagedWithdrawal();
+            onManagedConsentUpdate(
+                arg3 ? buildManagedProfileContext(arg1, arg2, arg4) : null
+            );
+            return;
+        }
+        if (type === 'u') {
+            managedIdentityGen += 1;
+            retryPendingManagedWithdrawal();
+            onManagedUserIdentified(
+                arg3 ? buildManagedProfileContext(arg1, arg2, arg4) : null
+            );
+            return;
+        }
+        if (type === 'w') {
+            managedConsentGen += 1;
+            var ctx = buildManagedProfileContext(arg1, arg2);
+            if (arg4) {
+                onManagedConsentUpdate(arg3 ? ctx : null);
+            }
+            if (ctx) {
+                onManagedConsentWithdrawal(ctx);
+            }
+        }
+    }
+
+    function isValidManagedCapability(cap) {
+        return (
+            isObject(cap) &&
+            Object.isFrozen(cap) &&
+            cap.schemaVersion === 1 &&
+            cap.runtimeClass === 'managed-v3' &&
+            typeof cap.installationId === 'string' &&
+            cap.installationId.length > 0 &&
+            typeof cap.initGeneration === 'number' &&
+            typeof cap.isCurrent === 'function' &&
+            cap.isCurrent() === true
+        );
+    }
+
+    function resolveManagedBrazeId(ctx) {
+        if (!isObject(ctx)) {
+            return null;
+        }
+        if (
+            typeof ctx.selectedBrazeId === 'string' &&
+            ctx.selectedBrazeId.length > 0
+        ) {
+            return ctx.selectedBrazeId;
+        }
+        var idType =
+            forwarderSettings &&
+            typeof forwarderSettings.userIdentificationType === 'string'
+                ? forwarderSettings.userIdentificationType
+                : '';
+        if (!idType) {
+            return null;
+        }
+        if (idType === 'MPID') {
+            return ctx.mpid ? String(ctx.mpid) : null;
+        }
+        if (!isObject(ctx.approvedIdentities)) {
+            return null;
+        }
+        var val = ctx.approvedIdentities[idType.toLowerCase()];
+        return typeof val === 'string' && val.length > 0 ? val : null;
+    }
+
+    function resolveManagedMappedConsent(ctx) {
+        if (!isObject(ctx)) {
+            return null;
+        }
+        if (
+            isObject(ctx.mappedConsentState) &&
+            Object.isFrozen(ctx.mappedConsentState)
+        ) {
+            return ctx.mappedConsentState;
+        }
+        if (
+            !hasConsentMappings ||
+            !isObject(ctx.gdprConsentState) ||
+            !Object.isFrozen(ctx.gdprConsentState) ||
+            !Array.isArray(parsedConsentMappings)
+        ) {
+            return null;
+        }
+        var mapped = {};
+        var missing = {};
+        for (var i = 0; i < parsedConsentMappings.length; i++) {
+            var entry = parsedConsentMappings[i];
+            var bk =
+                entry && typeof entry.value === 'string'
+                    ? googleToBrazeConsentMap[entry.value]
+                    : null;
+            if (!bk) {
+                continue;
+            }
+            if (
+                typeof entry.map !== 'string' ||
+                entry.map.trim().length === 0
+            ) {
+                return Object.freeze({});
+            }
+            var purpose = entry.map.toLowerCase();
+            if (typeof ctx.gdprConsentState[purpose] === 'boolean') {
+                if (ctx.gdprConsentState[purpose] === false) {
+                    mapped[bk] = false;
+                } else if (!Object.prototype.hasOwnProperty.call(mapped, bk)) {
+                    mapped[bk] = true;
+                }
+            } else {
+                missing[bk] = true;
+            }
+        }
+        for (var k in missing) {
+            if (
+                Object.prototype.hasOwnProperty.call(missing, k) &&
+                mapped[k] !== false
+            ) {
+                delete mapped[k];
+            }
+        }
+        return Object.freeze(mapped);
+    }
+
+    function recordManagedGrantedKeys(mpid, mappedConsent) {
+        if (!mpid || !isObject(mappedConsent)) {
+            return;
+        }
+        if (!managedGrantedKeysByMpid[mpid]) {
+            managedGrantedKeysByMpid[mpid] = {};
+        }
+        for (var k in mappedConsent) {
+            if (
+                Object.prototype.hasOwnProperty.call(mappedConsent, k) &&
+                mappedConsent[k] === true
+            ) {
+                managedGrantedKeysByMpid[mpid][k] = true;
+            }
+        }
+    }
+
+    function isValidApprovedProfileContext(ctx, cap) {
+        return (
+            isObject(ctx) &&
+            Object.isFrozen(ctx) &&
+            isObject(ctx.approvedIdentities) &&
+            Object.isFrozen(ctx.approvedIdentities) &&
+            ctx.initGeneration === cap.initGeneration &&
+            typeof ctx.mpid === 'string' &&
+            ctx.mpid.length > 0
+        );
+    }
+
+    function getConfiguredBrazeConsentKeys() {
+        var keys = [];
+        if (!Array.isArray(parsedConsentMappings)) {
+            return keys;
+        }
+        for (var i = 0; i < parsedConsentMappings.length; i++) {
+            var entry = parsedConsentMappings[i];
+            var mappedKey =
+                entry && entry.value
+                    ? googleToBrazeConsentMap[entry.value]
+                    : null;
+            if (
+                mappedKey &&
+                brazeConsentKeys.indexOf(mappedKey) !== -1 &&
+                keys.indexOf(mappedKey) === -1
+            ) {
+                keys.push(mappedKey);
+            }
+        }
+        return keys;
+    }
+
+    function isManagedConsentApprovedForStart(ctx) {
+        if (!hasConsentMappings) {
+            return true;
+        }
+        var mappedConsent = resolveManagedMappedConsent(ctx);
+        if (!isObject(mappedConsent) || !Object.isFrozen(mappedConsent)) {
+            return false;
+        }
+        var requiredKeys = getConfiguredBrazeConsentKeys();
+        if (requiredKeys.length === 0) {
+            return false;
+        }
+        for (var i = 0; i < requiredKeys.length; i++) {
+            if (mappedConsent[requiredKeys[i]] !== true) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    function normalizeBrazeId(id) {
+        return typeof id === 'string' && id.length > 0 ? id : null;
+    }
+
+    function getLiveBrazeUser() {
+        return braze && typeof braze.getUser === 'function'
+            ? braze.getUser()
+            : null;
+    }
+
+    function getLiveBrazeUserId(liveUser) {
+        if (!liveUser || typeof liveUser.getUserId !== 'function') {
+            return undefined;
+        }
+        return normalizeBrazeId(liveUser.getUserId());
+    }
+
+    function canManagedForward() {
+        if (
+            !managedBrazeRunning ||
+            !managedSessionOpened ||
+            !managedForwardingAllowed ||
+            activeManagedBinding === null ||
+            !isValidManagedCapability(managedCapability)
+        ) {
+            return false;
+        }
+        var liveUser = getLiveBrazeUser();
+        if (!liveUser) {
+            return false;
+        }
+        var liveUserId = getLiveBrazeUserId(liveUser);
+        return liveUserId === activeManagedBinding.approvedBrazeId;
+    }
+
+    function applyManagedConsentState(ctx, cap) {
+        if (!hasConsentMappings) {
+            return true;
+        }
+        var mappedConsent = resolveManagedMappedConsent(ctx);
+        var brazeId = resolveManagedBrazeId(ctx);
+        if (!isObject(mappedConsent)) {
+            return false;
+        }
+        var requiredKeys = getConfiguredBrazeConsentKeys();
+        if (requiredKeys.length === 0) {
+            return false;
+        }
+        var payloadPairs = [];
+        for (var k = 0; k < requiredKeys.length; k++) {
+            payloadPairs.push(
+                requiredKeys[k] + '=' + String(mappedConsent[requiredKeys[k]])
+            );
+        }
+        var dedupKey = [
+            cap.installationId,
+            String(cap.initGeneration),
+            ctx.mpid,
+            brazeId || '',
+            payloadPairs.join(','),
+        ].join('|');
+        if (lastManagedConsentAppliedKey === dedupKey) {
+            return true;
+        }
+        var liveUser = getLiveBrazeUser();
+        if (
+            !liveUser ||
+            getLiveBrazeUserId(liveUser) !== brazeId ||
+            typeof liveUser.setCustomUserAttribute !== 'function'
+        ) {
+            return false;
+        }
+        var allWritten = true;
+        for (var i = 0; i < requiredKeys.length; i++) {
+            var key = requiredKeys[i];
+            try {
+                var written = liveUser.setCustomUserAttribute(
+                    key,
+                    mappedConsent[key]
+                );
+                if (written === true) {
+                    if (mappedConsent[key] === true && ctx.mpid) {
+                        if (!managedGrantedKeysByMpid[ctx.mpid]) {
+                            managedGrantedKeysByMpid[ctx.mpid] = {};
+                        }
+                        managedGrantedKeysByMpid[ctx.mpid][key] = true;
+                    }
+                } else {
+                    allWritten = false;
+                }
+            } catch (e) {
+                allWritten = false;
+            }
+        }
+        if (allWritten) {
+            lastManagedConsentAppliedKey = dedupKey;
+            if (ctx.mpid) {
+                delete pendingManagedWithdrawalsByMpid[ctx.mpid];
+            }
+        }
+        return allWritten;
+    }
+
+    function bindManagedCapability(capability) {
+        managedMode = true;
+        managedCapability = capability;
+        pendingManagedProfileContext = null;
+        managedDeferredInit = null;
+        managedBrazeRunning = false;
+        managedSessionOpened = false;
+        managedForwardingAllowed = false;
+        activeManagedBinding = null;
+        lastManagedConsentAppliedKey = null;
+        lastManagedIdentityGeneration = -1;
+        managedWebPushPrimed = false;
+        managedGrantedKeysByMpid = {};
+        pendingManagedWithdrawalsByMpid = {};
+        managedIdentityGen = 0;
+        managedConsentGen = 0;
+        managedLifecycleSeq += 1;
+    }
+
+    function setManagedProfileContext(context) {
+        managedLifecycleSeq += 1;
+        pendingManagedProfileContext = context;
+    }
+
+    function activateManagedProfileBinding(context) {
+        var brazeId = resolveManagedBrazeId(context);
+        var liveUser = getLiveBrazeUser();
+        if (
+            brazeId === null &&
+            activeManagedBinding &&
+            activeManagedBinding.mpid !== context.mpid &&
+            (activeManagedBinding.approvedBrazeId !== null ||
+                activeManagedBinding.boundEmail !== null)
+        ) {
+            managedForwardingAllowed = false;
+            return false;
+        }
+        if (brazeId && getLiveBrazeUserId(liveUser) !== brazeId) {
+            kitLogger('braze.changeUser');
+            braze.changeUser(brazeId);
+            liveUser = getLiveBrazeUser();
+        }
+        if (!liveUser || getLiveBrazeUserId(liveUser) !== brazeId) {
+            if (
+                !activeManagedBinding ||
+                !liveUser ||
+                getLiveBrazeUserId(liveUser) !==
+                    activeManagedBinding.approvedBrazeId
+            ) {
+                activeManagedBinding = null;
+            }
+            managedForwardingAllowed = false;
+            return false;
+        }
+        if (context.approvedIdentities.email) {
+            kitLogger('braze.getUser().setEmail');
+            liveUser.setEmail(context.approvedIdentities.email);
+        }
+        activeManagedBinding = {
+            mpid: context.mpid,
+            approvedBrazeId: brazeId,
+            boundEmail: context.approvedIdentities.email || null,
+            identityGeneration: context.identityGeneration,
+            consentGeneration: context.consentGeneration,
+            initGeneration: context.initGeneration,
+        };
+        if (
+            hasConsentMappings &&
+            !applyManagedConsentState(context, managedCapability)
+        ) {
+            managedForwardingAllowed = false;
+            return false;
+        }
+        managedForwardingAllowed = true;
+        return true;
+    }
+
+    function completeManagedDeferredInit(deferred, context) {
+        var brazeId = resolveManagedBrazeId(context);
+        try {
+            if (brazeId !== null) {
+                var identifiedFinished = finishManagedBrazeInitialization(
+                    deferred.forwarderSettings,
+                    context,
+                    managedCapability
+                );
+                if (identifiedFinished && managedSessionOpened) {
+                    managedDeferredInit = null;
+                }
+                return identifiedFinished;
+            }
+            if (context.isLoggedIn !== true) {
+                var liveUser = getLiveBrazeUser();
+                if (liveUser && getLiveBrazeUserId(liveUser) === null) {
+                    var anonFinished = finishManagedBrazeInitialization(
+                        deferred.forwarderSettings,
+                        context,
+                        managedCapability
+                    );
+                    if (anonFinished && managedSessionOpened) {
+                        managedDeferredInit = null;
+                    }
+                    return anonFinished;
+                }
+            }
+        } catch (e) {
+            managedBrazeRunning = false;
+            managedSessionOpened = false;
+            managedForwardingAllowed = false;
+            activeManagedBinding = null;
+            return false;
+        }
+        return false;
+    }
+
+    function onManagedConsentUpdate(context) {
+        if (!managedMode) {
+            return false;
+        }
+        managedLifecycleSeq += 1;
+        if (
+            !isValidManagedCapability(managedCapability) ||
+            !isValidApprovedProfileContext(context, managedCapability)
+        ) {
+            managedForwardingAllowed = false;
+            return false;
+        }
+        if (
+            !managedSessionOpened &&
+            managedDeferredInit &&
+            managedDeferredInit.capability === managedCapability
+        ) {
+            if (isManagedConsentApprovedForStart(context)) {
+                if (completeManagedDeferredInit(managedDeferredInit, context)) {
+                    return true;
+                }
+                managedForwardingAllowed = false;
+                return false;
+            }
+            if (!managedBrazeRunning) {
+                managedForwardingAllowed = false;
+                return false;
+            }
+        }
+        if (!managedBrazeRunning) {
+            managedForwardingAllowed = false;
+            return false;
+        }
+        var brazeId = resolveManagedBrazeId(context);
+        var mappedConsent = resolveManagedMappedConsent(context);
+        if (!isManagedConsentApprovedForStart(context)) {
+            managedForwardingAllowed = false;
+            // If the active profile re-granted a subset of mapped purposes
+            // while another remains denied, sync the explicitly granted keys.
+            if (
+                hasConsentMappings &&
+                activeManagedBinding &&
+                context.mpid === activeManagedBinding.mpid &&
+                brazeId === activeManagedBinding.approvedBrazeId &&
+                isObject(mappedConsent)
+            ) {
+                var liveUserForPartial = getLiveBrazeUser();
+                if (
+                    liveUserForPartial &&
+                    getLiveBrazeUserId(liveUserForPartial) ===
+                        activeManagedBinding.approvedBrazeId &&
+                    typeof liveUserForPartial.setCustomUserAttribute ===
+                        'function'
+                ) {
+                    var configuredKeys = getConfiguredBrazeConsentKeys();
+                    var allPartialOk = true;
+                    for (var i = 0; i < configuredKeys.length; i++) {
+                        var k = configuredKeys[i];
+                        if (mappedConsent[k] === true) {
+                            try {
+                                var wrote = liveUserForPartial.setCustomUserAttribute(
+                                    k,
+                                    true
+                                );
+                                if (wrote !== true) {
+                                    allPartialOk = false;
+                                }
+                            } catch (e) {
+                                allPartialOk = false;
+                            }
+                        }
+                    }
+                    lastManagedConsentAppliedKey = null;
+                    if (allPartialOk) {
+                        recordManagedGrantedKeys(context.mpid, mappedConsent);
+                    }
+                    return allPartialOk;
+                }
+            }
+            return false;
+        }
+        if (!managedSessionOpened) {
+            managedForwardingAllowed = false;
+            return false;
+        }
+        if (
+            !activeManagedBinding ||
+            context.mpid !== activeManagedBinding.mpid ||
+            brazeId !== activeManagedBinding.approvedBrazeId
+        ) {
+            try {
+                return activateManagedProfileBinding(context);
+            } catch (e) {
+                activeManagedBinding = null;
+                managedForwardingAllowed = false;
+                return false;
+            }
+        }
+        var liveUser = getLiveBrazeUser();
+        if (
+            !liveUser ||
+            getLiveBrazeUserId(liveUser) !==
+                activeManagedBinding.approvedBrazeId
+        ) {
+            managedForwardingAllowed = false;
+            return false;
+        }
+        if (hasConsentMappings) {
+            if (!applyManagedConsentState(context, managedCapability)) {
+                managedForwardingAllowed = false;
+                return false;
+            }
+        }
+        managedForwardingAllowed = true;
+        return true;
+    }
+
+    function onManagedUserIdentified(context) {
+        if (!managedMode) {
+            return;
+        }
+        managedLifecycleSeq += 1;
+        if (
+            isObject(context) &&
+            typeof context.identityGeneration === 'number' &&
+            context.identityGeneration < lastManagedIdentityGeneration
+        ) {
+            return;
+        }
+        managedForwardingAllowed = false;
+        if (
+            !isValidManagedCapability(managedCapability) ||
+            !isValidApprovedProfileContext(context, managedCapability)
+        ) {
+            var liveUserForInvalid = getLiveBrazeUser();
+            if (
+                !activeManagedBinding ||
+                !liveUserForInvalid ||
+                getLiveBrazeUserId(liveUserForInvalid) !==
+                    activeManagedBinding.approvedBrazeId
+            ) {
+                activeManagedBinding = null;
+            }
+            return;
+        }
+        lastManagedIdentityGeneration = context.identityGeneration;
+        if (!isManagedConsentApprovedForStart(context)) {
+            var liveUserForDenied = getLiveBrazeUser();
+            if (
+                !activeManagedBinding ||
+                !liveUserForDenied ||
+                getLiveBrazeUserId(liveUserForDenied) !==
+                    activeManagedBinding.approvedBrazeId
+            ) {
+                activeManagedBinding = null;
+            }
+            return;
+        }
+        if (!managedBrazeRunning || !managedSessionOpened) {
+            if (
+                managedDeferredInit &&
+                managedDeferredInit.capability === managedCapability
+            ) {
+                completeManagedDeferredInit(managedDeferredInit, context);
+            }
+            return;
+        }
+        try {
+            activateManagedProfileBinding(context);
+        } catch (e) {
+            activeManagedBinding = null;
+            managedForwardingAllowed = false;
+            kitLogger(
+                'Error in calling MpBrazeKit.onManagedUserIdentified',
+                e.message
+            );
+        }
+    }
+
+    function onManagedConsentWithdrawal(withdrawalContext) {
+        if (!managedMode) {
+            return { status: 'not_queued' };
+        }
+        managedLifecycleSeq += 1;
+        if (!isValidManagedCapability(managedCapability)) {
+            managedForwardingAllowed = false;
+            return { status: 'not_queued' };
+        }
+        if (
+            !isObject(withdrawalContext) ||
+            !Object.isFrozen(withdrawalContext) ||
+            withdrawalContext.initGeneration !==
+                managedCapability.initGeneration
+        ) {
+            return { status: 'not_queued' };
+        }
+        if (
+            !activeManagedBinding ||
+            withdrawalContext.mpid !== activeManagedBinding.mpid
+        ) {
+            return { status: 'not_queued' };
+        }
+        var approvedBrazeId =
+            withdrawalContext.approvedBrazeId === null
+                ? null
+                : typeof withdrawalContext.approvedBrazeId === 'string' &&
+                  withdrawalContext.approvedBrazeId.length > 0
+                ? withdrawalContext.approvedBrazeId
+                : resolveManagedBrazeId(withdrawalContext);
+        if (
+            !managedBrazeRunning ||
+            approvedBrazeId !== activeManagedBinding.approvedBrazeId
+        ) {
+            return { status: 'not_queued' };
+        }
+        var configuredKeys = getConfiguredBrazeConsentKeys();
+        var revoked = [];
+        if (Array.isArray(withdrawalContext.revokedMappedPurposes)) {
+            revoked = withdrawalContext.revokedMappedPurposes;
+        } else if (hasConsentMappings && Array.isArray(parsedConsentMappings)) {
+            var gdprSnap = isObject(withdrawalContext.gdprConsentState)
+                ? withdrawalContext.gdprConsentState
+                : null;
+            var prevGranted = managedGrantedKeysByMpid[withdrawalContext.mpid];
+            for (var r = 0; r < parsedConsentMappings.length; r++) {
+                var mEntry = parsedConsentMappings[r];
+                var mKey =
+                    mEntry && typeof mEntry.value === 'string'
+                        ? googleToBrazeConsentMap[mEntry.value]
+                        : null;
+                if (!mKey || typeof mEntry.map !== 'string') {
+                    continue;
+                }
+                var mPurpose = mEntry.map.toLowerCase();
+                var hasBool =
+                    gdprSnap && typeof gdprSnap[mPurpose] === 'boolean';
+                var isRevoked =
+                    (hasBool && gdprSnap[mPurpose] === false) ||
+                    (!hasBool && prevGranted && prevGranted[mKey] === true);
+                if (isRevoked && revoked.indexOf(mKey) === -1) {
+                    revoked.push(mKey);
+                }
+            }
+        }
+        var revokedKeys = [];
+        for (var i = 0; i < revoked.length; i++) {
+            var key = revoked[i];
+            if (
+                brazeConsentKeys.indexOf(key) !== -1 &&
+                configuredKeys.indexOf(key) !== -1 &&
+                revokedKeys.indexOf(key) === -1
+            ) {
+                revokedKeys.push(key);
+            }
+        }
+        if (revokedKeys.length === 0) {
+            return { status: 'not_queued' };
+        }
+        // Gate ordinary forwarding for the active profile before writing.
+        managedForwardingAllowed = false;
+        var liveUser = getLiveBrazeUser();
+        var liveUserId = getLiveBrazeUserId(liveUser);
+        if (
+            !liveUser ||
+            liveUserId !== approvedBrazeId ||
+            typeof liveUser.setCustomUserAttribute !== 'function'
+        ) {
+            pendingManagedWithdrawalsByMpid[
+                withdrawalContext.mpid
+            ] = withdrawalContext;
+            return { status: 'not_queued' };
+        }
+        var dedupKey = [
+            managedCapability.installationId,
+            String(managedCapability.initGeneration),
+            withdrawalContext.mpid,
+            approvedBrazeId || '',
+            'withdraw:' + revokedKeys.join(','),
+        ].join('|');
+        if (lastManagedConsentAppliedKey === dedupKey) {
+            delete pendingManagedWithdrawalsByMpid[withdrawalContext.mpid];
+            return {
+                status: 'queued_locally',
+                deduplicated: true,
+                keys: revokedKeys,
+            };
+        }
+        lastManagedConsentAppliedKey = null;
+        var allQueued = true;
+        for (var j = 0; j < revokedKeys.length; j++) {
+            try {
+                var queued = liveUser.setCustomUserAttribute(
+                    revokedKeys[j],
+                    false
+                );
+                if (queued !== true) {
+                    allQueued = false;
+                }
+            } catch (e) {
+                allQueued = false;
+            }
+        }
+        if (!allQueued) {
+            pendingManagedWithdrawalsByMpid[
+                withdrawalContext.mpid
+            ] = withdrawalContext;
+            return { status: 'not_queued' };
+        }
+        delete pendingManagedWithdrawalsByMpid[withdrawalContext.mpid];
+        lastManagedConsentAppliedKey = dedupKey;
+        var grantedForMpid = managedGrantedKeysByMpid[withdrawalContext.mpid];
+        if (grantedForMpid) {
+            for (var d = 0; d < revokedKeys.length; d++) {
+                delete grantedForMpid[revokedKeys[d]];
+            }
+            if (Object.keys(grantedForMpid).length === 0) {
+                delete managedGrantedKeysByMpid[withdrawalContext.mpid];
+            }
+        }
+        return {
+            status: 'queued_locally',
+            keys: revokedKeys,
+        };
+    }
 
     // A purchase event can either log a single event with all products
     // or multiple purchase events (one per product)
@@ -13003,8 +13910,16 @@ var constructor = function() {
     /** Begin mParticle API **/
     /**************************/
     function processEvent(event) {
+        if (managedMode) {
+            retryPendingManagedWithdrawal();
+            if (!canManagedForward()) {
+                return;
+            }
+        }
         var reportEvent = false;
-        maybeSetConsentBeforeEventLogged(event);
+        if (!managedMode) {
+            maybeSetConsentBeforeEventLogged(event);
+        }
 
         if (event.EventDataType == MessageType.Commerce) {
             reportEvent = logCommerceEvent(event);
@@ -13232,6 +14147,9 @@ var constructor = function() {
     }
 
     function removeUserAttribute(key) {
+        if (managedMode && !canManagedForward()) {
+            return;
+        }
         if (!(key in DefaultAttributeMethods)) {
             var sanitizedKey = getSanitizedValueForBraze(key);
 
@@ -13248,6 +14166,9 @@ var constructor = function() {
     }
 
     function setUserAttribute(key, value) {
+        if (managedMode && !canManagedForward()) {
+            return;
+        }
         if (key in DefaultAttributeMethods) {
             return setDefaultAttribute(key, value);
         }
@@ -13274,6 +14195,9 @@ var constructor = function() {
     }
 
     function setUserIdentity(id, type) {
+        if (managedMode) {
+            return;
+        }
         // Only use this method when mParicle core SDK is version 1
         // Other versions use onUserIdentified, which is called after setUserIdentity from core SDK
         if (window.mParticle.getVersion().split('.')[0] === '1') {
@@ -13297,6 +14221,9 @@ var constructor = function() {
 
     // onUserIdentified is not used in version 1 so there is no need to check for version number
     function onUserIdentified(user) {
+        if (managedMode) {
+            return;
+        }
         kitLogger('calling MpBrazeKit.onUserIdentified');
 
         try {
@@ -13336,6 +14263,17 @@ var constructor = function() {
         // their push primer.  We only modify it to include pushPrimer and register_inapp settings.
         // https://www.braze.com/docs/developer_guide/platform_integration_guides/web/push_notifications/soft_push_prompt
         braze.subscribeToInAppMessage(function(inAppMessage) {
+            if (managedMode && !canManagedForward()) {
+                return;
+            }
+            var primerMpid =
+                managedMode && activeManagedBinding
+                    ? activeManagedBinding.mpid
+                    : null;
+            var primerBrazeId =
+                managedMode && activeManagedBinding
+                    ? activeManagedBinding.approvedBrazeId
+                    : null;
             var shouldDisplay = true;
             var pushPrimer = false;
             if (inAppMessage instanceof braze.InAppMessage) {
@@ -13362,6 +14300,17 @@ var constructor = function() {
                         // Prompt the user when the first button is clicked
                         inAppMessage.buttons[0].subscribeToClickedEvent(
                             function() {
+                                if (
+                                    managedMode &&
+                                    (!canManagedForward() ||
+                                        !activeManagedBinding ||
+                                        activeManagedBinding.mpid !==
+                                            primerMpid ||
+                                        activeManagedBinding.approvedBrazeId !==
+                                            primerBrazeId)
+                                ) {
+                                    return;
+                                }
                                 braze.requestPushPermission();
                             }
                         );
@@ -13565,7 +14514,14 @@ var constructor = function() {
                 parsedConsentMappings = parseConsentSettingsString(
                     forwarderSettings.consentMappingSDK
                 );
-                if (parsedConsentMappings.length) {
+                if (managedMode) {
+                    if (
+                        !Array.isArray(parsedConsentMappings) ||
+                        parsedConsentMappings.length
+                    ) {
+                        hasConsentMappings = true;
+                    }
+                } else if (parsedConsentMappings.length) {
                     hasConsentMappings = true;
                 }
             }
@@ -13589,11 +14545,104 @@ var constructor = function() {
                 }
             }
 
+            var initContext = null;
+            var initConsentGen = managedConsentGen;
+            var initIdentityGen = managedIdentityGen;
+            var initLifecycleSeq = managedLifecycleSeq;
+            if (managedMode) {
+                initContext = pendingManagedProfileContext;
+                pendingManagedProfileContext = null;
+            }
+
             if (mpCustomFlags && mpCustomFlags[moduleId.toString()]) {
                 var brazeFlags = mpCustomFlags[moduleId.toString()];
                 if (typeof brazeFlags.initOptions === 'function') {
                     brazeFlags.initOptions(options);
                 }
+            }
+
+            if (managedMode) {
+                if (managedSessionOpened && activeManagedBinding) {
+                    return 'Successfully initialized: ' + name;
+                }
+                if (
+                    managedLifecycleSeq !== initLifecycleSeq ||
+                    managedConsentGen !== initConsentGen ||
+                    managedIdentityGen !== initIdentityGen
+                ) {
+                    if (
+                        pendingManagedProfileContext &&
+                        pendingManagedProfileContext.consentGeneration ===
+                            managedConsentGen &&
+                        pendingManagedProfileContext.identityGeneration ===
+                            managedIdentityGen
+                    ) {
+                        initContext = pendingManagedProfileContext;
+                        pendingManagedProfileContext = null;
+                    } else {
+                        initContext = null;
+                    }
+                }
+                if (
+                    !isValidManagedCapability(managedCapability) ||
+                    !isValidApprovedProfileContext(
+                        initContext,
+                        managedCapability
+                    ) ||
+                    !isManagedConsentApprovedForStart(initContext)
+                ) {
+                    managedForwardingAllowed = false;
+                    var liveSuppressedUser = getLiveBrazeUser();
+                    if (
+                        !activeManagedBinding ||
+                        !liveSuppressedUser ||
+                        getLiveBrazeUserId(liveSuppressedUser) !==
+                            activeManagedBinding.approvedBrazeId
+                    ) {
+                        managedBrazeRunning = false;
+                        activeManagedBinding = null;
+                    }
+                    return 'Suppressed managed initialization: ' + name;
+                }
+                if (!braze.initialize(forwarderSettings.apiKey, options)) {
+                    return 'Failed to initialize: ' + name;
+                }
+                if (
+                    resolveManagedBrazeId(initContext) === null &&
+                    initContext.isLoggedIn !== true
+                ) {
+                    var initLiveUser = getLiveBrazeUser();
+                    if (typeof getLiveBrazeUserId(initLiveUser) === 'string') {
+                        // Braze 6.9 requestImmediateDataFlush starts a session
+                        // under the retained user ID when the saved session has
+                        // expired, and wipeData would drop queued withdrawals.
+                        // Unregister prior push and defer startup until login
+                        // or a clean anonymous state.
+                        if (typeof braze.unregisterPush === 'function') {
+                            kitLogger('braze.unregisterPush');
+                            braze.unregisterPush();
+                        }
+                        managedBrazeRunning = false;
+                        managedSessionOpened = false;
+                        managedForwardingAllowed = false;
+                        activeManagedBinding = null;
+                        managedDeferredInit = {
+                            capability: managedCapability,
+                            forwarderSettings: forwarderSettings,
+                            options: options,
+                        };
+                        return 'Successfully initialized: ' + name;
+                    }
+                }
+                var managedFinished = finishManagedBrazeInitialization(
+                    forwarderSettings,
+                    initContext,
+                    managedCapability
+                );
+                if (!managedFinished) {
+                    return 'Failed to initialize: ' + name;
+                }
+                return 'Successfully initialized: ' + name;
             }
 
             if (testMode !== true) {
@@ -13611,6 +14660,45 @@ var constructor = function() {
                 'Failed to initialize: ' + name + ' with error: ' + e.message
             );
         }
+    }
+
+    function finishManagedBrazeInitialization(
+        forwarderSettings,
+        initContext,
+        cap
+    ) {
+        braze.addSdkMetadata(['mp']);
+
+        lastManagedIdentityGeneration = initContext.identityGeneration;
+        if (!activateManagedProfileBinding(initContext)) {
+            managedForwardingAllowed = false;
+            // Retain binding only if Braze already switched to the target ID
+            // so a later consent withdrawal can clear any partial write.
+            var liveAfterFail = getLiveBrazeUser();
+            if (
+                liveAfterFail &&
+                activeManagedBinding &&
+                getLiveBrazeUserId(liveAfterFail) ===
+                    activeManagedBinding.approvedBrazeId
+            ) {
+                managedBrazeRunning = true;
+            } else {
+                managedBrazeRunning = false;
+                activeManagedBinding = null;
+            }
+            return false;
+        }
+
+        if (!managedWebPushPrimed) {
+            primeBrazeWebPush();
+            managedWebPushPrimed = true;
+        }
+
+        openSession(forwarderSettings);
+        managedBrazeRunning = true;
+        managedSessionOpened = true;
+        managedForwardingAllowed = true;
+        return true;
     }
 
     function finishBrazeInitialization(forwarderSettings) {
@@ -13740,6 +14828,12 @@ var constructor = function() {
     this.removeUserAttribute = removeUserAttribute;
     this.decodeClusterSetting = decodeClusterSetting;
     this.decodeSubscriptionGroupMappings = decodeSubscriptionGroupMappings;
+    this._onManagedRuntime = onManagedRuntime;
+    this._bindManagedCapability = bindManagedCapability;
+    this._setManagedProfileContext = setManagedProfileContext;
+    this._onManagedUserIdentified = onManagedUserIdentified;
+    this._onManagedConsentUpdate = onManagedConsentUpdate;
+    this.onManagedConsentWithdrawal = onManagedConsentWithdrawal;
 
     /* An example output of this logger if we pass in a purchase event for 1 iPhone
      with a SKU of iphoneSku that cost $999 with a product attribute of 

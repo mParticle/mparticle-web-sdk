@@ -310,7 +310,7 @@ window.appboy = appboy_minExports;
 var name = 'Appboy',
     suffix = 'v3',
     moduleId = 28,
-    version = "3.44.2",
+    version = "3.45.0",
     MessageType = {
         PageView: 3,
         PageEvent: 4,

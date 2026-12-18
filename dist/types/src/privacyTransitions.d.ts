@@ -1,5 +1,12 @@
 import { ICookieConsentFlags } from './cookieConsentManager';
 import { IMParticleWebSDKInstance } from './mp-instance';
+import { Dictionary } from './utils';
+export declare function trackForwardersInit(mpInstance: IMParticleWebSDKInstance, store: object | null | undefined, delta: number): void;
+/**
+ * Reduces a consent state object to its retained privacy decisions only,
+ * leaving out optional document, location and hardware id fields.
+ */
+export declare function minimizeConsent(consentState: Dictionary): Dictionary;
 /** True while the stored record holds only the retained privacy choices. */
 export declare function isStoredRecordPurged(mpInstance: IMParticleWebSDKInstance): boolean;
 /**
@@ -16,12 +23,14 @@ export declare function isFunctionalStorageRevoked(mpInstance: IMParticleWebSDKI
  * @param previous combined flag values before the change
  */
 export declare function applyPrivacyFlagChange(mpInstance: IMParticleWebSDKInstance, previous: ICookieConsentFlags): void;
+export declare function readStoredQueues<E, B>(storageName: string): [E[], B[]];
 /**
  * Called once the configuration has loaded and storage has been read into
  * memory. A page or derived restriction set while it loaded only stopped the
  * consumers; remove what earlier pages stored, as a later restriction would.
  */
 export declare function applyRestrictionAfterConfiguration(mpInstance: IMParticleWebSDKInstance): void;
+export declare function syncReducedUsers(mpInstance: IMParticleWebSDKInstance, persistence: Dictionary | null, forStorage?: boolean): Dictionary | null;
 /**
  * Writes the in-memory record back over the retained privacy choices. Memory
  * stays the full copy until storage holds that record, so a failed write

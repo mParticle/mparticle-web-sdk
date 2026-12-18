@@ -2,6 +2,41 @@
 
 ## [Unreleased]
 
+## [3.45.0] - 2026-12-18
+
+### Added
+
+- Parse and match targetPagePathnames in Rokt kit
+
+### Fixed
+
+- Set release track and keep matched parity packages
+- Warn on npm lag in Step 1 check
+- Harden kit build scripts and export tests
+- Normalize delay timeout and forward bridge removals
+- Tighten checkout intent, radio visibility, and link logging
+- Harden v3 release scripts and workflows
+- Fix privacy transitions and queue handling
+- Fix Rokt multi-instance privacy and idle queue
+- Fix GA4 consent withdrawal and re-init isolation
+- Harden button tracker and forwarder opt-out lifecycle
+- Fix Rokt kit preselection edge cases
+- Tighten scripts, rollup, lockfile, and Jest guards
+- Accept email_sha256 and read hashed email at click
+- Trim trailing slash and reject unvalidated punycode
+- Harden button tracking and checkout intent
+- Harden Rokt identity and selectPlacements lifecycle
+- Honor forwarding filters in managed V3 Braze init
+- Close two checkout-intent rendered-text gaps
+- Carry the last target-page payment value into the early pre-selection call
+
+### Changed
+
+- Re-baseline modular size budgets for 3.44.1
+- Harden bundle-size CI workflow and scripts
+- Guard checkout tokenizer parity and compatibility
+- Ignore coverage output in prettier
+
 ## [3.44.2] - 2026-12-17
 
 ### Fixed
