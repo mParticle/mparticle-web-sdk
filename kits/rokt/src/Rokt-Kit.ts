@@ -108,6 +108,8 @@ import { clearFormEmailHash } from './preselection/formEmail';
 import { clearPendingPreselect, removeLegacyPendingPreselects } from './preselection/pendingPreselectStorage';
 import { clearActivePreselects, removeLegacyActivePreselects } from './preselection/activePreselectStorage';
 import { clearPreselectArrivals, forgetPreselectCartAdd } from './preselection/preselectArrivalStorage';
+import { clearPreselectLastArrivals, clearPreselectLastArrivalsForPage } from './preselection/lastArrivalStorage';
+import { recordPreselectLastArrivals } from './preselection/attributeDefaults';
 import { buildPreselectDiagnosticLogEntry } from './preselection/diagnosticTiming';
 
 import {
@@ -3109,6 +3111,7 @@ class RoktKit implements KitInterface {
       clearPendingPreselect(this.accountId);
       clearActivePreselects(this.accountId);
       clearPreselectArrivals(this.accountId);
+      clearPreselectLastArrivals(this.accountId);
       this.forgetCartAdd();
     }
   }
@@ -3192,6 +3195,7 @@ class RoktKit implements KitInterface {
       clearPendingPreselect(this.accountId);
       clearActivePreselects(this.accountId);
       clearPreselectArrivals(this.accountId);
+      clearPreselectLastArrivals(this.accountId);
       this.forgetCartAdd();
     }
   }
@@ -3232,6 +3236,7 @@ class RoktKit implements KitInterface {
         clearPendingPreselect(this.accountId);
         clearActivePreselects(this.accountId);
         clearPreselectArrivals(this.accountId);
+        clearPreselectLastArrivals(this.accountId);
         this.forgetCartAdd();
       }
     } else {
@@ -3964,6 +3969,22 @@ class RoktKit implements KitInterface {
         selectPlacementsAttributes,
         targetLookupAttributes,
       );
+      if (cacheConfigEntry && currentMpid && canDispatchPreselection(this.buildPreselectHost())) {
+        recordPreselectLastArrivals(cacheConfigEntry, selectPlacementsAttributes, currentMpid);
+      } else if (this.accountId && (cacheConfigEntry || !this.isPreselectionEnabled())) {
+        // An order the kit cannot record, such as one outside the rollout, must not leave an older one to be carried.
+        clearPreselectLastArrivals(this.accountId);
+      } else if (this.accountId) {
+        // findCacheConfigEntry gates a blank-only target out when dispatch is not allowed, which clears the account like
+        // any order the kit cannot record, and on a launcher without the target marker, where ordinary targets still
+        // record, so only this target's carried value goes.
+        const gatedEntry = findPreselectionConfigByIdentifier(this.accountId, options.identifier, targetLookupAttributes);
+        if (gatedEntry && !canDispatchPreselection(this.buildPreselectHost())) {
+          clearPreselectLastArrivals(this.accountId);
+        } else if (gatedEntry) {
+          clearPreselectLastArrivalsForPage(gatedEntry.accountId, gatedEntry.targetPageIdentifier);
+        }
+      }
     }
 
     // A confirm-click or cart page-view pre-selection whose email went missing while it waited does not go out without one.

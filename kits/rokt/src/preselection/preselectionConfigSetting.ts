@@ -9,7 +9,7 @@ import { isObject, isString, parseKitSettingJson } from '../utils';
 import { isPreselectEmailKey } from './emailKeys';
 import { isPageAttributeName, isPageAttributeSelector, isPageValuePath } from './pageValue';
 import { isPaymentFamily } from '../paymentFamily';
-import { isLegacyPersistenceDenied } from '../selectPlacementsAttributePersistence';
+import { isLegacyPersistenceDenied, normalizeAttributeKey } from '../selectPlacementsAttributePersistence';
 
 const SUPPORTED_SCHEMA_VERSION = 1;
 
@@ -234,6 +234,10 @@ function isPageAttributeDefault(value: unknown): boolean {
   );
 }
 
+// A carried value outlives the order it came from, so only a key naming a payment method may carry one, never an
+// order's or a card's number.
+const LAST_ARRIVAL_KEYS = ['paymenttype', 'paymentmethod', 'rawpaymenttype', 'cardtype'];
+
 // Fields this kit does not know are ignored, as they are on the entry, so a later kit can add one.
 function isAttributeDefault(value: unknown): boolean {
   if (isNonEmptyString(value)) {
@@ -244,8 +248,14 @@ function isAttributeDefault(value: unknown): boolean {
   }
 
   const { byClientType, byHostname, byPaymentPick, skipRemembered, skipValues, matchGroups, matchPaymentFamily } = value;
-  const { byPageValue, byPageAttribute, matchUnsent } = value;
+  const { byPageValue, byPageAttribute, matchUnsent, byLastArrival } = value;
   if (value.value !== undefined && !isNonEmptyString(value.value)) {
+    return false;
+  }
+  if (
+    byLastArrival !== undefined &&
+    (!isStringArray(byLastArrival) || byLastArrival.length === 0 || !byLastArrival.every(isNonEmptyString))
+  ) {
     return false;
   }
   if (byPageValue !== undefined && !isPageValueDefault(byPageValue)) {
@@ -309,6 +319,7 @@ function isAttributeDefault(value: unknown): boolean {
       ...Object.values(byClientType ?? {}).filter((fill) => fill !== PRESELECT_SKIP_DEFAULT),
       ...Object.values(byHostname ?? {}),
       ...Object.values(byPaymentPick ?? {}),
+      ...((byLastArrival as string[] | undefined) ?? []),
       ...Object.values((byPageValue as PreselectPageValue | undefined)?.values ?? {}),
       ...Object.values((byPageAttribute as PreselectPageAttribute | undefined)?.values ?? {}),
     ];
@@ -319,8 +330,8 @@ function isAttributeDefault(value: unknown): boolean {
   if (matchGroups !== undefined && !isMatchGroups(matchGroups, skipValues)) {
     return false;
   }
-  // byPageValue and byPageAttribute never count: kits that predate them ignore them, and a default with nothing else
-  // would fail them.
+  // byPageValue, byPageAttribute and byLastArrival never count: kits that predate them ignore them, and a default with
+  // nothing else would fail them.
   return (
     value.value !== undefined || byClientType !== undefined || byHostname !== undefined || byPaymentPick !== undefined
   );
@@ -565,7 +576,8 @@ function parseEntry(
       isAttributeDefault(value) &&
       attributeKeys.includes(key) &&
       !isPreselectEmailKey(key) &&
-      !identityKeysLower.includes(key.toLowerCase());
+      !identityKeysLower.includes(key.toLowerCase()) &&
+      (!isObject(value) || value.byLastArrival === undefined || LAST_ARRIVAL_KEYS.includes(normalizeAttributeKey(key)));
     const wasAcceptedEmailDefault = ([key, value]: [string, unknown]): boolean =>
       isAttributeDefault(value) &&
       attributeKeys.includes(key) &&

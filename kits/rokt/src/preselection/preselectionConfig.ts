@@ -34,6 +34,14 @@ export interface PreselectAttributeDefault {
   // Keyed by the payment family the shopper last picked on the page in this tab (a payment radio, frame or wallet
   // button), within the arrival window. Beats byHostname, byClientType and value; a device's skip still wins.
   byPaymentPick?: Partial<Record<PaymentFamily, string>>;
+  // Values the target page's own call may send under this key, compared exactly. The last one that call sent for this
+  // user on this device, within 30 days, fills the key: it beats byHostname, byClientType and value. A payment pick of
+  // another family drops it, as does a mapped pick when the value has no known family; a page value and a device's
+  // skip still win. The kit keeps only a hash of it, in its own storage, never on the user's profile, and sends it on
+  // the speculative call only. Not a fill on its own: the default still needs value, byClientType, byHostname or
+  // byPaymentPick. Only on a key naming a payment method (paymenttype, paymentmethod, rawpaymenttype or cardtype, in
+  // any spelling); on any other key the entry is rejected.
+  byLastArrival?: string[];
   // Fill even over a value saved from an earlier call, which the kit cannot tell from this page's own.
   skipRemembered?: boolean;
   // No speculative call while the shopper's own value for the key is one of these, in any casing. A fill never counts.

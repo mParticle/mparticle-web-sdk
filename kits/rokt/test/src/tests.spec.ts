@@ -22,9 +22,15 @@ import {
   type PreselectionConfigEntry,
 } from '../../src/preselection/preselectionConfig';
 import { applyPreselectionConfigSetting } from '../../src/preselection/preselection';
+import {
+  clearPreselectLastArrivals,
+  readPreselectLastArrival,
+  recordPreselectLastArrival,
+} from '../../src/preselection/lastArrivalStorage';
 import { dropFormEmailHashUnlessFor } from '../../src/preselection/formEmail';
 import {
   ANY_TAB_TRIGGER_TTL_MS,
+  recordPreselectPaymentPick,
   wasPreselectCartAdded,
   wasPreselectFiredRecently,
 } from '../../src/preselection/preselectArrivalStorage';
@@ -8751,6 +8757,53 @@ describe('Rokt Forwarder', () => {
           expect.stringMatching(/^Rokt Kit: preselect fired \[reason=intent_refire\].*\[intent_kind=commit\]/),
         ]);
       });
+      it('fires the tap again when a pick of another family drops a carried payment value', async () => {
+        await reinit(
+          buildSettings({
+            attributeKeys: ['tier', 'paymenttype'],
+            preselectAttributeDefaults: { paymenttype: { value: 'visa', byLastArrival: ['visa', 'paypal'] } },
+          }),
+        );
+        recordPreselectLastArrival('intent-entry', 'confirmation', 'paymenttype', 'paypal', 'intent-user');
+        try {
+          emit('commit');
+          await vi.advanceTimersByTimeAsync(1);
+          expect(preselectCalls().map((options) => options.attributes.paymenttype)).toEqual(['paypal']);
+
+          await vi.advanceTimersByTimeAsync(300);
+          pick('card');
+          await vi.advanceTimersByTimeAsync(1);
+          expect(preselectCalls().map((options) => options.attributes.paymenttype)).toEqual(['paypal', 'visa']);
+        } finally {
+          clearPreselectLastArrivals('intent-entry');
+        }
+      });
+      it('keeps a carried value of no known family through an unmapped pick, and resends for a mapped one', async () => {
+        await reinit(
+          buildSettings({
+            attributeKeys: ['tier', 'paymenttype'],
+            preselectAttributeDefaults: {
+              paymenttype: { value: 'visa', byPaymentPick: { apple_pay: 'apple_pay' }, byLastArrival: ['visa', 'jcb'] },
+            },
+          }),
+        );
+        recordPreselectLastArrival('intent-entry', 'confirmation', 'paymenttype', 'jcb', 'intent-user');
+        try {
+          emit('commit');
+          await vi.advanceTimersByTimeAsync(1);
+          await vi.advanceTimersByTimeAsync(300);
+          pick('card');
+          await vi.advanceTimersByTimeAsync(1);
+          expect(preselectCalls().map((options) => options.attributes.paymenttype)).toEqual(['jcb']);
+
+          pick('apple_pay');
+          await vi.advanceTimersByTimeAsync(1);
+          expect(preselectCalls().map((options) => options.attributes.paymenttype)).toEqual(['jcb', 'apple_pay']);
+        } finally {
+          clearPreselectLastArrivals('intent-entry');
+        }
+      });
+
       it('sends one more call per tap, however many picks follow', async () => {
         const logSpy = vi.spyOn(kit.loggingService, 'logPlacementDiagnostic');
         emit('commit');
@@ -15030,6 +15083,186 @@ describe('Rokt Forwarder', () => {
 
         expect(selectPlacementsCalls[0].attributes.showPlacement).toBe('true');
         expect(selectPlacementsCalls[0].attributes).not.toHaveProperty('experimentArm');
+      });
+    });
+
+    describe('a default that carries the last arrival', () => {
+      const LISTED = ['visa', 'amex', 'store card', 'jcb'];
+      const STORED = () => window.localStorage.getItem('mp-rokt-kit') ?? '';
+      const preselectCall = () => selectPlacementsCalls.find((options) => options.preselect === true);
+      const arrive = (paymenttype?: string) =>
+        (window as any).mParticle.forwarder.selectPlacements({
+          attributes: paymenttype === undefined ? {} : { paymenttype },
+          identifier: PRESELECT_TARGET_PAGE_IDENTIFIER,
+        });
+      const firedPaymentType = async (eventAttributes: Record<string, unknown> = {}) => {
+        firePreselectPageview(eventAttributes);
+        await waitForCondition(() => preselectCall() !== undefined);
+        return preselectCall().attributes.paymenttype;
+      };
+      // A pick counts only after the arrival and never ahead of the clock, so both read a set clock that moves a
+      // second between them.
+      const withPickAfterArrival = async (
+        arrival: string,
+        family: Parameters<typeof recordPreselectPaymentPick>[2],
+        check: () => Promise<void>,
+      ) => {
+        let now = Date.now();
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+        try {
+          await arrive(arrival);
+          now += 1000;
+          recordPreselectPaymentPick(PRESELECT_ACCOUNT_ID, PRESELECT_TARGET_PAGE_IDENTIFIER, family, now);
+          await check();
+        } finally {
+          clock.mockRestore();
+        }
+      };
+
+      beforeEach(() => {
+        PRESELECTION_CONFIG.push({
+          accountId: PRESELECT_ACCOUNT_ID,
+          pathname: PRESELECT_PATHNAME,
+          targetPageIdentifier: PRESELECT_TARGET_PAGE_IDENTIFIER,
+          attributeKeys: ['loyaltyTier', 'paymenttype'],
+          preselectAttributeDefaults: { paymenttype: { value: 'visa', byLastArrival: LISTED } },
+        });
+        forwarder().userAttributes = { loyaltyTier: 'gold' };
+      });
+
+      it('sends what the target page last sent for this user in place of the plain value, as a default', async () => {
+        await arrive('store card');
+
+        expect(await firedPaymentType()).toBe('store card');
+        expect(preselectCall().attributes['rokt.preselectdefaulted']).toBe('paymenttype');
+      });
+
+      it('sends the plain value when the target page last sent a value the default does not list', async () => {
+        await arrive('amex');
+        await arrive('gift card');
+
+        expect(await firedPaymentType()).toBe('visa');
+      });
+
+      it('fills nothing on a later target-page call without the value, and forgets the carried one', async () => {
+        await arrive('amex');
+        await arrive();
+
+        const targetPageCalls = selectPlacementsCalls.filter((options) => options.preselect !== true);
+        expect(targetPageCalls).toHaveLength(2);
+        expect(targetPageCalls[1].attributes).not.toHaveProperty('paymenttype');
+        expect(STORED()).not.toContain('preselectLastArrival');
+        expect(await firedPaymentType()).toBe('visa');
+      });
+
+      it('gives way to a payment pick of another family without byPaymentPick', async () => {
+        await withPickAfterArrival('amex', 'paypal', async () => {
+          expect(await firedPaymentType()).toBe('visa');
+        });
+      });
+
+      it('keeps the carried value over a payment pick of its own family without byPaymentPick', async () => {
+        await withPickAfterArrival('amex', 'card', async () => {
+          expect(await firedPaymentType()).toBe('amex');
+        });
+      });
+
+      it('keeps a carried value of no known family over a payment pick without byPaymentPick', async () => {
+        await withPickAfterArrival('jcb', 'card', async () => {
+          expect(await firedPaymentType()).toBe('jcb');
+        });
+      });
+
+      it("keeps the trigger's own value over the carried one", async () => {
+        await arrive('amex');
+
+        expect(await firedPaymentType({ paymenttype: 'paypal' })).toBe('paypal');
+      });
+
+      it('carries nothing to another user', async () => {
+        await arrive('amex');
+        (window as any).mParticle.forwarder.filters.filteredUser.getMPID = () => '456';
+
+        expect(await firedPaymentType()).toBe('visa');
+      });
+
+      it('keeps the value off the saved attributes, and only a hash of it on the device', async () => {
+        await arrive('store card');
+
+        expect(forwarder().userAttributes).not.toHaveProperty('paymenttype');
+        expect(STORED()).toContain('preselectLastArrival');
+        expect(STORED()).not.toContain('store card');
+      });
+
+      it('records nothing from a speculative call', async () => {
+        await firedPaymentType({ paymenttype: 'amex' });
+
+        expect(STORED()).not.toContain('preselectLastArrival');
+      });
+
+      it('records nothing for a session outside the rollout', async () => {
+        forwarder().launcher!.enablePreselection = false;
+        await arrive('amex');
+
+        expect(STORED()).not.toContain('preselectLastArrival');
+      });
+
+      it('forgets the value after an order outside the rollout', async () => {
+        await arrive('amex');
+        expect(STORED()).toContain('preselectLastArrival');
+        forwarder().launcher!.enablePreselection = false;
+        await arrive('visa');
+        forwarder().launcher!.enablePreselection = true;
+
+        expect(STORED()).not.toContain('preselectLastArrival');
+        expect(await firedPaymentType()).toBe('visa');
+      });
+
+      it('forgets the value after an order the kit may not record', async () => {
+        await arrive('amex');
+        expect(STORED()).toContain('preselectLastArrival');
+        const privacy = vi.spyOn(forwarder() as any, 'isPreselectionPrivacyAllowed').mockReturnValue(false);
+        await arrive('visa');
+        privacy.mockRestore();
+
+        expect(STORED()).not.toContain('preselectLastArrival');
+      });
+
+      it('forgets the value at logout', async () => {
+        await arrive('amex');
+        expect(STORED()).toContain('preselectLastArrival');
+        forwarder().onLogout();
+
+        expect(STORED()).not.toContain('preselectLastArrival');
+      });
+
+      it('forgets the value at opt-out', async () => {
+        await arrive('amex');
+        expect(STORED()).toContain('preselectLastArrival');
+        forwarder().setOptOut(true);
+        try {
+          expect(STORED()).not.toContain('preselectLastArrival');
+        } finally {
+          forwarder().setOptOut(false);
+        }
+      });
+
+      it('forgets the value when a later target-page call comes after its carry list is removed', async () => {
+        await arrive('amex');
+        expect(STORED()).toContain('preselectLastArrival');
+        const entry = PRESELECTION_CONFIG[PRESELECTION_CONFIG.length - 1];
+        entry.preselectAttributeDefaults = { paymenttype: { value: 'visa' } };
+        await arrive('visa');
+
+        expect(STORED()).not.toContain('preselectLastArrival');
+      });
+
+      it('forgets the value when consent is revoked', async () => {
+        await arrive('amex');
+        expect(STORED()).toContain('preselectLastArrival');
+        (window as any).mParticle.forwarder.onConsentRevoked();
+
+        expect(STORED()).not.toContain('preselectLastArrival');
       });
     });
 
@@ -21332,6 +21565,88 @@ describe('Rokt Forwarder', () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(placements).toHaveBeenCalledTimes(5);
       expect(placements.mock.calls[4][0].preselectTarget).toBeUndefined();
+    });
+
+    describe('a blank-only entry that carries the last arrival', () => {
+      const CARRY_ENTRY = {
+        ...BLANK_ONLY_ENTRY,
+        attributeKeys: ['tier', 'paymenttype'],
+        preselectAttributeDefaults: { paymenttype: { value: 'visa', byLastArrival: ['visa', 'amex'] } },
+      };
+      const STORED = () => window.localStorage.getItem('mp-rokt-kit') ?? '';
+      const arrive = async (paymenttype: string) => {
+        window.history.replaceState({}, '', '/path-confirmation');
+        await kit.selectPlacements({ identifier: '', attributes: { tier: 'gold', paymenttype } });
+        await vi.advanceTimersByTimeAsync(1);
+      };
+
+      afterEach(() => {
+        clearPreselectLastArrivals(ACCOUNT_ID);
+      });
+
+      it('forgets the carried value after an order the kit may not record, so the early call sends the plain value', async () => {
+        await setupKit({ pathnameTargets: [CARRY_ENTRY] });
+        await arrive('amex');
+        expect(STORED()).toContain('preselectLastArrival');
+        const privacy = vi.spyOn(kit, 'isPreselectionPrivacyAllowed').mockReturnValue(false);
+        await arrive('visa');
+        privacy.mockRestore();
+
+        expect(placements).toHaveBeenCalledTimes(2);
+        expect(STORED()).not.toContain('preselectLastArrival');
+
+        window.history.replaceState({}, '', '/path-checkout');
+        kit.onRouteChange?.();
+        emitCommit();
+        await vi.advanceTimersByTimeAsync(1);
+        const earlyCall = placements.mock.calls.map(([options]) => options).find((options) => options.preselect === true);
+        expect(earlyCall.attributes.paymenttype).toBe('visa');
+      });
+
+      describe('beside an ordinary target that carries one too', () => {
+        const LISTED = ['visa', 'amex'];
+        const ORDINARY_CARRY_ENTRY = {
+          ...ORDINARY_ENTRY,
+          attributeKeys: ['tier', 'paymenttype'],
+          preselectAttributeDefaults: { paymenttype: { value: 'visa', byLastArrival: LISTED } },
+        };
+        const carried = (targetPageIdentifier: string) =>
+          readPreselectLastArrival(ACCOUNT_ID, targetPageIdentifier, 'paymenttype', LISTED, 'path-user');
+        const arriveAtBoth = async () => {
+          await setupKit({ entries: [ORDINARY_CARRY_ENTRY], pathnameTargets: [CARRY_ENTRY] });
+          await kit.selectPlacements({ identifier: 'ordinary-confirm', attributes: { tier: 'gold', paymenttype: 'amex' } });
+          await vi.advanceTimersByTimeAsync(1);
+          await arrive('amex');
+          expect([carried('ordinary-confirm'), carried('checkout/complete')]).toEqual(['amex', 'amex']);
+        };
+
+        it("forgets only the blank-only target's value after its order on a launcher without the target marker", async () => {
+          await arriveAtBoth();
+          kit.launcher.supportsPreselectTarget = undefined;
+          await arrive('visa');
+
+          expect([carried('ordinary-confirm'), carried('checkout/complete')]).toEqual(['amex', undefined]);
+        });
+
+        it("forgets every target's value after a blank-only order the kit may not record", async () => {
+          await arriveAtBoth();
+          const privacy = vi.spyOn(kit, 'isPreselectionPrivacyAllowed').mockReturnValue(false);
+          await arrive('visa');
+          privacy.mockRestore();
+
+          expect([carried('ordinary-confirm'), carried('checkout/complete')]).toEqual([undefined, undefined]);
+        });
+      });
+
+      it('forgets the carried value after an order on a launcher without the target marker', async () => {
+        await setupKit({ pathnameTargets: [CARRY_ENTRY] });
+        await arrive('amex');
+        expect(STORED()).toContain('preselectLastArrival');
+        kit.launcher.supportsPreselectTarget = undefined;
+        await arrive('visa');
+
+        expect(STORED()).not.toContain('preselectLastArrival');
+      });
     });
 
     it('treats a null identifier as blank for cache-entry lookup, preselectTarget, and arrival reporting', async () => {

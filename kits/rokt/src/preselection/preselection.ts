@@ -38,7 +38,7 @@ import {
   paymentFamilyFromPick,
   type PaymentFamily,
 } from '../paymentFamily';
-import { djb2, isEmpty, isObject, isString, readOwnValue } from '../utils';
+import { djb2, isEmpty, isString, readOwnValue } from '../utils';
 import {
   HASHED_EMAIL_KEY,
   clearFormEmailHash,
@@ -90,9 +90,11 @@ import {
   getPreselectAttributeDefaults,
   getPreselectDefaultedMarker,
   isBlankIdentifier,
+  isPickSensitiveDefault,
   isWidenedTab,
   preselectVariantDetail,
   readEntryPaymentPick,
+  readLastArrivalFill,
   readValueInAnyCasing,
   recordEntryVisit,
   resolvePreselectAttributeDefault,
@@ -579,7 +581,7 @@ function lateIntentFireFor(
   if (!entry || entry.cartIntent === true || !wasPreselectFiredRecently(accountId, entry.targetPageIdentifier)) {
     return undefined;
   }
-  return pickChangesEntry(entry, readPreselectPaymentAtFire(accountId, entry.targetPageIdentifier), family)
+  return pickChangesEntry(host, entry, readPreselectPaymentAtFire(accountId, entry.targetPageIdentifier), family)
     ? tap
     : undefined;
 }
@@ -587,18 +589,20 @@ function lateIntentFireFor(
 // Whether picking next rather than previous changes a payment default's value or the target page the entry's call goes
 // out under, each fully resolved.
 function pickChangesEntry(
+  host: PreselectHost,
   entry: PreselectionConfigEntry,
   previous: PaymentFamily | undefined,
   next: PaymentFamily,
 ): boolean {
   if (previous === next) return false;
-  const defaultChanges = Object.values(entry.preselectAttributeDefaults ?? {}).some(
-    (attributeDefault) =>
-      isObject(attributeDefault) &&
-      attributeDefault.byPaymentPick !== undefined &&
-      resolvePreselectAttributeDefault(attributeDefault, previous) !==
-        resolvePreselectAttributeDefault(attributeDefault, next),
-  );
+  const defaultChanges = Object.entries(entry.preselectAttributeDefaults ?? {}).some(([key, attributeDefault]) => {
+    if (!isPickSensitiveDefault(attributeDefault)) return false;
+    const lastArrival = readLastArrivalFill(host, entry, key);
+    return (
+      resolvePreselectAttributeDefault(attributeDefault, previous, lastArrival) !==
+      resolvePreselectAttributeDefault(attributeDefault, next, lastArrival)
+    );
+  });
   // As getCallIdentifier picks it: an entry naming targetPageIdentifierAttribute never reads its alternates.
   const alternates =
     entry.targetPageIdentifierAttribute === undefined ? entry.alternateTargetPageIdentifiers : undefined;

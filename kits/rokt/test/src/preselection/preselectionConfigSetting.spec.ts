@@ -674,7 +674,7 @@ describe('parsePreselectionConfigSetting', () => {
   describe('preselectAttributeDefaults', () => {
     const DEFAULTS_ENTRY = {
       ...ENTRY,
-      attributeKeys: [...ENTRY.attributeKeys, 'placementType', 'segment', 'experience'],
+      attributeKeys: [...ENTRY.attributeKeys, 'placementType', 'segment', 'experience', 'payment_Type'],
     };
 
     it('parses a plain value and each field of a default object', () => {
@@ -754,6 +754,16 @@ describe('parsePreselectionConfigSetting', () => {
       ).toEqual({ entries: [{ accountId: ACCOUNT_ID, ...DEFAULTS_ENTRY, preselectAttributeDefaults }] });
     });
 
+    it('parses the values a default carries from the last arrival', () => {
+      const preselectAttributeDefaults = {
+        payment_Type: { value: 'visa', byLastArrival: ['visa', 'amex', 'store card'] },
+      };
+
+      expect(
+        parsePreselectionConfigSetting(ACCOUNT_ID, buildSetting([{ ...DEFAULTS_ENTRY, preselectAttributeDefaults }])),
+      ).toEqual({ entries: [{ accountId: ACCOUNT_ID, ...DEFAULTS_ENTRY, preselectAttributeDefaults }] });
+    });
+
     const pageDefault = (byPageValue: unknown, skipValues?: string[]) => ({
       segment: { value: 'r', byPageValue, ...(skipValues ? { skipValues } : {}) },
     });
@@ -816,6 +826,19 @@ describe('parsePreselectionConfigSetting', () => {
       ['a payment family the kit does not know', { placementType: { byPaymentPick: { bitcoin: 'crypto' } } }],
       ['an empty payment pick value', { placementType: { byPaymentPick: { paypal: '' } } }],
       ['a non-string payment pick value', { placementType: { byPaymentPick: { paypal: 1 } } }],
+      ['a byLastArrival that is not an array', { payment_Type: { value: 'visa', byLastArrival: 'amex' } }],
+      ['an empty byLastArrival', { payment_Type: { value: 'visa', byLastArrival: [] } }],
+      ['an empty byLastArrival value', { payment_Type: { value: 'visa', byLastArrival: [''] } }],
+      ['a non-string byLastArrival value', { payment_Type: { value: 'visa', byLastArrival: [1] } }],
+      ['byLastArrival with nothing else to fill', { payment_Type: { byLastArrival: ['amex'] } }],
+      [
+        'a skip value the default carries from the last arrival',
+        { payment_Type: { value: 'visa', byLastArrival: ['amex'], skipValues: ['AMEX'] } },
+      ],
+      [
+        'byLastArrival on a key that names no payment method',
+        { placementType: { value: 'visa', byLastArrival: ['amex'] } },
+      ],
       ['a matchPaymentFamily that is not a boolean', { placementType: { value: 'overlay', matchPaymentFamily: 'yes' } }],
       ['a matchUnsent that is not a boolean', { placementType: { value: 'overlay', matchUnsent: 'yes' } }],
       ['matchUnsent with nothing to fill', { placementType: { matchUnsent: true } }],

@@ -7,6 +7,11 @@ import {
 } from './preselectionConfig';
 import { getEntryTargetPageIdentifiers, isIdentifier } from './preselectionConfigSetting';
 import { readPreselectPaymentPick } from './preselectArrivalStorage';
+import {
+  clearPreselectLastArrivalsForPage,
+  readPreselectLastArrival,
+  recordPreselectLastArrival,
+} from './lastArrivalStorage';
 import { type PreselectDiagnosticDetails } from './diagnosticTiming';
 import {
   classifyPaymentFamily,
@@ -15,7 +20,7 @@ import {
   type PaymentFamily,
 } from '../paymentFamily';
 import { isEmpty, isObject, isString, readOwnValue } from '../utils';
-import { type PreselectHost } from './hostChecks';
+import { getUserId, type PreselectHost } from './hostChecks';
 import {
   findPreselectionConfig,
   getBlankOnlyPreselectionEntries,
@@ -232,11 +237,13 @@ export function getPreselectClientType(userAgent: string): PreselectClientType |
   return DESKTOP_OS_PATTERN.test(userAgent) ? 'DesktopWeb' : undefined;
 }
 
-// A device's skip wins over everything; otherwise the page's mapped value (window, then element), then the shopper's
-// payment pick, then the page's host, then the device, then the plain value.
+// A device's skip wins over everything; otherwise the page's mapped value (window, then element), then the value the
+// target page last sent unless the shopper's payment pick names another family (or, for a value of no known family,
+// maps to a value), then that pick, then the page's host, then the device, then the plain value.
 export function resolvePreselectAttributeDefault(
   attributeDefault: string | PreselectAttributeDefault,
   paymentPick: PaymentFamily | undefined,
+  lastArrival?: string,
 ): string | undefined {
   if (isString(attributeDefault)) {
     return attributeDefault;
@@ -258,15 +265,75 @@ export function resolvePreselectAttributeDefault(
   const byPageAttribute = attributeDefault.byPageAttribute
     ? readPageAttributeFill(attributeDefault.byPageAttribute)
     : undefined;
-  return byPageValue ?? byPageAttribute ?? byPaymentPick ?? byHostname ?? byClientType ?? attributeDefault.value;
+  const lastArrivalFamily = lastArrival === undefined ? undefined : classifyPaymentFamily(lastArrival);
+  // A carried value of no known family ('jcb', 'ach') may belong to any pick, so only a mapped pick beats it.
+  const byLastArrival =
+    lastArrival !== undefined &&
+    (paymentPick === undefined ||
+      (lastArrivalFamily === undefined ? byPaymentPick === undefined : lastArrivalFamily === paymentPick))
+      ? lastArrival
+      : undefined;
+  return (
+    byPageValue ??
+    byPageAttribute ??
+    byLastArrival ??
+    byPaymentPick ??
+    byHostname ??
+    byClientType ??
+    attributeDefault.value
+  );
 }
 
-// Read only for an entry with a default that names payment picks, so no other entry touches the tab's record.
+export function readLastArrivalFill(
+  host: PreselectHost,
+  configEntry: PreselectionConfigEntry,
+  key: string,
+): string | undefined {
+  const attributeDefault = readOwnValue(configEntry.preselectAttributeDefaults ?? {}, key);
+  const listed = isObject(attributeDefault) ? (attributeDefault as PreselectAttributeDefault).byLastArrival : undefined;
+  return listed
+    ? readPreselectLastArrival(
+        configEntry.accountId,
+        configEntry.targetPageIdentifier,
+        key,
+        listed,
+        getUserId(host.filteredUser),
+      )
+    : undefined;
+}
+
+export function recordPreselectLastArrivals(
+  configEntry: PreselectionConfigEntry,
+  attributes: Record<string, unknown>,
+  mpid: string,
+): void {
+  // Each call replaces the page's records, so a key whose carry list was removed keeps nothing from before it.
+  clearPreselectLastArrivalsForPage(configEntry.accountId, configEntry.targetPageIdentifier);
+  for (const [key, attributeDefault] of Object.entries(configEntry.preselectAttributeDefaults ?? {})) {
+    if (isString(attributeDefault) || !attributeDefault.byLastArrival) {
+      continue;
+    }
+    const sent = readValueInAnyCasing(attributes, key);
+    if (isString(sent) && attributeDefault.byLastArrival.includes(sent)) {
+      recordPreselectLastArrival(configEntry.accountId, configEntry.targetPageIdentifier, key, sent, mpid);
+    }
+  }
+}
+
+// Read only for an entry with a default the pick can change, so no other entry touches the tab's record.
 function readDefaultPaymentPick(configEntry: PreselectionConfigEntry): PaymentFamily | undefined {
   const defaults = Object.values(configEntry.preselectAttributeDefaults ?? {});
-  return defaults.some((attributeDefault) => isObject(attributeDefault) && attributeDefault.byPaymentPick)
-    ? readEntryPaymentPick(configEntry)
-    : undefined;
+  return defaults.some(isPickSensitiveDefault) ? readEntryPaymentPick(configEntry) : undefined;
+}
+
+// A carried value gives way to a pick of another family, so a default that carries one reads the pick even without
+// byPaymentPick.
+export function isPickSensitiveDefault(attributeDefault: unknown): attributeDefault is PreselectAttributeDefault {
+  return (
+    isObject(attributeDefault) &&
+    ((attributeDefault as PreselectAttributeDefault).byPaymentPick !== undefined ||
+      (attributeDefault as PreselectAttributeDefault).byLastArrival !== undefined)
+  );
 }
 
 function getHeldKeys(source: Record<string, unknown>): Set<string> {
@@ -314,7 +381,8 @@ export function getPreselectAttributeDefaults(
     ) {
       continue;
     }
-    const value = resolvePreselectAttributeDefault(defaults[key], paymentPick);
+    const lastArrival = readLastArrivalFill(host, configEntry, key);
+    const value = resolvePreselectAttributeDefault(defaults[key], paymentPick, lastArrival);
     if (value !== undefined) {
       fills[key] = value;
     }
@@ -333,6 +401,7 @@ export function skipsRememberedValues(host: PreselectHost, configEntry: Preselec
     resolvePreselectAttributeDefault(
       attributeDefault as PreselectAttributeDefault,
       readDefaultPaymentPick(configEntry),
+      readLastArrivalFill(host, configEntry, key),
     ) !== undefined
   );
 }
