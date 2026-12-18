@@ -87,7 +87,7 @@ interface IIdentitySearchPayload extends IFetchPayload {
  *    `errorReporter` so any registered IErrorReportingService can observe
  *    them (matches the pattern used by identifyRequest in identityApiClient).
  */
-export const sendSearchRequest = async (
+export const sendSearchRequest = (
     knownIdentities: UserIdentities,
     apiKey: string,
     requestBuilder: () => Omit<IIdentitySearchRequestBody, 'known_identities'>,
@@ -103,7 +103,7 @@ export const sendSearchRequest = async (
         logger.error(
             'search called without a callback function; skipping request.',
         );
-        return;
+        return Promise.resolve();
     }
 
     const safeInvoke = (result: IIdentitySearchResult): void => {
@@ -117,14 +117,14 @@ export const sendSearchRequest = async (
     };
 
     const cleanedKnownIdentities: UserIdentities = Validators.removeFalsyIdentityValues(
-        { userIdentities: knownIdentities ?? {} } as IdentityApiData,
+        { userIdentities: knownIdentities || {} } as IdentityApiData,
         logger,
     ).userIdentities;
 
     // No usable identifier -> deliver httpCode: noHttpCoverage so callers
     // waiting on the callback (e.g. to clear a loading state) don't hang.
     if (
-        !Object.values(cleanedKnownIdentities ?? {}).some(
+        !Object.values(cleanedKnownIdentities || {}).some(
             (v) => typeof v === 'string' && v.length > 0,
         )
     ) {
@@ -132,7 +132,7 @@ export const sendSearchRequest = async (
             'Identity search called with empty identifiers; skipping request.',
         );
         safeInvoke({ httpCode: HTTPCodes.noHttpCoverage });
-        return;
+        return Promise.resolve();
     }
 
     // No API key -> same: deliver noHttpCoverage rather than hanging.
@@ -141,8 +141,26 @@ export const sendSearchRequest = async (
             'search called without a workspace API key; skipping request.',
         );
         safeInvoke({ httpCode: HTTPCodes.noHttpCoverage });
-        return;
+        return Promise.resolve();
     }
+
+    const onError = (e: unknown): void => {
+        const message = getErrorMessage(e);
+        const reportMessage = 'Error sending search request: ' + message;
+        logger.error(reportMessage);
+        // Mirror the identity-route pattern in identityApiClient.ts: log to
+        // console AND push a structured report through the dispatcher so any
+        // registered IErrorReportingService (e.g. the Rokt kit's) can observe
+        // the failure.
+        if (errorReporter) {
+            errorReporter.report({
+                message: reportMessage,
+                code: ErrorCodes.IDENTITY_REQUEST,
+                severity: WSDKErrorSeverity.ERROR,
+            });
+        }
+        safeInvoke({ httpCode: HTTPCodes.noHttpCoverage });
+    };
 
     // Wrap request setup AND the network call in the try/catch so any throw
     // — from requestBuilder, JSON.stringify (e.g. circular refs), or
@@ -174,59 +192,56 @@ export const sendSearchRequest = async (
                 : new XHRUploader(searchUrl));
 
         logger.verbose('Sending search request to ' + searchUrl);
-        const response: Response = await api.upload(fetchPayload, searchUrl);
-
-        let body: IIdentitySearchResponseBody | undefined;
-
-        // FetchUploader returns a real Response with .json(); XHRUploader
-        // returns an XHR-shaped object with `responseText`. We tolerate both.
-        if (isFunction(response.json)) {
-            try {
-                body = (await response.json()) as IIdentitySearchResponseBody;
-            } catch (e) {
-                logger.verbose(
-                    'search response had no parseable JSON body.',
-                );
-            }
-        } else {
-            const xhrLike = (response as unknown) as XMLHttpRequest;
-            if (xhrLike?.responseText) {
-                try {
-                    body = JSON.parse(xhrLike.responseText) as IIdentitySearchResponseBody;
-                } catch (e) {
-                    logger.verbose(
-                        'search XHR response was not valid JSON.',
-                    );
+        return Promise.resolve(api.upload(fetchPayload, searchUrl))
+            .then((response: Response): Promise<void> => {
+                // FetchUploader returns a real Response with .json(); XHRUploader
+                // returns an XHR-shaped object with `responseText`. We tolerate both.
+                let bodyPromise: Promise<IIdentitySearchResponseBody | undefined>;
+                if (isFunction(response.json)) {
+                    bodyPromise = Promise.resolve()
+                        .then(() => response.json() as Promise<IIdentitySearchResponseBody>)
+                        .catch(() => {
+                            logger.verbose(
+                                'search response had no parseable JSON body.',
+                            );
+                            return undefined;
+                        });
+                } else {
+                    const xhrLike = (response as unknown) as XMLHttpRequest;
+                    let parsed: IIdentitySearchResponseBody | undefined;
+                    if (xhrLike && xhrLike.responseText) {
+                        try {
+                            parsed = JSON.parse(
+                                xhrLike.responseText,
+                            ) as IIdentitySearchResponseBody;
+                        } catch (e) {
+                            logger.verbose(
+                                'search XHR response was not valid JSON.',
+                            );
+                        }
+                    }
+                    bodyPromise = Promise.resolve(parsed);
                 }
-            }
-        }
 
-        if (response.status === HTTP_OK) {
-            logger.verbose('search received 200 OK.');
-        } else if (response.status === HTTP_NOT_FOUND) {
-            // 404 NOT_FOUND_ERROR is an expected steady-state outcome and is
-            // intentionally not logged as an error.
-            logger.verbose('search received 404 (no match).');
-        } else {
-            logger.verbose(
-                'search received non-success status ' + response.status,
-            );
-        }
+                return bodyPromise.then((body) => {
+                    // 404 NOT_FOUND_ERROR is an expected steady-state outcome and is
+                    // intentionally not logged as an error.
+                    const status = response.status;
+                    logger.verbose(
+                        'search received ' +
+                            (status === HTTP_OK
+                                ? '200 OK.'
+                                : status === HTTP_NOT_FOUND
+                                ? '404 (no match).'
+                                : 'non-success status ' + status),
+                    );
 
-        safeInvoke({ httpCode: response.status, body });
+                    safeInvoke({ httpCode: status, body });
+                });
+            })
+            .catch(onError);
     } catch (e) {
-        const message = getErrorMessage(e);
-        const reportMessage = 'Error sending search request: ' + message;
-        logger.error(reportMessage);
-        // Mirror the identity-route pattern in identityApiClient.ts: log to
-        // console AND push a structured report through the dispatcher so any
-        // registered IErrorReportingService (e.g. the Rokt kit's) can observe
-        // the failure.
-        errorReporter?.report({
-            message: reportMessage,
-            code: ErrorCodes.IDENTITY_REQUEST,
-            severity: WSDKErrorSeverity.ERROR,
-        });
-        safeInvoke({ httpCode: HTTPCodes.noHttpCoverage });
+        onError(e);
+        return Promise.resolve();
     }
 };

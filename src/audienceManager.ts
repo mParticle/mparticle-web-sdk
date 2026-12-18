@@ -36,7 +36,10 @@ export default class AudienceManager {
             : new XHRUploader(this.url);
     }
 
-    public async sendGetUserAudienceRequest(mpid: string, callback: (userAudiences: IAudienceMemberships) => void) {
+    public sendGetUserAudienceRequest(
+        mpid: string,
+        callback: (userAudiences: IAudienceMemberships) => void
+    ): Promise<void> {
         this.logger.verbose('Fetching user audiences from server');
 
         const fetchPayload: IFetchPayload = {
@@ -47,43 +50,55 @@ export default class AudienceManager {
         };
         const audienceURLWithMPID = `${this.url}?mpid=${encodeMPID(mpid)}`;
 
+        const handleErr = (e: unknown): void => {
+            this.logger.error(`Error retrieving audiences. ${e}`);
+        };
+
         try {
-             const userAudiencePromise: Response = await this.userAudienceAPI.upload(
-                 fetchPayload,
-                 audienceURLWithMPID
-             );
+            return Promise.resolve(
+                this.userAudienceAPI.upload(fetchPayload, audienceURLWithMPID)
+            )
+                .then((userAudiencePromise: Response): Promise<void> | void => {
+                    const status = userAudiencePromise.status;
+                    if (status >= 200 && status < 300) {
+                        this.logger.verbose(
+                            `User Audiences successfully received`
+                        );
+                        return Promise.resolve(userAudiencePromise.json()).then(
+                            (
+                                userAudienceMembershipsServerResponse: IAudienceMembershipsServerResponse
+                            ) => {
+                                const parsedUserAudienceMemberships: IAudienceMemberships = {
+                                    currentAudienceMemberships:
+                                        userAudienceMembershipsServerResponse &&
+                                        userAudienceMembershipsServerResponse.audience_memberships,
+                                };
 
-            if (
-                userAudiencePromise.status >= 200 &&
-                userAudiencePromise.status < 300
-            ) {
-                this.logger.verbose(`User Audiences successfully received`);
-
-                const userAudienceMembershipsServerResponse: IAudienceMembershipsServerResponse = await userAudiencePromise.json();
-                const parsedUserAudienceMemberships: IAudienceMemberships = {
-                    currentAudienceMemberships: userAudienceMembershipsServerResponse?.audience_memberships
-                }
-
-                try {
-                    callback(parsedUserAudienceMemberships);
-                } catch(e) {
-                    throw new Error('Error invoking callback on user audience response.');
-                }
-
-            } else if (userAudiencePromise.status === 401) {
-                throw new Error('`HTTP error status ${userAudiencePromise.status} while retrieving User Audiences - please verify your API key.`');
-            } else if (userAudiencePromise.status === 403) {
-                throw new Error('`HTTP error status ${userAudiencePromise.status} while retrieving User Audiences - please verify your workspace is enabled for audiences.`');
-            } else {
-                // In case there is an HTTP error we did not anticipate.
-                throw new Error(
-                    `Uncaught HTTP Error ${userAudiencePromise.status}.`
-                );
-            }
+                                try {
+                                    callback(parsedUserAudienceMemberships);
+                                } catch (e) {
+                                    throw new Error(
+                                        'Error invoking callback on user audience response.'
+                                    );
+                                }
+                            }
+                        );
+                    }
+                    if (status === 401 || status === 403) {
+                        throw new Error(
+                            '`HTTP error status ${userAudiencePromise.status} while retrieving User Audiences - please verify your ' +
+                                (status === 401
+                                    ? 'API key.`'
+                                    : 'workspace is enabled for audiences.`')
+                        );
+                    }
+                    // In case there is an HTTP error we did not anticipate.
+                    throw new Error(`Uncaught HTTP Error ${status}.`);
+                })
+                .catch(handleErr);
         } catch (e) {
-            this.logger.error(
-                `Error retrieving audiences. ${e}`
-            );
+            handleErr(e);
+            return Promise.resolve();
         }
     }
 }

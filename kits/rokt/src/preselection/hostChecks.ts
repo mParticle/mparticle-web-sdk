@@ -40,6 +40,9 @@ export interface PreselectHost {
   // events. Button clicks still send it.
   isLinkIntentWithheld(): boolean;
   getCurrentUser(): IMParticleUser | null | undefined;
+  // Identity callback counter at the time a bound-user pre-selection fires, so a same-MPID
+  // modify that clears core's login flag during the wait keeps the tap alive.
+  getIdentityCallCount?(): number;
   // Returns a host built from the kit's state now, for work that runs after this one was built.
   getCurrentHost(): PreselectHost;
   isTargetingDisabled(): boolean;

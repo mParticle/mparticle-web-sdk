@@ -254,6 +254,8 @@ interface CallTimeUser {
   loggedIn: boolean;
   hasIdentities: boolean;
   identityCallCount: number;
+  initGeneration: number;
+  awaitingStartupIdentify: boolean;
   logoutGeneration: number;
   loginClearedGeneration: number;
 }
@@ -320,6 +322,7 @@ interface MParticleInstance {
   _Store?: {
     getTimeOnSite?(): number | undefined;
     getTotalTimeOnSite?(): number | undefined;
+    identityCallInFlight?: boolean;
   };
   setIntegrationAttribute(moduleId: number, attrs: Record<string, unknown>): void;
 }
@@ -361,6 +364,7 @@ interface MParticleExtended {
     getCurrentUser?: () => {
       setUserAttribute?: (key: string, value: unknown) => void;
       getMPID?: () => string;
+      isLoggedIn?: () => boolean;
       getConsentState?: () => { getGDPRConsentState?: () => Record<string, { Consented?: boolean }> } | null;
     } | null;
   };
@@ -443,6 +447,44 @@ declare global {
 
 const name = 'Rokt';
 const EMAIL_IDENTITY_TYPE = 7; // mParticle IdentityType.Email
+// Matches core's IdentityType.getIdentityType allow-list so settings such as 'Unassigned' are treated as unset.
+const VALID_HASHED_EMAIL_IDENTITY_TYPES: Record<string, true> = {
+  other: true,
+  customerid: true,
+  facebook: true,
+  twitter: true,
+  google: true,
+  microsoft: true,
+  yahoo: true,
+  email: true,
+  facebookcustomaudienceid: true,
+  other2: true,
+  other3: true,
+  other4: true,
+  other5: true,
+  other6: true,
+  other7: true,
+  other8: true,
+  other9: true,
+  other10: true,
+  mobile_number: true,
+  phone_number_2: true,
+  phone_number_3: true,
+  email_sha256: true,
+  mobile_sha256: true,
+};
+
+function normalizeHashedEmailIdentityType(value?: string): string | undefined {
+  if (!isString(value) || value === '') {
+    return undefined;
+  }
+  const lower = value.toLowerCase();
+  const identityType = mp().IdentityType as { getIdentityType?: (name: string) => unknown } | undefined;
+  if (identityType && isFunction(identityType.getIdentityType)) {
+    return identityType.getIdentityType(lower) !== false ? lower : undefined;
+  }
+  return Object.prototype.hasOwnProperty.call(VALID_HASHED_EMAIL_IDENTITY_TYPES, lower) ? lower : undefined;
+}
 const moduleId = 181;
 const EVENT_NAME_SELECT_PLACEMENTS = 'selectPlacements';
 // Attributes Rokt receives that the logged selectPlacements event leaves out, so they never reach the
@@ -1099,10 +1141,17 @@ class RoktKit implements KitInterface {
   private accountId: string | null = null;
   private _preselectState: PreselectState = createPreselectState();
   private _preselectEmailInputListener?: (event: Event) => void;
-  // Tracks identity callbacks so a modify that clears core's login flag is told apart from a logout that keeps the MPID.
+  // Tracks identity callbacks so a modify that clears core's login flag is told apart from a logout that keeps the MPID,
+  // and an initial start-up identify is told apart from a separate sign-in.
   private _identityCallCount = 0;
+  private _initGeneration = 0;
   private _lastNonModifyCallCount = 0;
+  private _lastIdentifyCallCount = 0;
+  private _lastObservedIdentityCallCount = 0;
+  private _hasCoreIdentityHook = false;
+  private _lastSeenLoggedIn = false;
   private _isModifyIdentityCallInProgress = false;
+  private _isIdentifyIdentityCallInProgress = false;
   private _optOutGeneration = 0;
   private _logoutGeneration = 0;
   private _loginClearedGeneration = 0;
@@ -1312,6 +1361,7 @@ class RoktKit implements KitInterface {
       selectPlacements: (options) => this.selectPlacements(options),
       isPreselectionPrivacyAllowed: () => this.isPreselectionPrivacyAllowedNow(),
       getCurrentUser: () => this.getOwningCurrentUser() as FilteredUser | null | undefined,
+      getIdentityCallCount: () => this._identityCallCount,
       getCurrentHost: () => this.buildPreselectHost(),
       isTargetingDisabled: () => this.isTargetingDisabledNow(),
       getUserIdentities: () => this.returnUserIdentities(this.filters.filteredUser),
@@ -2542,10 +2592,16 @@ class RoktKit implements KitInterface {
 
     const kitSettings = settings as unknown as RoktKitSettings;
     const accountId = kitSettings.accountId;
+    this._initGeneration += 1;
     this._identityCallCount = 0;
     this._lastNonModifyCallCount = 0;
+    this._lastIdentifyCallCount = 0;
+    this._lastObservedIdentityCallCount = 0;
+    this._hasCoreIdentityHook = false;
+    this._lastSeenLoggedIn = false;
     this._loginClearedGeneration = 0;
     this._isModifyIdentityCallInProgress = false;
+    this._isIdentifyIdentityCallInProgress = false;
     this._needsWorkspaceSearch = false;
     this._workspaceSearchSeq += 1;
     this._userAttributesMpid = undefined;
@@ -2577,9 +2633,7 @@ class RoktKit implements KitInterface {
     this.placementEventAttributeMappingLookup = generateMappedEventAttributeLookup(placementEventAttributeMapping);
 
     // Set dynamic OTHER_IDENTITY based on server settings
-    if (kitSettings.hashedEmailUserIdentityType) {
-      this._mappedEmailSha256Key = kitSettings.hashedEmailUserIdentityType.toLowerCase();
-    }
+    this._mappedEmailSha256Key = normalizeHashedEmailIdentityType(kitSettings.hashedEmailUserIdentityType);
 
     this._workspaceIdSyncApiKey = isString(kitSettings.workspaceIdSyncApiKey)
       ? kitSettings.workspaceIdSyncApiKey
@@ -2855,12 +2909,14 @@ class RoktKit implements KitInterface {
   }
 
   public onUserIdentified(user: IMParticleUser): string {
-    // Core's setForwarderCallbacks runs onModifyComplete and then onUserIdentified for the same modify response.
-    if (this._isModifyIdentityCallInProgress) {
+    // Core's setForwarderCallbacks runs onIdentifyComplete/onModifyComplete and then onUserIdentified for the same response.
+    if (this._isModifyIdentityCallInProgress || this._isIdentifyIdentityCallInProgress) {
       this._isModifyIdentityCallInProgress = false;
+      this._isIdentifyIdentityCallInProgress = false;
     } else {
       this._identityCallCount += 1;
       this._lastNonModifyCallCount = this._identityCallCount;
+      this._lastSeenLoggedIn = this.getOwningCurrentUser()?.isLoggedIn?.() === true;
       if (!this.isUserLoggedIn(user)) {
         this._loginClearedGeneration += 1;
       }
@@ -2981,10 +3037,25 @@ class RoktKit implements KitInterface {
     });
   }
 
-  public onLoginComplete(user: IMParticleUser, _filteredIdentityRequest: unknown): string {
+  public onIdentifyComplete(user: IMParticleUser, _filteredIdentityRequest: unknown): string {
     this._isModifyIdentityCallInProgress = false;
     this._identityCallCount += 1;
     this._lastNonModifyCallCount = this._identityCallCount;
+    this._lastIdentifyCallCount = this._identityCallCount;
+    this._isIdentifyIdentityCallInProgress = true;
+    this._lastSeenLoggedIn = this.getOwningCurrentUser()?.isLoggedIn?.() === true;
+    if (!this.isUserLoggedIn(user)) {
+      this._loginClearedGeneration += 1;
+    }
+    return this.handleIdentityComplete(user, 'onIdentifyComplete');
+  }
+
+  public onLoginComplete(user: IMParticleUser, _filteredIdentityRequest: unknown): string {
+    this._isModifyIdentityCallInProgress = false;
+    this._isIdentifyIdentityCallInProgress = false;
+    this._identityCallCount += 1;
+    this._lastNonModifyCallCount = this._identityCallCount;
+    this._lastSeenLoggedIn = this.getOwningCurrentUser()?.isLoggedIn?.() === true;
     if (!this.isUserLoggedIn(user)) {
       this._loginClearedGeneration += 1;
     }
@@ -3023,6 +3094,7 @@ class RoktKit implements KitInterface {
   public onLogout(): void {
     this._logoutGeneration += 1;
     this._loginClearedGeneration += 1;
+    this._lastSeenLoggedIn = false;
     // Anonymous sessions must not carry the previous user's match forward.
     // Clear the flag explicitly here. Also clear the identities cache so a
     // re-login (possibly with the same identifiers) dispatches a fresh
@@ -3043,6 +3115,7 @@ class RoktKit implements KitInterface {
 
   public onLogoutComplete(user: IMParticleUser, _filteredIdentityRequest: unknown): string {
     this._isModifyIdentityCallInProgress = false;
+    this._isIdentifyIdentityCallInProgress = false;
     this._identityCallCount += 1;
     this._lastNonModifyCallCount = this._identityCallCount;
     this.onLogout();
@@ -3050,13 +3123,36 @@ class RoktKit implements KitInterface {
   }
 
   public onModifyComplete(user: IMParticleUser, _filteredIdentityRequest: unknown): string {
+    this._isIdentifyIdentityCallInProgress = false;
+    const nowLoggedIn = this.getOwningCurrentUser()?.isLoggedIn?.() === true;
+    const clearedByThisModify = this._lastSeenLoggedIn && !nowLoggedIn;
+    const previouslyClearedByModify = this._identityCallCount > this._lastNonModifyCallCount;
     this._identityCallCount += 1;
     this._isModifyIdentityCallInProgress = true;
-    // A modify that left the login flag set needs no exemption, so a failed call that clears it later still counts.
-    if (this.getOwningCurrentUser()?.isLoggedIn?.() === true) {
+    // Exempt a cleared login flag only when this modify (or an unbroken run of modifies) cleared it,
+    // never when an earlier failed identity call had already cleared the flag.
+    if (nowLoggedIn || (!clearedByThisModify && !previouslyClearedByModify)) {
       this._lastNonModifyCallCount = this._identityCallCount;
     }
+    this._lastSeenLoggedIn = nowLoggedIn;
     return this.handleIdentityComplete(user, 'onModifyComplete');
+  }
+
+  // Called by RoktManager after every parsed identity response, including failed responses
+  // (such as an HTTP 400 logout) that clear core's login flag without firing a forwarder callback.
+  public onIdentityComplete(isLogout?: boolean): void {
+    this._hasCoreIdentityHook = true;
+    const currentUser = this.getOwningCurrentUser() as FilteredUser | null | undefined;
+    const nowLoggedIn = currentUser?.isLoggedIn?.() === true;
+    const hasMpid = String(currentUser?.getMPID?.() ?? '') !== '';
+    if (this._identityCallCount === this._lastObservedIdentityCallCount) {
+      if ((this._lastSeenLoggedIn && !nowLoggedIn) || isLogout === true || !hasMpid) {
+        this._identityCallCount += 1;
+        this._lastNonModifyCallCount = this._identityCallCount;
+      }
+    }
+    this._lastObservedIdentityCallCount = this._identityCallCount;
+    this._lastSeenLoggedIn = nowLoggedIn;
   }
 
   private restartSkippedWorkspaceSearch(): void {
@@ -3323,28 +3419,63 @@ class RoktKit implements KitInterface {
     return attributes;
   }
 
-  private isStillCurrentUser(mpid: string, requireLogin: boolean): boolean {
+  private isStillCurrentUser(mpid: string, requireLogin: boolean, identityCallCount?: number): boolean {
     const currentUser = this.getOwningCurrentUser();
+    // Only exempt a modify-cleared login flag when core calls onIdentityComplete; older cores
+    // do not, so a failed same-MPID logout followed by a modify would otherwise look like a modify.
+    const loginClearedByModify =
+      this._hasCoreIdentityHook &&
+      typeof identityCallCount === 'number' &&
+      this._identityCallCount > identityCallCount &&
+      this._lastNonModifyCallCount <= identityCallCount;
     return (
       mpid !== '' &&
       String(this.filters?.filteredUser?.getMPID?.() ?? '') === mpid &&
       String(currentUser?.getMPID?.() ?? '') === mpid &&
-      (!requireLogin || currentUser?.isLoggedIn?.() === true)
+      (!requireLogin || loginClearedByModify || currentUser?.isLoggedIn?.() === true)
     );
   }
 
   private currentUserSnapshot(): CallTimeUser {
     const currentUser = this.getOwningCurrentUser();
+    const store = (
+      this.getOwningInstance() as unknown as
+        | {
+            _Store?: {
+              identityCallInFlight?: boolean;
+              identityCallFailed?: boolean;
+              isInitialized?: boolean;
+            };
+          }
+        | undefined
+    )?._Store;
+    const mpid = String(currentUser?.getMPID?.() ?? '');
+    const loggedIn = currentUser?.isLoggedIn?.() === true;
+    this._lastSeenLoggedIn = loggedIn;
     return {
-      mpid: String(currentUser?.getMPID?.() ?? ''),
-      loggedIn: currentUser?.isLoggedIn?.() === true,
+      mpid,
+      loggedIn,
       hasIdentities: Object.values(currentUser?.getUserIdentities?.()?.userIdentities || {}).some(
         (value) => isString(value) && value !== '',
       ),
       identityCallCount: this._identityCallCount,
+      initGeneration: this._initGeneration,
+      awaitingStartupIdentify:
+        mpid === '' &&
+        this._identityCallCount === 0 &&
+        store?.identityCallInFlight === true &&
+        store?.identityCallFailed !== true &&
+        store?.isInitialized !== true,
       logoutGeneration: this._logoutGeneration,
       loginClearedGeneration: this._loginClearedGeneration,
     };
+  }
+
+  private isLoginClearedByModifySince(callTime: CallTimeUser): boolean {
+    return (
+      this._identityCallCount > callTime.identityCallCount &&
+      this._lastNonModifyCallCount <= callTime.identityCallCount
+    );
   }
 
   // A modify response carries no login flag, so core can report the user as logged out after a modify while keeping
@@ -3352,13 +3483,15 @@ class RoktKit implements KitInterface {
   // identity call clears the flag without any kit callback, so a modify that left the flag set never takes it.
   private hasUserSnapshotChangedSince(callTime: CallTimeUser): boolean {
     const currentUser = this.getOwningCurrentUser();
-    const loginClearedByModify =
-      this._identityCallCount > callTime.identityCallCount &&
-      this._lastNonModifyCallCount <= callTime.identityCallCount;
+    const loginClearedByModify = this.isLoginClearedByModifySince(callTime);
     return (
       String(currentUser?.getMPID?.() ?? '') !== callTime.mpid ||
       (callTime.loggedIn && !loginClearedByModify && currentUser?.isLoggedIn?.() !== true)
     );
+  }
+
+  private getMappedEmailSha256Key(): string | undefined {
+    return normalizeHashedEmailIdentityType(this._mappedEmailSha256Key);
   }
 
   private hasUserChangedSince(callTime: CallTimeUser): boolean {
@@ -3403,7 +3536,7 @@ class RoktKit implements KitInterface {
   // someone else: its user had no identities and it carries no email, as when an anonymous shopper logs in, or the
   // new user holds every canonical email form it carries, as when core identifies with a passed email that differs
   // from the user's. Aliased, cased, and encrypted email forms cannot establish ownership via core's identify path,
-  // so they always drop. A logout during the wait drops the call even when the email or MPID survives the logout.
+  // so they always drop. A logout during the wait drops a logged-in call even when the email or MPID survives logout.
   private mayGoOutForNewUser(
     callTime: CallTimeUser,
     attributes: Record<string, unknown>,
@@ -3413,12 +3546,60 @@ class RoktKit implements KitInterface {
       return false;
     }
     const currentUser = this.getOwningCurrentUser();
-    if (callTime.loggedIn && currentUser?.isLoggedIn?.() !== true) {
+    const destinationIsLoggedIn = currentUser?.isLoggedIn?.() === true;
+    if (callTime.loggedIn && !destinationIsLoggedIn) {
       return false;
     }
     const identities = (currentUser?.getUserIdentities?.()?.userIdentities || {}) as Record<string, unknown>;
-    const hashedKey = this._mappedEmailSha256Key;
-    if (strictOwnership) {
+    const hashedKey = this.getMappedEmailSha256Key();
+    // Match core's precedence (canonical emailsha256 before the mapped alias) and its isValidHashedEmailIdentityType
+    // rule: when hashedKey is unset or invalid (such as 'Unassigned'), mParticle stores no mapped hashed email
+    // identity to verify emailsha256 against, so a hash-only call is refused except on an uncontradicted first user
+    // (anonymous first user or first start-up identify result with no contradicting email identity); when a raw
+    // email is also carried and matches, the call may proceed and the unverifiable emailsha256 is stripped before
+    // dispatch/logging.
+    const hashedEmail = attributes[RoktKit.EMAIL_SHA256_KEY] || (hashedKey ? attributes[hashedKey] : undefined);
+    const carried: Array<[unknown, unknown]> = [];
+    if (attributes.email) {
+      carried.push([attributes.email, identities.email]);
+    }
+    // Allow missing carried email on the first user either when the destination is anonymous with no unmatched
+    // ownership identities, or when the single identity completion since the no-MPID snapshot is the actual
+    // in-flight start-up identify (such as a start-up identify with customerid). A separate sign-in (login) or
+    // any identify started after startup failed or after the selection snapshot still requires matching carried email.
+    const isFirstIdentifyResult =
+      callTime.awaitingStartupIdentify &&
+      callTime.initGeneration === this._initGeneration &&
+      this._identityCallCount === callTime.identityCallCount + 1 &&
+      this._lastIdentifyCallCount === this._identityCallCount;
+    const hasUnmatchedIdentity = Object.keys(identities).some((key) => {
+      const v = identities[key];
+      if (!(isString(v) ? v !== '' : v !== undefined && v !== null)) {
+        return false;
+      }
+      if (key === 'email' && attributes.email) {
+        return v !== attributes.email;
+      }
+      if (hashedKey && key === hashedKey && hashedEmail) {
+        return v !== hashedEmail;
+      }
+      return true;
+    });
+    const hasUnverifiableEmailIdentity =
+      (isString(identities.email) && identities.email !== '' && !attributes.email) ||
+      (Boolean(hashedKey) &&
+        isString(identities[hashedKey!]) &&
+        identities[hashedKey!] !== '' &&
+        !hashedEmail);
+    const hasDestinationEmail =
+      (isString(identities.email) && identities.email !== '') ||
+      (Boolean(hashedKey) && isString(identities[hashedKey!]) && identities[hashedKey!] !== '');
+    const isAnonymousFirstUser = callTime.mpid === '' && !destinationIsLoggedIn && !hasUnmatchedIdentity;
+    const allowMissingEmailOnFirstUser =
+      callTime.mpid === '' &&
+      !hasUnverifiableEmailIdentity &&
+      (isFirstIdentifyResult || isAnonymousFirstUser);
+    if (strictOwnership && !(allowMissingEmailOnFirstUser && !hasDestinationEmail)) {
       for (const key of Object.keys(attributes)) {
         if (!isPreselectEmailKey(key, hashedKey)) {
           continue;
@@ -3431,12 +3612,12 @@ class RoktKit implements KitInterface {
         }
       }
     }
-    const carried: Array<[unknown, unknown]> = [];
-    if (attributes.email) {
-      carried.push([attributes.email, identities.email]);
-    }
-    if (hashedKey) {
-      if (strictOwnership) {
+    if (hashedEmail) {
+      if (!hashedKey) {
+        if (!attributes.email && !allowMissingEmailOnFirstUser) {
+          return false;
+        }
+      } else if (strictOwnership) {
         if (attributes[RoktKit.EMAIL_SHA256_KEY]) {
           carried.push([attributes[RoktKit.EMAIL_SHA256_KEY], identities[hashedKey]]);
         }
@@ -3445,19 +3626,16 @@ class RoktKit implements KitInterface {
         }
       } else {
         // Completed-placement callbacks match core's preferred-value identification precedence.
-        const hashedEmail = attributes[RoktKit.EMAIL_SHA256_KEY] || attributes[hashedKey];
-        if (hashedEmail) {
-          carried.push([hashedEmail, identities[hashedKey]]);
-        }
+        carried.push([hashedEmail, identities[hashedKey]]);
       }
     }
     if (carried.length === 0) {
-      if (attributes[RoktKit.EMAIL_SHA256_KEY]) {
-        return false;
-      }
       return !callTime.hasIdentities && !callTime.loggedIn;
     }
-    return carried.every(([value, held]) => isString(value) && value === held);
+    return carried.every(
+      ([value, held]) =>
+        isString(value) && (value === held || (allowMissingEmailOnFirstUser && (!isString(held) || held === ''))),
+    );
   }
 
   // Reports why a pre-selection call was dropped and undoes the records its fire wrote: a dropped call is not the
@@ -3537,7 +3715,9 @@ class RoktKit implements KitInterface {
     if (boundUserOption !== undefined) {
       const bound = isObject(boundUserOption) ? boundUserOption : {};
       const requireLogin = bound.requireLogin !== false;
-      if (!this.isStillCurrentUser(String(bound.mpid ?? ''), requireLogin)) {
+      const boundIdentityCallCount =
+        typeof bound.identityCallCount === 'number' ? bound.identityCallCount : callTimeUser?.identityCallCount;
+      if (!this.isStillCurrentUser(String(bound.mpid ?? ''), requireLogin, boundIdentityCallCount)) {
         return this.dropPreselect(rollback, requireLogin ? 'logged_in_dropped' : 'user_changed_dropped');
       }
     }
@@ -3613,7 +3793,14 @@ class RoktKit implements KitInterface {
 
     const attributes = (options.attributes as Record<string, unknown>) || {};
     const cachedUserAttributes = this.withoutCarryDeniedAttributes(this.userAttributes);
+    const stripUnverifiedEmailSha256 =
+      userChanged &&
+      !this.getMappedEmailSha256Key() &&
+      Object.prototype.hasOwnProperty.call(attributes, RoktKit.EMAIL_SHA256_KEY);
     const placementAttributes: Record<string, unknown> = { ...cachedUserAttributes, ...attributes };
+    if (stripUnverifiedEmailSha256) {
+      delete placementAttributes[RoktKit.EMAIL_SHA256_KEY];
+    }
     const timeOnSite = options.preselect === true ? this.readTimeOnSite() : undefined;
     if (timeOnSite) {
       // Merged before the workspace's attribute filter, as core's values are on a page's own call, so the filter treats
@@ -3755,6 +3942,16 @@ class RoktKit implements KitInterface {
     if (options.preselect === true) {
       fillSessionEmail(firedEntry, selectPlacementsAttributes, sessionAttributes);
     }
+    if (userChanged && !this.getMappedEmailSha256Key()) {
+      if (
+        !stripUnverifiedEmailSha256 &&
+        Object.prototype.hasOwnProperty.call(cachedUserAttributes, RoktKit.EMAIL_SHA256_KEY)
+      ) {
+        selectPlacementsAttributes[RoktKit.EMAIL_SHA256_KEY] = cachedUserAttributes[RoktKit.EMAIL_SHA256_KEY];
+      } else {
+        delete selectPlacementsAttributes[RoktKit.EMAIL_SHA256_KEY];
+      }
+    }
     // The key can also arrive through partner, user or session attributes, which the kit's own value no longer
     // overwrites under the flag.
     if (this.isDeviceIdDisabled()) {
@@ -3775,7 +3972,7 @@ class RoktKit implements KitInterface {
       options.preselect === true &&
       isString(trigger) &&
       (trigger.indexOf('intent_') === 0 || trigger.indexOf('pageview_cart|') === 0) &&
-      !hasPreselectEmail(selectPlacementsAttributes, this._mappedEmailSha256Key)
+      !hasPreselectEmail(selectPlacementsAttributes, this.getMappedEmailSha256Key())
     ) {
       return this.dropPreselect(rollback, 'no_strict_email', { cause: 'lost_before_dispatch' });
     }
@@ -3843,10 +4040,18 @@ class RoktKit implements KitInterface {
         : undefined) ?? this._initManager;
     const dispatchRoktGen =
       (this.getOwningRoktManager() as ({ _s?: { initGeneration?: number } } & RoktManager) | undefined)?._s?.initGeneration ?? this._initRoktGen;
-    const dispatchUser =
-      callTimeUser?.loggedIn && !userChanged && !snapshot.loggedIn
-        ? { ...snapshot, loggedIn: true, identityCallCount: callTimeUser.identityCallCount }
+    const dispatchSnapshot =
+      callTimeUser && (!callTimeUser.awaitingStartupIdentify || callTimeUser.initGeneration !== snapshot.initGeneration)
+        ? { ...snapshot, awaitingStartupIdentify: false }
         : snapshot;
+    const dispatchUser =
+      callTimeUser?.loggedIn &&
+      !userChanged &&
+      !dispatchSnapshot.loggedIn &&
+      dispatchSnapshot.mpid === callTimeUser.mpid &&
+      this.isLoginClearedByModifySince(callTimeUser)
+        ? { ...dispatchSnapshot, loggedIn: true, identityCallCount: callTimeUser.identityCallCount }
+        : dispatchSnapshot;
     const selection = this.launcher!.selectPlacements(selectPlacementsOptions);
 
     const isPreselect = options.preselect === true;
@@ -3856,11 +4061,6 @@ class RoktKit implements KitInterface {
       if (isPreselect) {
         return;
       }
-      // Core files the event under whoever is current once the selection resolves, which can be a user an identity
-      // call put in place after dispatch. The event's attributes were built for the dispatch user: its MPID, its
-      // identities and its cached attributes. So it goes to a new user only when the dispatch user was anonymous,
-      // not logged in and with no identities, as when an anonymous shopper logs in. A new user who holds the call's
-      // email is not enough, unlike for a call that waited: the rest of the attributes would still be another user's.
       if (
         !this.isOwningInitCurrent(dispatchStore, dispatchManager, dispatchRoktGen) ||
         !this.isPlacementConsentAllowed() ||
@@ -3868,17 +4068,77 @@ class RoktKit implements KitInterface {
       ) {
         return;
       }
+      // Core files the event under whoever is current once the selection resolves, which can be a user an identity
+      // call put in place after dispatch. Allow logging only when the new user holds every email the call carried
+      // (or when the dispatch user was anonymous and the call carried no email), and strip the old user's cached
+      // profile attributes and identities while swapping in the new user's mpid and identities.
       if (this.hasUserChangedSince(dispatchUser)) {
-        if (dispatchUser.loggedIn || dispatchUser.hasIdentities) {
+        const mergedEventEmailSource = {
+          ...attributes,
+          ...(isObject(sessionAttributes) ? (sessionAttributes as Record<string, unknown>) : {}),
+        };
+        const hashedKey = this.getMappedEmailSha256Key();
+        const attributesCarryEmail = Boolean(
+          attributes.email ||
+            attributes[RoktKit.EMAIL_SHA256_KEY] ||
+            (hashedKey ? attributes[hashedKey] : undefined),
+        );
+        if (
+          (attributesCarryEmail && !this.mayGoOutForNewUser(dispatchUser, attributes)) ||
+          !this.mayGoOutForNewUser(dispatchUser, mergedEventEmailSource)
+        ) {
           this.loggingService?.log({
             message: 'Rokt Kit: Skipped the selectPlacements event because its user changed before the selection resolved',
             code: 'SELECT_PLACEMENTS_EVENT_USER_CHANGED',
           });
           return;
         }
-        if (dispatchUser.logoutGeneration !== this._logoutGeneration) {
-          return;
+        const currentUser = this.getOwningCurrentUser() as FilteredUser | null | undefined;
+        const currentMpid = currentUser?.getMPID?.() ?? null;
+        const newFilteredUser = this.filters?.filteredUser || null;
+        const newFilteredIdentities =
+          newFilteredUser && String(newFilteredUser.getMPID?.() ?? '') === String(currentMpid ?? '')
+            ? (this.returnUserIdentities(newFilteredUser) as Record<string, unknown>)
+            : {};
+        const eventAttributes: Record<string, unknown> = { ...selectPlacementsAttributes };
+        delete eventAttributes[USER_IDENTIFIED_IN_WORKSPACE_KEY];
+        if (!this.getMappedEmailSha256Key()) {
+          delete eventAttributes[RoktKit.EMAIL_SHA256_KEY];
         }
+        const sessionAttrObj = isObject(sessionAttributes) ? (sessionAttributes as Record<string, unknown>) : {};
+        const oldCachedKeys = Object.keys(cachedUserAttributes);
+        for (let i = 0; i < oldCachedKeys.length; i++) {
+          const key = oldCachedKeys[i];
+          if (
+            !Object.prototype.hasOwnProperty.call(attributes, key) &&
+            !Object.prototype.hasOwnProperty.call(sessionAttrObj, key)
+          ) {
+            delete eventAttributes[key];
+          }
+        }
+        const oldIdentityKeys = Object.keys(filteredUserIdentities as Record<string, unknown>);
+        for (let i = 0; i < oldIdentityKeys.length; i++) {
+          const key = oldIdentityKeys[i];
+          const passedAndKept =
+            Object.prototype.hasOwnProperty.call(attributes, key) &&
+            Object.prototype.hasOwnProperty.call(partnerAttributes, key);
+          if (!passedAndKept && !Object.prototype.hasOwnProperty.call(sessionAttrObj, key)) {
+            delete eventAttributes[key];
+          }
+        }
+        const newIdentityKeys = Object.keys(newFilteredIdentities);
+        for (let i = 0; i < newIdentityKeys.length; i++) {
+          const key = newIdentityKeys[i];
+          const passedAndKept =
+            Object.prototype.hasOwnProperty.call(attributes, key) &&
+            Object.prototype.hasOwnProperty.call(partnerAttributes, key);
+          if (!passedAndKept && !Object.prototype.hasOwnProperty.call(sessionAttrObj, key)) {
+            eventAttributes[key] = newFilteredIdentities[key];
+          }
+        }
+        eventAttributes.mpid = currentMpid ?? (newFilteredUser ? newFilteredUser.getMPID() : null);
+        this.logSelectPlacementsEvent(eventAttributes);
+        return;
       }
       this.logSelectPlacementsEvent(selectPlacementsAttributes);
     };

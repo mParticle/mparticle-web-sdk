@@ -87,7 +87,7 @@ function validIdentities(identities: IAudienceCandidateIdentity[]): boolean {
 }
 
 /** Requests candidate audiences independently of getUserAudiences and the current user's MPID. */
-export async function getAudienceCandidates(
+export function getAudienceCandidates(
     instance: CandidatesInstance,
     options: IAudienceCandidatesOptions,
     callback: AudienceCandidatesCallback
@@ -96,11 +96,26 @@ export async function getAudienceCandidates(
         if (instance.Logger) {
             instance.Logger.error('getAudienceCandidates requires a callback.');
         }
-        return;
+        return Promise.resolve();
     }
 
     const store = instance._Store;
     const manager = typeof window !== 'undefined' && window.mParticle;
+    const netErr = (): IAudienceCandidatesResult => ({
+        httpCode: 0,
+        error: 'network_error',
+    });
+    const invokeCb = (res: IAudienceCandidatesResult): void => {
+        try {
+            callback(res);
+        } catch (e) {
+            if (instance.Logger) {
+                instance.Logger.error(
+                    'Error invoking audience candidates callback.'
+                );
+            }
+        }
+    };
     let result: IAudienceCandidatesResult | Promise<IAudienceCandidatesResult>;
     let stateError: () => AudienceCandidatesError | undefined;
     try {
@@ -199,22 +214,22 @@ export async function getAudienceCandidates(
                 });
             }
         }
-        result = await result;
-        const rejection = stateError && stateError();
-        if (rejection) {
-            result = { httpCode: 0, error: rejection };
-        }
+        return Promise.resolve(result)
+            .catch(netErr)
+            .then((resolved) => {
+                let finalResult = resolved;
+                try {
+                    const rejection = stateError && stateError();
+                    if (rejection) {
+                        finalResult = { httpCode: 0, error: rejection };
+                    }
+                } catch (e) {
+                    finalResult = netErr();
+                }
+                invokeCb(finalResult);
+            });
     } catch (e) {
-        result = { httpCode: 0, error: 'network_error' };
         // Setup can fail before awaiting a request; callbacks must still be asynchronous.
-        await null;
-    }
-
-    try {
-        callback(result);
-    } catch (e) {
-        if (instance.Logger) {
-            instance.Logger.error('Error invoking audience candidates callback.');
-        }
+        return Promise.resolve().then(() => invokeCb(netErr()));
     }
 }

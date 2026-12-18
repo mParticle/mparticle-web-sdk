@@ -23,24 +23,27 @@ export abstract class AsyncUploader {
 }
 
 export class FetchUploader extends AsyncUploader {
-    public async upload(
+    public upload(
         fetchPayload: IFetchPayload,
         _url?: string
     ): Promise<Response> {
         const url = _url || this.url;
-        return await fetch(url, fetchPayload);
+        try {
+            return Promise.resolve(fetch(url, fetchPayload));
+        } catch (e) {
+            return Promise.reject(e);
+        }
     }
 }
 
 export class XHRUploader extends AsyncUploader {
-    public async upload(fetchPayload: IFetchPayload): Promise<Response> {
-        const response: Response = await this.makeRequest(
+    public upload(fetchPayload: IFetchPayload): Promise<Response> {
+        return this.makeRequest(
             this.url,
             fetchPayload.body,
             fetchPayload.method as HTTPMethod,
             fetchPayload.headers
         );
-        return response;
     }
 
     // XHR Ready States
@@ -52,14 +55,14 @@ export class XHRUploader extends AsyncUploader {
     // 4   DONE    The operation is complete.
 
     // https://go.mparticle.com/work/SQDSDKS-6736
-    private async makeRequest(
+    private makeRequest(
         url: string,
         data: string,
         method: HTTPMethod = 'post',
         headers: Record<string, string> = {}
     ): Promise<Response> {
-        const xhr: XMLHttpRequest = new XMLHttpRequest();
         return new Promise((resolve, reject) => {
+            const xhr: XMLHttpRequest = new XMLHttpRequest();
             xhr.onreadystatechange = () => {
                 if (xhr.readyState !== 4) return;
 

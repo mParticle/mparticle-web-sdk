@@ -1903,7 +1903,7 @@ describe('Rokt Forwarder', () => {
             });
           },
         },
-        ...['onUserIdentified', 'onLoginComplete', 'onLogoutComplete', 'onModifyComplete'].map((callback) => ({
+        ...['onUserIdentified', 'onIdentifyComplete', 'onLoginComplete', 'onLogoutComplete', 'onModifyComplete'].map((callback) => ({
           source: callback,
           carry: async (attributes: Record<string, unknown>) => {
             (window as any).mParticle.forwarder[callback](
@@ -2068,6 +2068,7 @@ describe('Rokt Forwarder', () => {
         const user = makeUser(mpid, userIdentities, attributes);
         (window as any).mParticle.forwarder.onModifyComplete(user, { userIdentities });
         (window as any).mParticle.forwarder.onUserIdentified(user);
+        (window as any).mParticle.forwarder.onIdentityComplete(false);
       };
 
       const logout = (
@@ -2228,6 +2229,338 @@ describe('Rokt Forwarder', () => {
         expect((window as any).Rokt.selectPlacementsOptions.attributes).toEqual(
           expect.objectContaining({ mpid: 'B', emailsha256: 'sha256-B', customerid: 'cust-B' }),
         );
+      });
+
+      it('allows matching raw email when hashedEmailUserIdentityType is unset and strips the unverified emailsha256', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        kit._mappedEmailSha256Key = undefined;
+        const selection = kit.selectPlacements({
+          identifier: 'test-placement',
+          attributes: { email: 'b@example.com', emailsha256: 'sha256-A' },
+        });
+        identify('B', true, { email: 'b@example.com', customerid: 'cust-B' });
+        finishSearch();
+        await selection;
+
+        expect((window as any).Rokt.selectPlacementsOptions.attributes).toEqual(
+          expect.objectContaining({ mpid: 'B', email: 'b@example.com', customerid: 'cust-B' }),
+        );
+        expect((window as any).Rokt.selectPlacementsOptions.attributes).not.toHaveProperty('emailsha256');
+        expect(kit.userAttributes).not.toHaveProperty('emailsha256');
+      });
+
+      it('allows matching raw email when hashedEmailUserIdentityType is unset and strips the unverified emailsha256 even when cached by a prior call', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        kit._mappedEmailSha256Key = undefined;
+        kit.userAttributes = { emailsha256: 'sha256-stale-cache', tier: 'gold' };
+        const selection = kit.selectPlacements({
+          identifier: 'test-placement',
+          attributes: { email: 'b@example.com', emailsha256: 'sha256-A' },
+        });
+        identify('B', true, { email: 'b@example.com', customerid: 'cust-B' }, { emailsha256: 'sha256-stale-cache' });
+        finishSearch();
+        await selection;
+
+        expect((window as any).Rokt.selectPlacementsOptions.attributes).toEqual(
+          expect.objectContaining({ mpid: 'B', email: 'b@example.com', customerid: 'cust-B' }),
+        );
+        expect((window as any).Rokt.selectPlacementsOptions.attributes).not.toHaveProperty('emailsha256');
+        expect(kit.userAttributes).not.toHaveProperty('emailsha256');
+      });
+
+      it('allows hash-only waiting call on first start-up identify with customerid when hashedEmailUserIdentityType is unset and strips emailsha256 even if cached', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const originalGetInstance = (window as any).mParticle.getInstance;
+        kit._mappedEmailSha256Key = undefined;
+        coreUser = { mpid: '', loggedIn: false, identities: {} };
+        kit._identityCallCount = 0;
+        kit._lastNonModifyCallCount = 0;
+        kit._lastIdentifyCallCount = 0;
+        kit._lastObservedIdentityCallCount = 0;
+        kit._lastSeenLoggedIn = false;
+        const startupStore = { identityCallInFlight: true, identityCallFailed: false, isInitialized: false };
+        (window as any).mParticle.getInstance = () => ({ _Store: startupStore });
+        try {
+          kit.userAttributes = { emailsha256: 'sha256-prior-cache' };
+          const selection = kit.selectPlacements({
+            identifier: 'test-placement',
+            attributes: { emailsha256: 'sha256-first', firstname: 'first-visit' },
+          });
+          coreUser = { mpid: 'startup-mpid', loggedIn: true, identities: { customerid: 'cust-1' } };
+          const user = makeUser('startup-mpid', { customerid: 'cust-1' }, { emailsha256: 'sha256-prior-cache' });
+          kit.onIdentifyComplete(user, { userIdentities: { customerid: 'cust-1' } });
+          kit.onUserIdentified(user);
+          finishSearch();
+          await selection;
+
+          expect((window as any).Rokt.selectPlacementsOptions.attributes).toEqual(
+            expect.objectContaining({ mpid: 'startup-mpid', customerid: 'cust-1', firstname: 'first-visit' }),
+          );
+          expect((window as any).Rokt.selectPlacementsOptions.attributes).not.toHaveProperty('emailsha256');
+          expect(kit.userAttributes).not.toHaveProperty('emailsha256');
+        } finally {
+          (window as any).mParticle.getInstance = originalGetInstance;
+        }
+      });
+
+      it('drops a waiting guest call after startup failed without an MPID when a later customer-ID-only identify selects a signed-in profile', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const originalGetInstance = (window as any).mParticle.getInstance;
+        const logSpy = vi.spyOn(kit.loggingService, 'log');
+        coreUser = { mpid: '', loggedIn: false, identities: {} };
+        kit._identityCallCount = 0;
+        kit._lastNonModifyCallCount = 0;
+        kit._lastIdentifyCallCount = 0;
+        kit._lastObservedIdentityCallCount = 0;
+        kit._lastSeenLoggedIn = false;
+        const failedStartupStore = { identityCallInFlight: false, identityCallFailed: true, isInitialized: false };
+        (window as any).mParticle.getInstance = () => ({ _Store: failedStartupStore });
+        try {
+          kit.onIdentityComplete(false);
+          const selection = kit.selectPlacements({
+            identifier: 'test-placement',
+            attributes: { email: 'guest@example.com', firstname: 'guest' },
+          });
+          coreUser = { mpid: 'signed-in-mpid', loggedIn: true, identities: { customerid: 'cust-B' } };
+          const user = makeUser('signed-in-mpid', { customerid: 'cust-B' });
+          kit.onIdentifyComplete(user, { userIdentities: { customerid: 'cust-B' } });
+          kit.onUserIdentified(user);
+          finishSearch();
+
+          expect(await selection).toBeUndefined();
+          expect((window as any).Rokt.selectPlacementsCalled).toBeFalsy();
+          expect(logSpy).toHaveBeenCalledWith(expect.objectContaining({ code: 'SELECT_PLACEMENTS_USER_CHANGED' }));
+        } finally {
+          (window as any).mParticle.getInstance = originalGetInstance;
+          logSpy.mockRestore();
+        }
+      });
+
+      it('preserves the replacement shopper cached emailsha256 when a waiting call passes with matching raw email and no hash', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        kit._mappedEmailSha256Key = undefined;
+        const selection = kit.selectPlacements({
+          identifier: 'test-placement',
+          attributes: { email: 'b@example.com' },
+        });
+        identify('B', true, { email: 'b@example.com', customerid: 'cust-B' }, { emailsha256: 'sha256-B-cached' });
+        finishSearch();
+        await selection;
+
+        expect((window as any).Rokt.selectPlacementsOptions.attributes).toEqual(
+          expect.objectContaining({
+            mpid: 'B',
+            email: 'b@example.com',
+            customerid: 'cust-B',
+            emailsha256: 'sha256-B-cached',
+          }),
+        );
+        expect(kit.userAttributes).toEqual(expect.objectContaining({ emailsha256: 'sha256-B-cached' }));
+      });
+
+      it('drops a raw-email waiting call started without an MPID when an anonymous replacement holds an unmatched mapped hash', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        kit._mappedEmailSha256Key = 'other';
+        coreUser = { mpid: '', loggedIn: false, identities: {} };
+        const selection = kit.selectPlacements({
+          identifier: 'test-placement',
+          attributes: { email: 'guest-a@example.com', firstname: 'guest-a' },
+        });
+        identify('B', false, { other: 'sha256-shopper-B' });
+        finishSearch();
+
+        expect(await selection).toBeUndefined();
+        expect((window as any).Rokt.selectPlacementsCalled).toBeFalsy();
+      });
+
+      it('allows matching raw email when hashedEmailUserIdentityType is Unassigned and strips the unverified emailsha256', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        await kit.init(
+          { accountId: '123456', hashedEmailUserIdentityType: 'Unassigned' },
+          reportService.cb,
+          true,
+          null,
+          {},
+        );
+        expect(kit._mappedEmailSha256Key).toBeUndefined();
+        kit.filters.filteredUser = makeUser(
+          'A',
+          { email: 'a@example.com', customerid: 'cust-A' },
+          { tier: 'gold-A' },
+        );
+        kit._workspaceSearchInFlightPromise = new Promise<void>((resolve) => {
+          finishSearch = resolve;
+        });
+        const selection = kit.selectPlacements({
+          identifier: 'test-placement',
+          attributes: { email: 'b@example.com', emailsha256: 'sha256-A' },
+        });
+        identify('B', true, { email: 'b@example.com', customerid: 'cust-B' });
+        finishSearch();
+        await selection;
+
+        expect((window as any).Rokt.selectPlacementsOptions.attributes).toEqual(
+          expect.objectContaining({ mpid: 'B', email: 'b@example.com', customerid: 'cust-B' }),
+        );
+        expect((window as any).Rokt.selectPlacementsOptions.attributes).not.toHaveProperty('emailsha256');
+        expect(kit.userAttributes).not.toHaveProperty('emailsha256');
+      });
+
+      it('drops a raw-email waiting call started without an MPID when a customer-ID-only login completes', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        coreUser = { mpid: '', loggedIn: false, identities: {} };
+        const selection = kit.selectPlacements({
+          identifier: 'test-placement',
+          attributes: { email: 'guest@example.com', firstname: 'guest' },
+        });
+        identify('B', true, { customerid: 'cust-B' });
+        finishSearch();
+
+        expect(await selection).toBeUndefined();
+        expect((window as any).Rokt.selectPlacementsCalled).toBeFalsy();
+      });
+
+      it('drops a mapped hashed-email waiting call started without an MPID when a customer-ID-only login completes', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        kit._mappedEmailSha256Key = 'other';
+        coreUser = { mpid: '', loggedIn: false, identities: {} };
+        const selection = kit.selectPlacements({
+          identifier: 'test-placement',
+          attributes: { emailsha256: 'sha256-guest', firstname: 'guest' },
+        });
+        identify('B', true, { customerid: 'cust-B' });
+        finishSearch();
+
+        expect(await selection).toBeUndefined();
+        expect((window as any).Rokt.selectPlacementsCalled).toBeFalsy();
+      });
+
+      it('allows a waiting call started without an MPID when a signed-in replacement matches its carried raw and hashed email', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        kit._mappedEmailSha256Key = 'other';
+        coreUser = { mpid: '', loggedIn: false, identities: {} };
+        const selection = kit.selectPlacements({
+          identifier: 'test-placement',
+          attributes: { email: 'b@example.com', emailsha256: 'sha256-B', firstname: 'signed-in' },
+        });
+        identify('B', true, { email: 'b@example.com', other: 'sha256-B', customerid: 'cust-B' });
+        finishSearch();
+        await selection;
+
+        expect((window as any).Rokt.selectPlacementsCalled).toBe(true);
+        expect((window as any).Rokt.selectPlacementsOptions.attributes).toEqual(
+          expect.objectContaining({
+            mpid: 'B',
+            email: 'b@example.com',
+            emailsha256: 'sha256-B',
+            customerid: 'cust-B',
+          }),
+        );
+      });
+
+      it('drops a hash-only waiting call on user change when hashedEmailUserIdentityType is unset', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        kit._mappedEmailSha256Key = undefined;
+        coreUser = { mpid: 'anon', loggedIn: false, identities: {} };
+        const selection = kit.selectPlacements({
+          identifier: 'test-placement',
+          attributes: { emailsha256: 'sha256-A' },
+        });
+        identify('B', true, { email: 'b@example.com', customerid: 'cust-B' });
+        finishSearch();
+
+        expect(await selection).toBeUndefined();
+        expect((window as any).Rokt.selectPlacementsCalled).toBeFalsy();
+      });
+
+      it('drops a waiting call when canonical emailsha256 and the mapped alias conflict', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        kit._mappedEmailSha256Key = 'other';
+        const selection = kit.selectPlacements({
+          identifier: 'test-placement',
+          attributes: { emailsha256: 'sha256-B', other: 'sha256-A' },
+        });
+        identify('B', true, { other: 'sha256-B', customerid: 'cust-B' });
+        finishSearch();
+
+        expect(await selection).toBeUndefined();
+        expect((window as any).Rokt.selectPlacementsCalled).toBeFalsy();
+      });
+
+      it('drops a logged-in waiting call after an in-flight logout even when the email survives logout', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const originalGetInstance = (window as any).mParticle.getInstance;
+        const inFlightStore = { identityCallInFlight: true };
+        (window as any).mParticle.getInstance = () => ({ _Store: inFlightStore });
+        try {
+          const selection = kit.selectPlacements({
+            identifier: 'test-placement',
+            attributes: { email: 'a@example.com', firstname: 'call-for-A' },
+          });
+          logout('A', { email: 'a@example.com' });
+          finishSearch();
+
+          expect(await selection).toBeUndefined();
+          expect((window as any).Rokt.selectPlacementsCalled).toBeFalsy();
+        } finally {
+          (window as any).mParticle.getInstance = originalGetInstance;
+        }
+      });
+
+      it('drops an identified shopper call without email when an in-flight identity request switches users', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const logSpy = vi.spyOn(kit.loggingService, 'log');
+        const originalGetInstance = (window as any).mParticle.getInstance;
+        const inFlightStore = { identityCallInFlight: true };
+        (window as any).mParticle.getInstance = () => ({ _Store: inFlightStore });
+        try {
+          const selection = kit.selectPlacements({
+            identifier: 'test-placement',
+            attributes: { firstname: 'call-for-A' },
+          });
+          identify('B', true, { email: 'b@example.com', customerid: 'cust-B' }, { tier: 'gold-B' });
+          finishSearch();
+
+          expect(await selection).toBeUndefined();
+          expect((window as any).Rokt.selectPlacementsCalled).toBeFalsy();
+          expect(logSpy).toHaveBeenCalledWith(expect.objectContaining({ code: 'SELECT_PLACEMENTS_USER_CHANGED' }));
+        } finally {
+          (window as any).mParticle.getInstance = originalGetInstance;
+          logSpy.mockRestore();
+        }
+      });
+
+      it('allows an identified shopper call carrying the replacement email during an in-flight identity switch', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const logSpy = vi.spyOn(kit.loggingService, 'log');
+        const originalGetInstance = (window as any).mParticle.getInstance;
+        const inFlightStore = { identityCallInFlight: true };
+        (window as any).mParticle.getInstance = () => ({ _Store: inFlightStore });
+        try {
+          const selection = kit.selectPlacements({
+            identifier: 'test-placement',
+            attributes: { email: 'b@example.com', firstname: 'call-for-B' },
+          });
+          identify('B', true, { email: 'b@example.com', customerid: 'cust-B' }, { tier: 'gold-B' });
+          kit.userIdentifiedInWorkspace = true;
+          finishSearch();
+          await selection;
+
+          expect((window as any).Rokt.selectPlacementsOptions.attributes).toEqual(
+            expect.objectContaining({
+              mpid: 'B',
+              email: 'b@example.com',
+              customerid: 'cust-B',
+              tier: 'gold-B',
+              firstname: 'call-for-B',
+            }),
+          );
+          expect((window as any).Rokt.selectPlacementsOptions.attributes).not.toHaveProperty('userIdentifiedInWorkspace');
+          expect(logSpy).not.toHaveBeenCalledWith(expect.objectContaining({ code: 'SELECT_PLACEMENTS_USER_CHANGED' }));
+        } finally {
+          (window as any).mParticle.getInstance = originalGetInstance;
+          logSpy.mockRestore();
+        }
       });
 
       it('drops the call of a profile that holds an email but is not logged in when another user replaces it', async () => {
@@ -2410,6 +2743,120 @@ describe('Rokt Forwarder', () => {
         expect((window as any).Rokt.selectPlacementsCalled).toBeFalsy();
         expect(logSpy).toHaveBeenCalledWith(expect.objectContaining({ code: 'SELECT_PLACEMENTS_USER_CHANGED' }));
         logSpy.mockRestore();
+      });
+
+      it('keeps the same-MPID modify exemption when a subsequent transport failure leaves login unchanged', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const selection = callForA();
+        modify('A', { email: 'a@example.com', customerid: 'cust-A' }, { tier: 'gold-A' });
+        // Non-logout transport failure leaves coreUser.loggedIn false without firing a forwarder callback.
+        kit.onIdentityComplete(false);
+        finishSearch();
+        await selection;
+
+        expect((window as any).Rokt.selectPlacementsCalled).toBe(true);
+        expect((window as any).Rokt.selectPlacementsOptions.attributes).toEqual(
+          expect.objectContaining({ mpid: 'A', email: 'a@example.com' }),
+        );
+      });
+
+      it('drops the call when a failed logout follows a same-MPID modify that already cleared login', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const logSpy = vi.spyOn(kit.loggingService, 'log');
+        const selection = callForA();
+        modify('A', { email: 'a@example.com', customerid: 'cust-A' }, { tier: 'gold-A' });
+        // Failed logout after modify already cleared login notifies onIdentityComplete(true) without onLogoutComplete.
+        kit.onIdentityComplete(true);
+        finishSearch();
+
+        expect(await selection).toBeUndefined();
+        expect((window as any).Rokt.selectPlacementsCalled).toBeFalsy();
+        expect(logSpy).toHaveBeenCalledWith(expect.objectContaining({ code: 'SELECT_PLACEMENTS_USER_CHANGED' }));
+        logSpy.mockRestore();
+      });
+
+      it('drops the call when a failed logout clears the login flag and a modify succeeds afterwards during the wait', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const logSpy = vi.spyOn(kit.loggingService, 'log');
+        const selection = callForA();
+        // Failed logout clears core's login flag and calls onIdentityComplete without onLogoutComplete.
+        coreUser = { ...coreUser, loggedIn: false };
+        kit.onIdentityComplete();
+        modify('A', { email: 'a@example.com', customerid: 'cust-A' }, { tier: 'gold-A' });
+        finishSearch();
+
+        expect(await selection).toBeUndefined();
+        expect((window as any).Rokt.selectPlacementsCalled).toBeFalsy();
+        expect(logSpy).toHaveBeenCalledWith(expect.objectContaining({ code: 'SELECT_PLACEMENTS_USER_CHANGED' }));
+        logSpy.mockRestore();
+      });
+
+      it('keeps a logged-in bound-user preselect tap when a same-MPID modify clears the login flag during the wait', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const selection = kit.selectPlacements({
+          identifier: 'test-placement',
+          preselect: true,
+          preselectBoundUser: { mpid: 'A', requireLogin: true, identityCallCount: kit._identityCallCount },
+          attributes: { email: 'a@example.com' },
+        });
+        modify('A', { email: 'a@example.com', customerid: 'cust-A' }, { tier: 'gold-A' });
+        finishSearch();
+        await selection;
+
+        expect((window as any).Rokt.selectPlacementsCalled).toBe(true);
+        expect((window as any).Rokt.selectPlacementsOptions.attributes).toEqual(
+          expect.objectContaining({ mpid: 'A', email: 'a@example.com' }),
+        );
+      });
+
+      it('drops a logged-in bound-user preselect tap on same-MPID logout or MPID change during the wait', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const sameMpidLogout = kit.selectPlacements({
+          identifier: 'test-placement',
+          preselect: true,
+          preselectBoundUser: { mpid: 'A', requireLogin: true, identityCallCount: kit._identityCallCount },
+          attributes: { email: 'a@example.com' },
+        });
+        logout('A', { email: 'a@example.com' }, { tier: 'gold-A' });
+        finishSearch();
+
+        expect(await sameMpidLogout).toBeUndefined();
+        expect((window as any).Rokt.selectPlacementsCalled).toBeFalsy();
+
+        coreUser = { mpid: 'A', loggedIn: true, identities: { email: 'a@example.com' } };
+        kit._workspaceSearchInFlightPromise = new Promise<void>((resolve) => {
+          finishSearch = resolve;
+        });
+        const mpidSwitch = kit.selectPlacements({
+          identifier: 'test-placement',
+          preselect: true,
+          preselectBoundUser: { mpid: 'A', requireLogin: true, identityCallCount: kit._identityCallCount },
+          attributes: { email: 'a@example.com' },
+        });
+        identify('B', true, { email: 'b@example.com', customerid: 'cust-B' });
+        finishSearch();
+
+        expect(await mpidSwitch).toBeUndefined();
+        expect((window as any).Rokt.selectPlacementsCalled).toBeFalsy();
+      });
+
+      it('drops a logged-in bound-user preselect tap after failed same-MPID logout and modify when core does not call onIdentityComplete', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const selection = kit.selectPlacements({
+          identifier: 'test-placement',
+          preselect: true,
+          preselectBoundUser: { mpid: 'A', requireLogin: true, identityCallCount: kit._identityCallCount },
+          attributes: { email: 'a@example.com' },
+        });
+        // Older core clears login on failed same-MPID logout without calling onLogoutComplete or onIdentityComplete.
+        coreUser = { ...coreUser, loggedIn: false };
+        const modifiedUser = makeUser('A', { email: 'a@example.com', customerid: 'cust-A' }, { tier: 'gold-A' });
+        kit.onModifyComplete(modifiedUser, { userIdentities: { email: 'a@example.com', customerid: 'cust-A' } });
+        kit.onUserIdentified(modifiedUser);
+        finishSearch();
+
+        expect(await selection).toBeUndefined();
+        expect((window as any).Rokt.selectPlacementsCalled).toBeFalsy();
       });
 
       it('drops the call when another logged-in user is identified while the launcher is recreated', async () => {
@@ -2730,7 +3177,37 @@ describe('Rokt Forwarder', () => {
     describe('the selectPlacements event when the user changes before the selection resolves', () => {
       let coreUser: { mpid: string; loggedIn: boolean; identities: Record<string, string> };
       let originalGetCurrentUser: unknown;
+      let originalGetInstance: unknown;
       let resolveSelection: () => void;
+
+      const startupStore: {
+        identityCallInFlight?: boolean;
+        identityCallFailed?: boolean;
+        isInitialized?: boolean;
+      } = {};
+
+      const setStartupStore = (store: {
+        identityCallInFlight?: boolean;
+        identityCallFailed?: boolean;
+        isInitialized?: boolean;
+      }) => {
+        Object.assign(startupStore, store);
+        (window as any).mParticle.getInstance = () => ({ _Store: startupStore });
+      };
+
+      const startStartupIdentify = () => {
+        const kit = (window as any).mParticle.forwarder;
+        coreUser = { mpid: '', loggedIn: false, identities: {} };
+        kit.filters.filteredUser = null;
+        kit.userAttributes = {};
+        kit._identityCallCount = 0;
+        kit._lastNonModifyCallCount = 0;
+        kit._lastIdentifyCallCount = 0;
+        kit._lastObservedIdentityCallCount = 0;
+        kit._lastSeenLoggedIn = false;
+        kit._workspaceSearchInFlightPromise = null;
+        setStartupStore({ identityCallInFlight: true, identityCallFailed: false, isInitialized: false });
+      };
 
       const setCoreUser = (mpid: string, loggedIn: boolean, identities: Record<string, string> = {}) => {
         coreUser = { mpid, loggedIn, identities };
@@ -2739,6 +3216,28 @@ describe('Rokt Forwarder', () => {
           getUserIdentities: () => ({ userIdentities: identities }),
           getAllUserAttributes: () => ({}),
         });
+      };
+
+      const identifyCoreUser = (mpid: string, loggedIn: boolean, identities: Record<string, string> = {}) => {
+        coreUser = { mpid, loggedIn, identities };
+        const user = {
+          getMPID: () => mpid,
+          getUserIdentities: () => ({ userIdentities: identities }),
+          getAllUserAttributes: () => ({}),
+        };
+        (window as any).mParticle.forwarder.onIdentifyComplete(user, { userIdentities: identities });
+        (window as any).mParticle.forwarder.onUserIdentified(user);
+      };
+
+      const loginCoreUser = (mpid: string, loggedIn: boolean, identities: Record<string, string> = {}) => {
+        coreUser = { mpid, loggedIn, identities };
+        const user = {
+          getMPID: () => mpid,
+          getUserIdentities: () => ({ userIdentities: identities }),
+          getAllUserAttributes: () => ({}),
+        };
+        (window as any).mParticle.forwarder.onLoginComplete(user, { userIdentities: identities });
+        (window as any).mParticle.forwarder.onUserIdentified(user);
       };
 
       const modifyCoreUser = (mpid: string, identities: Record<string, string> = {}, keepsLogin = false) => {
@@ -2767,6 +3266,7 @@ describe('Rokt Forwarder', () => {
         await (window as any).mParticle.forwarder.init({ accountId: '123456' }, reportService.cb, true, null, {});
         await waitForCondition(() => (window as any).mParticle.Rokt.attachKitCalled);
         originalGetCurrentUser = (window as any).mParticle.Identity.getCurrentUser;
+        originalGetInstance = (window as any).mParticle.getInstance;
         (window as any).mParticle.Identity.getCurrentUser = () =>
           coreUser.mpid
             ? {
@@ -2786,6 +3286,7 @@ describe('Rokt Forwarder', () => {
 
       afterEach(() => {
         (window as any).mParticle.Identity.getCurrentUser = originalGetCurrentUser;
+        (window as any).mParticle.getInstance = originalGetInstance;
         (window as any).mParticle.forwarder._workspaceSearchInFlightPromise = null;
         (window as any).mParticle.forwarder.userAttributes = {};
       });
@@ -2808,8 +3309,9 @@ describe('Rokt Forwarder', () => {
         logSpy.mockRestore();
       });
 
-      // The new user holding the email the call carried is not enough: the rest of the payload is the dispatch user's.
-      it('does not log the event when the dispatch user called with the email of the user who replaced it', async () => {
+      // When the new user holds every email the call carried (for example after core's background identify
+      // swaps the MPID), log the event with the new user's mpid and identities instead of dropping it.
+      it('logs the event with the new user mpid and identities when the dispatch user called with the replacing user email', async () => {
         const kit = (window as any).mParticle.forwarder;
         const logSpy = vi.spyOn(kit.loggingService, 'log');
         kit.userAttributes = { tier: 'gold-A' };
@@ -2827,8 +3329,15 @@ describe('Rokt Forwarder', () => {
         expect(dispatched).toEqual(
           expect.objectContaining({ mpid: 'A', customerid: 'cust-A', tier: 'gold-A', email: 'b@example.com' }),
         );
-        expect((window as any).mParticle.loggedEvents).toEqual([]);
-        expect(logSpy).toHaveBeenCalledWith(expect.objectContaining({ code: 'SELECT_PLACEMENTS_EVENT_USER_CHANGED' }));
+        expect((window as any).mParticle.loggedEvents).toHaveLength(1);
+        expect((window as any).mParticle.loggedEvents[0].eventAttributes).toEqual(
+          expect.objectContaining({ mpid: 'B', customerid: 'cust-B', email: 'b@example.com' }),
+        );
+        expect((window as any).mParticle.loggedEvents[0].eventAttributes).not.toHaveProperty('tier');
+        expect((window as any).mParticle.loggedEvents[0].eventAttributes.customerid).not.toBe('cust-A');
+        expect(logSpy).not.toHaveBeenCalledWith(
+          expect.objectContaining({ code: 'SELECT_PLACEMENTS_EVENT_USER_CHANGED' }),
+        );
         logSpy.mockRestore();
       });
 
@@ -2862,8 +3371,523 @@ describe('Rokt Forwarder', () => {
 
         expect((window as any).mParticle.loggedEvents).toHaveLength(1);
         expect((window as any).mParticle.loggedEvents[0].eventAttributes).toEqual(
-          expect.objectContaining({ email: 'b@example.com' }),
+          expect.objectContaining({ mpid: 'B', customerid: 'cust-B', email: 'b@example.com' }),
         );
+      });
+
+      it('does not log the event when an anonymous dispatch user carried an email that the logged-in user does not hold', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const logSpy = vi.spyOn(kit.loggingService, 'log');
+        setCoreUser('anonymous', false);
+        kit._workspaceSearchInFlightPromise = null;
+        const selection = kit.selectPlacements({ identifier: 'test-placement', attributes: { email: 'a@example.com' } });
+        setCoreUser('B', true, { email: 'b@example.com', customerid: 'cust-B' });
+        await settle(selection);
+
+        expect((window as any).mParticle.loggedEvents).toEqual([]);
+        expect(logSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ code: 'SELECT_PLACEMENTS_EVENT_USER_CHANGED' }),
+        );
+        logSpy.mockRestore();
+      });
+
+      it('logs the event when an identified dispatch user carries the replacement user email only in session attributes', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const original = (window as any).mParticle.Rokt.getLocalSessionAttributes;
+        (window as any).mParticle.Rokt.getLocalSessionAttributes = () => ({ email: 'b@example.com' });
+        try {
+          const selection = kit.selectPlacements({
+            identifier: 'test-placement',
+            attributes: { firstname: 'session-match' },
+          });
+          setCoreUser('B', true, { email: 'b@example.com', customerid: 'cust-B' });
+          await settle(selection);
+
+          expect((window as any).mParticle.loggedEvents).toHaveLength(1);
+          expect((window as any).mParticle.loggedEvents[0].eventAttributes).toEqual(
+            expect.objectContaining({ mpid: 'B', customerid: 'cust-B', email: 'b@example.com', firstname: 'session-match' }),
+          );
+        } finally {
+          (window as any).mParticle.Rokt.getLocalSessionAttributes = original;
+        }
+      });
+
+      it('does not log the event when attributes carry a conflicting email even if session attributes match the replacement user', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const logSpy = vi.spyOn(kit.loggingService, 'log');
+        const original = (window as any).mParticle.Rokt.getLocalSessionAttributes;
+        (window as any).mParticle.Rokt.getLocalSessionAttributes = () => ({ email: 'b@example.com' });
+        try {
+          const selection = kit.selectPlacements({
+            identifier: 'test-placement',
+            attributes: { email: 'a@example.com', firstname: 'shopper-a' },
+          });
+          setCoreUser('B', true, { email: 'b@example.com', customerid: 'cust-B' });
+          await settle(selection);
+
+          expect((window as any).mParticle.loggedEvents).toEqual([]);
+          expect(logSpy).toHaveBeenCalledWith(
+            expect.objectContaining({ code: 'SELECT_PLACEMENTS_EVENT_USER_CHANGED' }),
+          );
+        } finally {
+          (window as any).mParticle.Rokt.getLocalSessionAttributes = original;
+          logSpy.mockRestore();
+        }
+      });
+
+      it('logs the event when an anonymous dispatch user carried no email and a user logs in before resolution', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        setCoreUser('anonymous', false);
+        kit._workspaceSearchInFlightPromise = null;
+        const selection = kit.selectPlacements({ identifier: 'test-placement', attributes: { firstname: 'anon' } });
+        setCoreUser('B', true, { email: 'b@example.com', customerid: 'cust-B' });
+        await settle(selection);
+
+        expect((window as any).mParticle.loggedEvents).toHaveLength(1);
+        expect((window as any).mParticle.loggedEvents[0].eventAttributes).toEqual(
+          expect.objectContaining({ mpid: 'B', email: 'b@example.com', customerid: 'cust-B', firstname: 'anon' }),
+        );
+      });
+
+      it('logs the event when dispatched with no MPID carrying an email and the first anonymous MPID lands before resolution', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        setCoreUser('', false);
+        kit._workspaceSearchInFlightPromise = null;
+        const selection = kit.selectPlacements({
+          identifier: 'test-placement',
+          attributes: { email: 'first@example.com', firstname: 'first-visit' },
+        });
+        setCoreUser('first-mpid', false);
+        await settle(selection);
+
+        expect((window as any).mParticle.loggedEvents).toHaveLength(1);
+        expect((window as any).mParticle.loggedEvents[0].eventAttributes).toEqual(
+          expect.objectContaining({ mpid: 'first-mpid', email: 'first@example.com', firstname: 'first-visit' }),
+        );
+      });
+
+      it('does not log the event when dispatched with no MPID carrying an email and the first MPID holds a different email', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const logSpy = vi.spyOn(kit.loggingService, 'log');
+        setCoreUser('', false);
+        kit._workspaceSearchInFlightPromise = null;
+        const selection = kit.selectPlacements({
+          identifier: 'test-placement',
+          attributes: { email: 'first@example.com', firstname: 'first-visit' },
+        });
+        setCoreUser('first-mpid', true, { email: 'other@example.com' });
+        await settle(selection);
+
+        expect((window as any).mParticle.loggedEvents).toEqual([]);
+        expect(logSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ code: 'SELECT_PLACEMENTS_EVENT_USER_CHANGED' }),
+        );
+        logSpy.mockRestore();
+      });
+
+      it('logs the event when dispatched with no MPID carrying an email and start-up identify resolves with customerid only', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const logSpy = vi.spyOn(kit.loggingService, 'log');
+        startStartupIdentify();
+        const selection = kit.selectPlacements({
+          identifier: 'test-placement',
+          attributes: { email: 'first@example.com', firstname: 'first-visit' },
+        });
+        identifyCoreUser('startup-mpid', true, { customerid: 'cust-1' });
+        await settle(selection);
+
+        expect((window as any).mParticle.loggedEvents).toHaveLength(1);
+        expect((window as any).mParticle.loggedEvents[0].eventAttributes).toEqual(
+          expect.objectContaining({
+            mpid: 'startup-mpid',
+            customerid: 'cust-1',
+            email: 'first@example.com',
+            firstname: 'first-visit',
+          }),
+        );
+        expect(logSpy).not.toHaveBeenCalledWith(
+          expect.objectContaining({ code: 'SELECT_PLACEMENTS_EVENT_USER_CHANGED' }),
+        );
+        logSpy.mockRestore();
+      });
+
+      it.each([
+        ['Email', { Email: 'first@example.com', firstname: 'first-visit' }],
+        ['email_sha256', { email_sha256: 'sha256-first', firstname: 'first-visit' }],
+        ['emailenc', { emailenc: 'enc-first', firstname: 'first-visit' }],
+      ])(
+        'logs the event when dispatched with no MPID carrying %s and start-up identify resolves with an uncontradicted first user',
+        async (_label, attrs) => {
+          const kit = (window as any).mParticle.forwarder;
+          const logSpy = vi.spyOn(kit.loggingService, 'log');
+          startStartupIdentify();
+          const selection = kit.selectPlacements({
+            identifier: 'test-placement',
+            attributes: attrs,
+          });
+          identifyCoreUser('startup-mpid', true, { customerid: 'cust-1' });
+          await settle(selection);
+
+          expect((window as any).mParticle.loggedEvents).toHaveLength(1);
+          expect((window as any).mParticle.loggedEvents[0].eventAttributes).toEqual(
+            expect.objectContaining({
+              mpid: 'startup-mpid',
+              customerid: 'cust-1',
+              firstname: 'first-visit',
+            }),
+          );
+          expect(logSpy).not.toHaveBeenCalledWith(
+            expect.objectContaining({ code: 'SELECT_PLACEMENTS_EVENT_USER_CHANGED' }),
+          );
+          logSpy.mockRestore();
+        },
+      );
+
+      it('does not log the event when dispatched with no MPID carrying a non-canonical email key and start-up identify holds an email identity', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const logSpy = vi.spyOn(kit.loggingService, 'log');
+        startStartupIdentify();
+        const selection = kit.selectPlacements({
+          identifier: 'test-placement',
+          attributes: { Email: 'first@example.com', firstname: 'first-visit' },
+        });
+        identifyCoreUser('startup-mpid', true, { customerid: 'cust-1', email: 'other@example.com' });
+        await settle(selection);
+
+        expect((window as any).mParticle.loggedEvents).toEqual([]);
+        expect(logSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ code: 'SELECT_PLACEMENTS_EVENT_USER_CHANGED' }),
+        );
+        logSpy.mockRestore();
+      });
+
+      it('does not log the event when dispatched with no MPID carrying a non-canonical email key and a separate login completes', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const logSpy = vi.spyOn(kit.loggingService, 'log');
+        setCoreUser('', false);
+        kit._workspaceSearchInFlightPromise = null;
+        const selection = kit.selectPlacements({
+          identifier: 'test-placement',
+          attributes: { emailenc: 'enc-guest', firstname: 'guest' },
+        });
+        loginCoreUser('signed-in-mpid', true, { customerid: 'cust-B' });
+        await settle(selection);
+
+        expect((window as any).mParticle.loggedEvents).toEqual([]);
+        expect(logSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ code: 'SELECT_PLACEMENTS_EVENT_USER_CHANGED' }),
+        );
+        logSpy.mockRestore();
+      });
+
+      it('does not log the event when dispatched with no MPID carrying an email and start-up identify holds a contradicting email', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const logSpy = vi.spyOn(kit.loggingService, 'log');
+        startStartupIdentify();
+        const selection = kit.selectPlacements({
+          identifier: 'test-placement',
+          attributes: { email: 'first@example.com', firstname: 'first-visit' },
+        });
+        identifyCoreUser('startup-mpid', true, { customerid: 'cust-1', email: 'other@example.com' });
+        await settle(selection);
+
+        expect((window as any).mParticle.loggedEvents).toEqual([]);
+        expect(logSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ code: 'SELECT_PLACEMENTS_EVENT_USER_CHANGED' }),
+        );
+        logSpy.mockRestore();
+      });
+
+      it('does not log the event when dispatched with no MPID carrying an email and a customer-ID-only login completes', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const logSpy = vi.spyOn(kit.loggingService, 'log');
+        setCoreUser('', false);
+        kit._workspaceSearchInFlightPromise = null;
+        const selection = kit.selectPlacements({
+          identifier: 'test-placement',
+          attributes: { email: 'guest@example.com', firstname: 'guest' },
+        });
+        loginCoreUser('signed-in-mpid', true, { customerid: 'cust-B' });
+        await settle(selection);
+
+        expect((window as any).mParticle.loggedEvents).toEqual([]);
+        expect(logSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ code: 'SELECT_PLACEMENTS_EVENT_USER_CHANGED' }),
+        );
+        logSpy.mockRestore();
+      });
+
+      it('does not log the event when dispatched with no MPID carrying an email and a separate login follows start-up identify', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const logSpy = vi.spyOn(kit.loggingService, 'log');
+        setCoreUser('', false);
+        kit._workspaceSearchInFlightPromise = null;
+        const selection = kit.selectPlacements({
+          identifier: 'test-placement',
+          attributes: { email: 'guest@example.com', firstname: 'guest' },
+        });
+        identifyCoreUser('startup-mpid', false, {});
+        loginCoreUser('signed-in-mpid', true, { customerid: 'cust-B' });
+        await settle(selection);
+
+        expect((window as any).mParticle.loggedEvents).toEqual([]);
+        expect(logSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ code: 'SELECT_PLACEMENTS_EVENT_USER_CHANGED' }),
+        );
+        logSpy.mockRestore();
+      });
+
+      it('does not log the event when dispatched with no MPID carrying a mapped hashed email and a customer-ID-only login completes', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const savedMappedKey = kit._mappedEmailSha256Key;
+        const logSpy = vi.spyOn(kit.loggingService, 'log');
+        kit._mappedEmailSha256Key = 'other';
+        try {
+          setCoreUser('', false);
+          kit._workspaceSearchInFlightPromise = null;
+          const selection = kit.selectPlacements({
+            identifier: 'test-placement',
+            attributes: { emailsha256: 'sha256-guest', firstname: 'guest' },
+          });
+          setCoreUser('signed-in-mpid', true, { customerid: 'cust-B' });
+          await settle(selection);
+
+          expect((window as any).mParticle.loggedEvents).toEqual([]);
+          expect(logSpy).toHaveBeenCalledWith(
+            expect.objectContaining({ code: 'SELECT_PLACEMENTS_EVENT_USER_CHANGED' }),
+          );
+        } finally {
+          kit._mappedEmailSha256Key = savedMappedKey;
+          logSpy.mockRestore();
+        }
+      });
+
+      it('logs the event when dispatched with no MPID carrying only emailsha256 without a mapped hashed email type and start-up identify resolves with customerid only', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const savedMappedKey = kit._mappedEmailSha256Key;
+        const logSpy = vi.spyOn(kit.loggingService, 'log');
+        kit._mappedEmailSha256Key = undefined;
+        try {
+          startStartupIdentify();
+          const selection = kit.selectPlacements({
+            identifier: 'test-placement',
+            attributes: { emailsha256: 'sha256-first', firstname: 'first-visit' },
+          });
+          identifyCoreUser('startup-mpid', true, { customerid: 'cust-1' });
+          await settle(selection);
+
+          expect((window as any).mParticle.loggedEvents).toHaveLength(1);
+          expect((window as any).mParticle.loggedEvents[0].eventAttributes).toEqual(
+            expect.objectContaining({
+              mpid: 'startup-mpid',
+              customerid: 'cust-1',
+              firstname: 'first-visit',
+            }),
+          );
+          expect((window as any).mParticle.loggedEvents[0].eventAttributes).not.toHaveProperty('emailsha256');
+          expect(logSpy).not.toHaveBeenCalledWith(
+            expect.objectContaining({ code: 'SELECT_PLACEMENTS_EVENT_USER_CHANGED' }),
+          );
+        } finally {
+          kit._mappedEmailSha256Key = savedMappedKey;
+          logSpy.mockRestore();
+        }
+      });
+
+      it('does not log the event when dispatched with no MPID carrying only emailsha256 without a mapped hashed email type and start-up identify holds an email', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const savedMappedKey = kit._mappedEmailSha256Key;
+        const logSpy = vi.spyOn(kit.loggingService, 'log');
+        kit._mappedEmailSha256Key = undefined;
+        try {
+          startStartupIdentify();
+          const selection = kit.selectPlacements({
+            identifier: 'test-placement',
+            attributes: { emailsha256: 'sha256-first', firstname: 'first-visit' },
+          });
+          identifyCoreUser('startup-mpid', true, { customerid: 'cust-1', email: 'other@example.com' });
+          await settle(selection);
+
+          expect((window as any).mParticle.loggedEvents).toEqual([]);
+          expect(logSpy).toHaveBeenCalledWith(
+            expect.objectContaining({ code: 'SELECT_PLACEMENTS_EVENT_USER_CHANGED' }),
+          );
+        } finally {
+          kit._mappedEmailSha256Key = savedMappedKey;
+          logSpy.mockRestore();
+        }
+      });
+
+      it('logs the event when dispatched with no MPID carrying raw email without a mapped hashed email type and start-up identify holds a generic other identity', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const savedMappedKey = kit._mappedEmailSha256Key;
+        const logSpy = vi.spyOn(kit.loggingService, 'log');
+        kit._mappedEmailSha256Key = undefined;
+        try {
+          startStartupIdentify();
+          const selection = kit.selectPlacements({
+            identifier: 'test-placement',
+            attributes: { email: 'first@example.com', firstname: 'first-visit' },
+          });
+          identifyCoreUser('startup-mpid', true, { customerid: 'cust-1', other: 'generic-other-id' });
+          await settle(selection);
+
+          expect((window as any).mParticle.loggedEvents).toHaveLength(1);
+          expect((window as any).mParticle.loggedEvents[0].eventAttributes).toEqual(
+            expect.objectContaining({
+              mpid: 'startup-mpid',
+              customerid: 'cust-1',
+              email: 'first@example.com',
+              firstname: 'first-visit',
+            }),
+          );
+          expect(logSpy).not.toHaveBeenCalledWith(
+            expect.objectContaining({ code: 'SELECT_PLACEMENTS_EVENT_USER_CHANGED' }),
+          );
+        } finally {
+          kit._mappedEmailSha256Key = savedMappedKey;
+          logSpy.mockRestore();
+        }
+      });
+
+      it('logs the event with emailsha256 stripped when dispatched with no MPID carrying only emailsha256 without a mapped hashed email type and start-up identify holds a generic other identity', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const savedMappedKey = kit._mappedEmailSha256Key;
+        const logSpy = vi.spyOn(kit.loggingService, 'log');
+        kit._mappedEmailSha256Key = undefined;
+        try {
+          startStartupIdentify();
+          const selection = kit.selectPlacements({
+            identifier: 'test-placement',
+            attributes: { emailsha256: 'sha256-first', firstname: 'first-visit' },
+          });
+          identifyCoreUser('startup-mpid', true, { customerid: 'cust-1', other: 'generic-other-id' });
+          await settle(selection);
+
+          expect((window as any).mParticle.loggedEvents).toHaveLength(1);
+          expect((window as any).mParticle.loggedEvents[0].eventAttributes).toEqual(
+            expect.objectContaining({
+              mpid: 'startup-mpid',
+              customerid: 'cust-1',
+              firstname: 'first-visit',
+            }),
+          );
+          expect((window as any).mParticle.loggedEvents[0].eventAttributes).not.toHaveProperty('emailsha256');
+          expect(logSpy).not.toHaveBeenCalledWith(
+            expect.objectContaining({ code: 'SELECT_PLACEMENTS_EVENT_USER_CHANGED' }),
+          );
+        } finally {
+          kit._mappedEmailSha256Key = savedMappedKey;
+          logSpy.mockRestore();
+        }
+      });
+
+      it('does not log the event when dispatched with no MPID carrying only emailsha256 with a mapped hashed email type and start-up identify holds a contradicting mapped hash', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const savedMappedKey = kit._mappedEmailSha256Key;
+        const logSpy = vi.spyOn(kit.loggingService, 'log');
+        kit._mappedEmailSha256Key = 'other';
+        try {
+          startStartupIdentify();
+          const selection = kit.selectPlacements({
+            identifier: 'test-placement',
+            attributes: { emailsha256: 'sha256-first', firstname: 'first-visit' },
+          });
+          identifyCoreUser('startup-mpid', true, { customerid: 'cust-1', other: 'sha256-other' });
+          await settle(selection);
+
+          expect((window as any).mParticle.loggedEvents).toEqual([]);
+          expect(logSpy).toHaveBeenCalledWith(
+            expect.objectContaining({ code: 'SELECT_PLACEMENTS_EVENT_USER_CHANGED' }),
+          );
+        } finally {
+          kit._mappedEmailSha256Key = savedMappedKey;
+          logSpy.mockRestore();
+        }
+      });
+
+      it('does not log the event when startup failed without an MPID and a later customer-ID-only identify selects a signed-in profile', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const logSpy = vi.spyOn(kit.loggingService, 'log');
+        startStartupIdentify();
+        setStartupStore({ identityCallInFlight: false, identityCallFailed: true, isInitialized: false });
+        kit.onIdentityComplete(false);
+        const selection = kit.selectPlacements({
+          identifier: 'test-placement',
+          attributes: { email: 'guest@example.com', firstname: 'guest' },
+        });
+        identifyCoreUser('signed-in-mpid', true, { customerid: 'cust-B' });
+        await settle(selection);
+
+        expect((window as any).mParticle.loggedEvents).toEqual([]);
+        expect(logSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ code: 'SELECT_PLACEMENTS_EVENT_USER_CHANGED' }),
+        );
+        logSpy.mockRestore();
+      });
+
+      it('does not log the event when an identify started after selectPlacements selects a signed-in customer-ID-only profile', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const logSpy = vi.spyOn(kit.loggingService, 'log');
+        startStartupIdentify();
+        setStartupStore({ identityCallInFlight: false, identityCallFailed: false, isInitialized: false });
+        const selection = kit.selectPlacements({
+          identifier: 'test-placement',
+          attributes: { email: 'guest@example.com', firstname: 'guest' },
+        });
+        identifyCoreUser('signed-in-mpid', true, { customerid: 'cust-B' });
+        await settle(selection);
+
+        expect((window as any).mParticle.loggedEvents).toEqual([]);
+        expect(logSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ code: 'SELECT_PLACEMENTS_EVENT_USER_CHANGED' }),
+        );
+        logSpy.mockRestore();
+      });
+
+      it('does not log the event when an in-flight startup identify fails without an MPID and a later customer-ID-only identify selects a signed-in profile', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const logSpy = vi.spyOn(kit.loggingService, 'log');
+        startStartupIdentify();
+        const selection = kit.selectPlacements({
+          identifier: 'test-placement',
+          attributes: { email: 'guest@example.com', firstname: 'guest' },
+        });
+        setStartupStore({ identityCallInFlight: false, identityCallFailed: true, isInitialized: false });
+        kit.onIdentityComplete(false);
+        identifyCoreUser('signed-in-mpid', true, { customerid: 'cust-B' });
+        await settle(selection);
+
+        expect((window as any).mParticle.loggedEvents).toEqual([]);
+        expect(logSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ code: 'SELECT_PLACEMENTS_EVENT_USER_CHANGED' }),
+        );
+        logSpy.mockRestore();
+      });
+
+      it('does not log the event when dispatched with no MPID carrying only emailsha256 without a mapped hashed email type and a customer-ID-only login completes', async () => {
+        const kit = (window as any).mParticle.forwarder;
+        const savedMappedKey = kit._mappedEmailSha256Key;
+        const logSpy = vi.spyOn(kit.loggingService, 'log');
+        kit._mappedEmailSha256Key = undefined;
+        try {
+          setCoreUser('', false);
+          kit._workspaceSearchInFlightPromise = null;
+          const selection = kit.selectPlacements({
+            identifier: 'test-placement',
+            attributes: { emailsha256: 'sha256-guest', firstname: 'guest' },
+          });
+          loginCoreUser('signed-in-mpid', true, { customerid: 'cust-B' });
+          await settle(selection);
+
+          expect((window as any).mParticle.loggedEvents).toEqual([]);
+          expect(logSpy).toHaveBeenCalledWith(
+            expect.objectContaining({ code: 'SELECT_PLACEMENTS_EVENT_USER_CHANGED' }),
+          );
+        } finally {
+          kit._mappedEmailSha256Key = savedMappedKey;
+          logSpy.mockRestore();
+        }
       });
 
       // Every rejecting case above dispatches as a logged-in user. A user who holds identities but is not logged
@@ -3601,6 +4625,7 @@ describe('Rokt Forwarder', () => {
         await (window as any).mParticle.forwarder.init(
           {
             accountId: '123456',
+            hashedEmailUserIdentityType: 'Other',
           },
           reportService.cb,
           true,

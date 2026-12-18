@@ -128,8 +128,8 @@ export default function ConfigAPIClient(
         ? new FetchUploader(uploadUrl)
         : new XHRUploader(uploadUrl);
 
-    this.getSDKConfiguration = async (): Promise<IConfigResponse> => {
-        let configResponse: IConfigResponse;
+    this.getSDKConfiguration = (): Promise<IConfigResponse> => {
+        const logger = mpInstance && mpInstance.Logger;
         const fetchPayload: IFetchPayload = {
             method: 'get',
             headers: {
@@ -139,38 +139,48 @@ export default function ConfigAPIClient(
             body: null,
         };
 
-        try {
-            const response = await uploader.upload(fetchPayload);
-            if (response.status === 200) {
-                mpInstance?.Logger?.verbose(
-                    'Successfully received configuration from server'
+        const onErr = (): IConfigResponse => {
+            if (logger) {
+                logger.error(
+                    'Error getting forwarder configuration from mParticle servers.'
                 );
-
-                // https://go.mparticle.com/work/SQDSDKS-6568
-                // FetchUploader returns the response as a JSON object that we have to await
-                if (response.json) {
-                    configResponse = await response.json();
-                    return configResponse;
-                } else {
-                    // https://go.mparticle.com/work/SQDSDKS-6568
-                    // XHRUploader returns the response as a string that we need to parse
-                    const xhrResponse = response as unknown as XMLHttpRequest;
-                    configResponse = JSON.parse(xhrResponse.responseText);
-                    return configResponse;
-                }
             }
+            // Returns the original config object if we cannot retrieve the remote config
+            return config as IConfigResponse;
+        };
 
-            mpInstance?.Logger?.verbose(
-                'Issue with receiving configuration from server, received HTTP Code of ' +
-                    response.statusText
-            );
+        try {
+            return Promise.resolve(uploader.upload(fetchPayload))
+                .then((response): Promise<IConfigResponse> | IConfigResponse => {
+                    if (response.status === 200) {
+                        if (logger) {
+                            logger.verbose(
+                                'Successfully received configuration from server'
+                            );
+                        }
+
+                        // https://go.mparticle.com/work/SQDSDKS-6568
+                        // FetchUploader returns the response as a JSON object that we have to await
+                        if (response.json) {
+                            return response.json();
+                        }
+                        // https://go.mparticle.com/work/SQDSDKS-6568
+                        // XHRUploader returns the response as a string that we need to parse
+                        const xhrResponse = (response as unknown) as XMLHttpRequest;
+                        return JSON.parse(xhrResponse.responseText);
+                    }
+
+                    if (logger) {
+                        logger.verbose(
+                            'Issue with receiving configuration from server, received HTTP Code of ' +
+                                response.statusText
+                        );
+                    }
+                    return config as IConfigResponse;
+                })
+                .catch(onErr);
         } catch (e) {
-            mpInstance?.Logger?.error(
-                'Error getting forwarder configuration from mParticle servers.'
-            );
+            return Promise.resolve(onErr());
         }
-
-        // Returns the original config object if we cannot retrieve the remote config
-        return config as IConfigResponse;
     };
 }

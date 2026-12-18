@@ -509,118 +509,123 @@ export class BatchUploader {
      * @param triggerFuture whether to trigger the loop again - for manual/forced uploads this should be false
      * @param useBeacon whether to use the beacon API - used when the page is being unloaded
      */
-    public async prepareAndUpload(
+    public prepareAndUpload(
         triggerFuture: boolean = false,
         useBeacon: boolean = false,
     ): Promise<void> {
-        // Fetch current user so that events can be grouped by MPID
-        const currentUser = this.mpInstance.Identity.getCurrentUser();
+        try {
+            // Fetch current user so that events can be grouped by MPID
+            const currentUser = this.mpInstance.Identity.getCurrentUser();
 
-        const currentEvents: SDKEvent[] = currentUser
-            ? this.eventsQueuedForProcessing
-            : [];
+            const currentEvents: SDKEvent[] = currentUser
+                ? this.eventsQueuedForProcessing
+                : [];
 
-        if (currentUser) {
-            this.eventsQueuedForProcessing = [];
-        }
-        if (this.offlineStorageEnabled && this.eventVault) {
-            this.eventVault.store(
-                this.storable(this.eventsQueuedForProcessing)
+            if (currentUser) {
+                this.eventsQueuedForProcessing = [];
+            }
+            if (this.offlineStorageEnabled && this.eventVault) {
+                this.eventVault.store(
+                    this.storable(this.eventsQueuedForProcessing)
+                );
+            }
+
+            let newBatches: Batch[] = [];
+            if (!isEmpty(currentEvents)) {
+                newBatches =
+                    BatchUploader.createNewBatches(
+                        this.storable(currentEvents),
+                        currentUser,
+                        this.mpInstance
+                    ) || [];
+                // Events withheld under a restriction become batches that stay
+                // withheld, so they are retried but never stored.
+                const withheldBatches =
+                    BatchUploader.createNewBatches(
+                        currentEvents.filter(event => this.withheld.has(event)),
+                        currentUser,
+                        this.mpInstance
+                    ) || [];
+                withheldBatches.forEach(batch => this.withheld.add(batch));
+                newBatches.unshift(...withheldBatches);
+            }
+
+            // Top Load any older Batches from Offline Storage so they go out first
+            if (this.offlineStorageEnabled && this.batchVault) {
+                this.batchesQueuedForProcessing.unshift(
+                    ...(this.batchVault.retrieve() ?? [])
+                );
+
+                // Remove batches from local storage before transmit to
+                // prevent duplication
+                this.batchVault.purge();
+            }
+
+            if (!isEmpty(newBatches)) {
+                this.batchesQueuedForProcessing.push(...newBatches);
+            }
+
+            // Clear out pending batches to avoid any potential duplication
+            const batchesToUpload = this.batchesQueuedForProcessing;
+            this.batchesQueuedForProcessing = [];
+            batchesToUpload.forEach(batch => {
+                if (!this.batchOrder.has(batch.source_request_id)) {
+                    this.batchOrder.set(batch.source_request_id, this.nextBatchOrder++);
+                }
+            });
+
+            return this.uploadBatches(batchesToUpload, useBeacon).then(
+                batchesThatDidNotUpload => {
+                    // Only a batch that will be retried needs its place kept.
+                    const retriedIds = (batchesThatDidNotUpload || []).map(
+                        batch => batch.source_request_id
+                    );
+                    batchesToUpload.forEach(batch => {
+                        if (retriedIds.indexOf(batch.source_request_id) === -1) {
+                            this.batchOrder.delete(batch.source_request_id);
+                        }
+                    });
+
+                    // Batches that do not successfully upload are added back to the process queue
+                    // in the order they were created so that we can attempt re-transmission in
+                    // the same sequence. This is to prevent any potential data corruption.
+                    if (!isEmpty(batchesThatDidNotUpload)) {
+                        // TODO: https://go.mparticle.com/work/SQDSDKS-5165
+                        this.batchesQueuedForProcessing.unshift(
+                            ...batchesThatDidNotUpload
+                        );
+                    }
+
+                    // Update Offline Storage with current state of batch queue. Storage was
+                    // purged before sending. A beacon the browser accepted counts as sent, so
+                    // the beacon path writes nothing unless the browser refused a batch: then
+                    // `batchesThatDidNotUpload` holds it, and it is stored since the page may
+                    // be going away.
+                    if (this.destroyed && this.isStorageWithheld()) {
+                        // A page or derived flag keeps this retired uploader from storing
+                        // its batches. Hand them to the current uploader for the same
+                        // endpoint, or keep them until one exists.
+                        this.retire();
+                        const current = this.mpInstance._APIClient?.uploader;
+                        if (current && current !== this) {
+                            current.adoptRetiredBatches();
+                        }
+                    } else if (
+                        this.offlineStorageEnabled &&
+                        this.batchVault &&
+                        !isFunctionalStorageRevoked(this.mpInstance) &&
+                        (!useBeacon || !isEmpty(batchesThatDidNotUpload))
+                    ) {
+                        this.storeBatchesQueuedForProcessing();
+                    }
+
+                    if (triggerFuture && !this.destroyed) {
+                        this.triggerUploadInterval(triggerFuture, false);
+                    }
+                }
             );
-        }
-
-        let newBatches: Batch[] = [];
-        if (!isEmpty(currentEvents)) {
-            newBatches =
-                BatchUploader.createNewBatches(
-                    this.storable(currentEvents),
-                    currentUser,
-                    this.mpInstance
-                ) || [];
-            // Events withheld under a restriction become batches that stay
-            // withheld, so they are retried but never stored.
-            const withheldBatches =
-                BatchUploader.createNewBatches(
-                    currentEvents.filter(event => this.withheld.has(event)),
-                    currentUser,
-                    this.mpInstance
-                ) || [];
-            withheldBatches.forEach(batch => this.withheld.add(batch));
-            newBatches.unshift(...withheldBatches);
-        }
-
-        // Top Load any older Batches from Offline Storage so they go out first
-        if (this.offlineStorageEnabled && this.batchVault) {
-            this.batchesQueuedForProcessing.unshift(
-                ...(this.batchVault.retrieve() ?? [])
-            );
-
-            // Remove batches from local storage before transmit to
-            // prevent duplication
-            this.batchVault.purge();
-        }
-
-        if (!isEmpty(newBatches)) {
-            this.batchesQueuedForProcessing.push(...newBatches);
-        }
-
-        // Clear out pending batches to avoid any potential duplication
-        const batchesToUpload = this.batchesQueuedForProcessing;
-        this.batchesQueuedForProcessing = [];
-        batchesToUpload.forEach(batch => {
-            if (!this.batchOrder.has(batch.source_request_id)) {
-                this.batchOrder.set(batch.source_request_id, this.nextBatchOrder++);
-            }
-        });
-
-        const batchesThatDidNotUpload = await this.uploadBatches(
-            batchesToUpload,
-            useBeacon
-        );
-
-        // Only a batch that will be retried needs its place kept.
-        const retriedIds = (batchesThatDidNotUpload || []).map(
-            batch => batch.source_request_id
-        );
-        batchesToUpload.forEach(batch => {
-            if (retriedIds.indexOf(batch.source_request_id) === -1) {
-                this.batchOrder.delete(batch.source_request_id);
-            }
-        });
-
-        // Batches that do not successfully upload are added back to the process queue
-        // in the order they were created so that we can attempt re-transmission in
-        // the same sequence. This is to prevent any potential data corruption.
-        if (!isEmpty(batchesThatDidNotUpload)) {
-            // TODO: https://go.mparticle.com/work/SQDSDKS-5165
-            this.batchesQueuedForProcessing.unshift(...batchesThatDidNotUpload);
-        }
-
-        // Update Offline Storage with current state of batch queue. Storage was
-        // purged before sending. A beacon the browser accepted counts as sent, so
-        // the beacon path writes nothing unless the browser refused a batch: then
-        // `batchesThatDidNotUpload` holds it, and it is stored since the page may
-        // be going away.
-        if (this.destroyed && this.isStorageWithheld()) {
-            // A page or derived flag keeps this retired uploader from storing
-            // its batches. Hand them to the current uploader for the same
-            // endpoint, or keep them until one exists.
-            this.retire();
-            const current = this.mpInstance._APIClient?.uploader;
-            if (current && current !== this) {
-                current.adoptRetiredBatches();
-            }
-        } else if (
-            this.offlineStorageEnabled &&
-            this.batchVault &&
-            !isFunctionalStorageRevoked(this.mpInstance) &&
-            (!useBeacon || !isEmpty(batchesThatDidNotUpload))
-        ) {
-            this.storeBatchesQueuedForProcessing();
-        }
-
-        if (triggerFuture && !this.destroyed) {
-            this.triggerUploadInterval(triggerFuture, false);
+        } catch (e) {
+            return Promise.reject(e);
         }
     }
 
@@ -742,96 +747,129 @@ export class BatchUploader {
         }
     }
 
-    private async uploadBatches(
+    private uploadBatches(
         batches: Batch[],
         useBeacon: boolean
     ): Promise<Batch[] | null> {
-        // Filter out any batches that don't have events
-        const uploads = batches.filter((batch) => !isEmpty(batch.events));
+        try {
+            // Filter out any batches that don't have events
+            const uploads = batches.filter((batch) => !isEmpty(batch.events));
 
-        if (isEmpty(uploads)) {
-            return null;
-        }
+            if (isEmpty(uploads)) {
+                return Promise.resolve(null);
+            }
 
-        if (this.mpInstance.Logger.isVerbose()) {
-            const uploadsToLog = obfuscateDevData(uploads, this.mpInstance._Store.SDKConfig.isDevelopmentMode);
-            this.mpInstance.Logger.verbose(`Uploading batches: ${JSON.stringify(uploadsToLog)}`);
-            this.mpInstance.Logger.verbose(`Batch count: ${uploads.length}`);
-        }
+            if (this.mpInstance.Logger.isVerbose()) {
+                const uploadsToLog = obfuscateDevData(
+                    uploads,
+                    this.mpInstance._Store.SDKConfig.isDevelopmentMode
+                );
+                this.mpInstance.Logger.verbose(
+                    `Uploading batches: ${JSON.stringify(uploadsToLog)}`
+                );
+                this.mpInstance.Logger.verbose(`Batch count: ${uploads.length}`);
+            }
 
-        const refused: Batch[] = [];
-        for (let i = 0; i < uploads.length; i++) {
-            const fetchPayload: IFetchPayload = {
-                method: 'POST',
-                headers: {
-                    Accept: BatchUploader.CONTENT_TYPE,
-                    'Content-Type': 'text/plain;charset=UTF-8',
-                },
-                body: JSON.stringify(uploads[i]),
+            const refused: Batch[] = [];
+            const step = (i: number): Promise<Batch[] | null> => {
+                while (i < uploads.length) {
+                    const fetchPayload: IFetchPayload = {
+                        method: 'POST',
+                        headers: {
+                            Accept: BatchUploader.CONTENT_TYPE,
+                            'Content-Type': 'text/plain;charset=UTF-8',
+                        },
+                        body: JSON.stringify(uploads[i]),
+                    };
+
+                    // beacon is only used on onbeforeunload onpagehide events
+                    if (useBeacon && this.isBeaconAvailable()) {
+                        const blob = new Blob([fetchPayload.body], {
+                            type: 'text/plain;charset=UTF-8',
+                        });
+
+                        // The browser refuses a beacon it won't send, such as one over its
+                        // size limit, which says nothing about the next batch. Keep it and
+                        // try the rest. Only false is a refusal: a wrapper that returns
+                        // nothing has still sent it.
+                        if (navigator.sendBeacon(this.uploadUrl, blob) === false) {
+                            refused.push(uploads[i]);
+                        }
+                        i++;
+                        continue;
+                    }
+
+                    const onUploadError = (e: unknown): Batch[] => {
+                        this.mpInstance.Logger.error(
+                            `Error sending event to mParticle servers. ${e}`
+                        );
+                        return uploads.slice(i, uploads.length);
+                    };
+
+                    let uploadPromise: Promise<Response>;
+                    try {
+                        uploadPromise = Promise.resolve(
+                            this.uploader.upload(fetchPayload)
+                        );
+                    } catch (e) {
+                        return Promise.resolve(onUploadError(e));
+                    }
+
+                    return uploadPromise
+                        .then((response): Batch[] | null | undefined => {
+                            if (
+                                response.status >= 200 &&
+                                response.status < 300
+                            ) {
+                                this.mpInstance.Logger.verbose(
+                                    `Upload success for request ID: ${uploads[i].source_request_id}`
+                                );
+                                return undefined;
+                            } else if (
+                                response.status >= 500 ||
+                                response.status === 429
+                            ) {
+                                this.mpInstance.Logger.error(
+                                    `HTTP error status ${response.status} received`
+                                );
+                                // Server error, add back current batches and try again later
+                                return uploads.slice(i, uploads.length);
+                            } else if (response.status >= 401) {
+                                this.mpInstance.Logger.error(
+                                    `HTTP error status ${response.status} while uploading - please verify your API key.`
+                                );
+                                //if we're getting a 401, assume we'll keep getting a 401 and clear the uploads.
+                                return null;
+                            } else {
+                                // In case there is an HTTP error we did not anticipate.
+                                console.error(
+                                    `HTTP error status ${response.status} while uploading events.`,
+                                    response
+                                );
+
+                                throw new Error(
+                                    `Uncaught HTTP Error ${response.status}.  Batch upload will be re-attempted.`
+                                );
+                            }
+                        })
+                        .catch(onUploadError)
+                        .then((res) =>
+                            res === undefined ? step(i + 1) : res
+                        );
+                }
+
+                if (!isEmpty(refused)) {
+                    this.mpInstance.Logger.warning(
+                        `The browser refused the exit upload of ${refused.length} batch(es). Keeping them for the next upload.`
+                    );
+                    return Promise.resolve(refused);
+                }
+                return Promise.resolve(null);
             };
 
-            // beacon is only used on onbeforeunload onpagehide events
-            if (useBeacon && this.isBeaconAvailable()) {
-                let blob = new Blob([fetchPayload.body], {
-                    type: 'text/plain;charset=UTF-8',
-                });
-
-                // The browser refuses a beacon it won't send, such as one over its
-                // size limit, which says nothing about the next batch. Keep it and
-                // try the rest. Only false is a refusal: a wrapper that returns
-                // nothing has still sent it.
-                if (navigator.sendBeacon(this.uploadUrl, blob) === false) {
-                    refused.push(uploads[i]);
-                }
-            } else {
-                try {
-                    const response = await this.uploader.upload(fetchPayload);
-
-                    if (response.status >= 200 && response.status < 300) {
-                        this.mpInstance.Logger.verbose(
-                            `Upload success for request ID: ${uploads[i].source_request_id}`
-                        );
-                    } else if (
-                        response.status >= 500 ||
-                        response.status === 429
-                    ) {
-                        this.mpInstance.Logger.error(
-                            `HTTP error status ${response.status} received`
-                        );
-                        // Server error, add back current batches and try again later
-                        return uploads.slice(i, uploads.length);
-                    } else if (response.status >= 401) {
-                        this.mpInstance.Logger.error(
-                            `HTTP error status ${response.status} while uploading - please verify your API key.`
-                        );
-                        //if we're getting a 401, assume we'll keep getting a 401 and clear the uploads.
-                        return null;
-                    } else {
-                        // In case there is an HTTP error we did not anticipate.
-                        console.error(
-                            `HTTP error status ${response.status} while uploading events.`,
-                            response
-                        );
-
-                        throw new Error(
-                            `Uncaught HTTP Error ${response.status}.  Batch upload will be re-attempted.`
-                        );
-                    }
-                } catch (e) {
-                    this.mpInstance.Logger.error(
-                        `Error sending event to mParticle servers. ${e}`
-                    );
-                    return uploads.slice(i, uploads.length);
-                }
-            }
+            return step(0);
+        } catch (e) {
+            return Promise.reject(e);
         }
-
-        if (!isEmpty(refused)) {
-            this.mpInstance.Logger.warning(
-                `The browser refused the exit upload of ${refused.length} batch(es). Keeping them for the next upload.`
-            );
-            return refused;
-        }
-        return null;
     }
 }

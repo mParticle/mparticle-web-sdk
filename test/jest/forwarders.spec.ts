@@ -2773,6 +2773,8 @@ describe('Forwarders kit blocking', () => {
                 },
                 _RoktManager: {
                     onIdentityComplete: jest.fn(),
+                    _onIdentityComplete: jest.fn(),
+                    processMessageQueue: jest.fn(),
                 },
                 _preInit: {
                     readyQueue: [],

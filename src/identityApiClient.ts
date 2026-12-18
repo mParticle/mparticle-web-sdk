@@ -30,7 +30,7 @@ import { onIdentityRequestSettled } from './privacyTransitions';
 
 const { HTTPCodes, Messages, IdentityMethods } = Constants;
 
-const { Modify } = IdentityMethods;
+const { Modify, Logout } = IdentityMethods;
 
 export interface IIdentityApiClient {
     sendAliasRequest: (
@@ -86,107 +86,104 @@ export default function IdentityAPIClient(
     this: IIdentityApiClient,
     mpInstance: IMParticleWebSDKInstance
 ) {
-    this.sendAliasRequest = async function(
+    const getUploader = (url: string): AsyncUploader =>
+        window.fetch ? new FetchUploader(url) : new XHRUploader(url);
+
+    this.sendAliasRequest = function(
         aliasRequest: IAliasNetworkRequest,
         aliasCallback: IAliasCallback
-    ) {
+    ): Promise<void> {
+        let uploadPayload: IFetchPayload;
+        let uploader: AsyncUploader;
         const { Logger } = mpInstance;
         const { invokeAliasCallback } = mpInstance._Helpers;
-        const { aliasUrl } = mpInstance._Store.SDKConfig;
-        const { devToken: apiKey } = mpInstance._Store;
+        try {
+            const { aliasUrl } = mpInstance._Store.SDKConfig;
+            const { devToken: apiKey } = mpInstance._Store;
 
-        Logger.verbose(Messages.InformationMessages.SendAliasHttp);
+            Logger.verbose(Messages.InformationMessages.SendAliasHttp);
 
-        // https://go.mparticle.com/work/SQDSDKS-6750
-        const uploadUrl = `https://${aliasUrl}${apiKey}/Alias`;
-        const uploader: AsyncUploader = window.fetch
-            ? new FetchUploader(uploadUrl)
-            : new XHRUploader(uploadUrl);
+            // https://go.mparticle.com/work/SQDSDKS-6750
+            uploader = getUploader(`https://${aliasUrl}${apiKey}/Alias`);
 
-        // https://go.mparticle.com/work/SQDSDKS-6568
-        const uploadPayload: IFetchPayload = {
-            method: 'post',
-            headers: {
-                Accept: 'text/plain;charset=UTF-8',
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(aliasRequest),
+            // https://go.mparticle.com/work/SQDSDKS-6568
+            uploadPayload = {
+                method: 'post',
+                headers: {
+                    Accept: 'text/plain;charset=UTF-8',
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify(aliasRequest),
+            };
+        } catch (e) {
+            return Promise.reject(e);
+        }
+
+        const finish = (status: number, message: string, errorMessage?: string) => {
+            Logger.verbose(message);
+            invokeAliasCallback(aliasCallback, status, errorMessage);
         };
 
-        try {
-            const response: Response = await uploader.upload(uploadPayload);
-
-            let aliasResponseBody: IAliasResponseBody;
-            let message: string;
-            let errorMessage: string;
-
-            switch (response.status) {
-                // A successfull Alias request will return without a body
-                case HTTP_ACCEPTED:
-                case HTTP_OK:
-                    // https://go.mparticle.com/work/SQDSDKS-6670
-                    message = 'Received Alias Response from server: ' + JSON.stringify(response.status);
-                    break;
-
-                // Our Alias Request API will 400 if there is an issue with the request body (ie timestamps are too far 
-                // in the past or MPIDs don't exist).
-                // A 400 will return an error in the response body and will go through the happy path to report the error
-                case HTTP_BAD_REQUEST:
-                    // response.json will always exist on a fetch, but can only be await-ed when the
-                    // response is not empty, otherwise it will throw an error.
-                    if (response.json) {
-                        try {
-                            aliasResponseBody = await response.json();
-                        } catch (e) {
-                            Logger.verbose('The request has no response body');
-                        }
-                    } else {
-                        // https://go.mparticle.com/work/SQDSDKS-6568
-                        // XHRUploader returns the response as a string that we need to parse
-                        const xhrResponse = (response as unknown) as XMLHttpRequest;
-        
-                        aliasResponseBody = xhrResponse.responseText
-                            ? JSON.parse(xhrResponse.responseText)
-                            : '';
-                    }
-
-                    const errorResponse: IAliasErrorResponse = aliasResponseBody as unknown as IAliasErrorResponse;
-
-                    if (errorResponse?.message) {
-                        errorMessage = errorResponse.message;
-                    }
-
-                    message =
-                        'Issue with sending Alias Request to mParticle Servers, received HTTP Code of ' +
-                        response.status;
-                    
-                    if (errorResponse?.code) {
-                        message += ' - ' + errorResponse.code;
-                    }
-
-                    break;
-                    
-                // Any unhandled errors, such as 500 or 429, will be caught here as well
-                default: {
-                    throw new Error('Received HTTP Code of ' + response.status);
-                }
-
-            }
-
-            Logger.verbose(message);
-            invokeAliasCallback(aliasCallback, response.status, errorMessage);
-        } catch (e) {
+        const handleErr = (e: unknown) => {
             const errorMessage = getErrorMessage(e);
             Logger.error('Error sending alias request to mParticle servers. ' + errorMessage);
             invokeAliasCallback(
                 aliasCallback,
                 HTTPCodes.noHttpCoverage,
-                errorMessage,
+                errorMessage
             );
+        };
+
+        try {
+            return Promise.resolve(uploader.upload(uploadPayload))
+                .then((response: Response): Promise<void> | void => {
+                    const status = response.status;
+                    if (status === HTTP_ACCEPTED || status === HTTP_OK) {
+                        // https://go.mparticle.com/work/SQDSDKS-6670
+                        finish(
+                            status,
+                            'Received Alias Response from server: ' + JSON.stringify(status)
+                        );
+                        return undefined;
+                    }
+                    if (status === HTTP_BAD_REQUEST) {
+                        const bodyPromise: Promise<IAliasResponseBody | undefined> = response.json
+                            ? Promise.resolve()
+                                  .then(() => response.json())
+                                  .catch(() => {
+                                      Logger.verbose('The request has no response body');
+                                      return undefined;
+                                  })
+                            : Promise.resolve(
+                                  ((response as unknown) as XMLHttpRequest).responseText
+                                      ? JSON.parse(((response as unknown) as XMLHttpRequest).responseText)
+                                      : ''
+                              );
+                        return bodyPromise.then((aliasResponseBody) => {
+                            const errorResponse: IAliasErrorResponse = aliasResponseBody as unknown as IAliasErrorResponse;
+                            const errorMessage =
+                                errorResponse && errorResponse.message
+                                    ? errorResponse.message
+                                    : undefined;
+                            let message =
+                                'Issue with sending Alias Request to mParticle Servers, received HTTP Code of ' +
+                                status;
+                            if (errorResponse && errorResponse.code) {
+                                message += ' - ' + errorResponse.code;
+                            }
+                            finish(status, message, errorMessage);
+                        });
+                    }
+                    throw new Error('Received HTTP Code of ' + status);
+                })
+                .catch(handleErr);
+        } catch (e) {
+            handleErr(e);
+            return Promise.resolve();
         }
     };
 
-    this.sendIdentityRequest = async function(
+    this.sendIdentityRequest = function(
         identityApiRequest: IIdentityAPIRequestData | IIdentityAPIModifyRequestData,
         method: IdentityAPIMethod,
         callback: IdentityCallback,
@@ -194,137 +191,129 @@ export default function IdentityAPIClient(
         parseIdentityResponse: IIdentity['parseIdentityResponse'],
         mpid: MPID,
         knownIdentities?: IKnownIdentities
-    ) {
-        if (mpInstance._RoktManager?.isInitialized) {
-            mpInstance._Store.identifyRequestCount = (mpInstance._Store.identifyRequestCount || 0) + 1;
-            const requestCount = mpInstance._Store.identifyRequestCount;
-            mpInstance.captureTiming(`${requestCount}-identityRequestStart`);
-        }
-        
+    ): Promise<void> {
+        const store = mpInstance._Store;
+        const rokt = mpInstance._RoktManager;
+        const markTiming = (suffix: string) => {
+            if (rokt && rokt.isInitialized) {
+                mpInstance.captureTiming(
+                    `${store.identifyRequestCount}-identityRequest${suffix}`
+                );
+            }
+        };
         const { invokeCallback } = mpInstance._Helpers;
         const { Logger, _ErrorReportingDispatcher: errorReporter } = mpInstance;
-        Logger.verbose(Messages.InformationMessages.SendIdentityBegin);
-        if (!identityApiRequest) {
-            Logger.error(Messages.ErrorMessages.APIRequestEmpty);
-            return;
-        }
-        Logger.verbose(Messages.InformationMessages.SendIdentityHttp);
-
-        if (mpInstance._Store.identityCallInFlight) {
-            invokeCallback(
-                callback,
-                HTTPCodes.activeIdentityRequest,
-                'There is currently an Identity request processing. Please wait for this to return before requesting again'
-            );
-            return;
-        }
-
-        const previousMPID = mpid || null;
-        const uploadUrl = this.getUploadUrl(method, mpid);
-
-        const uploader: AsyncUploader = window.fetch
-            ? new FetchUploader(uploadUrl)
-            : new XHRUploader(uploadUrl);
-
-        // https://go.mparticle.com/work/SQDSDKS-6568
-        const fetchPayload: IdentityApiRequestPayload = {
-            method: 'post',
-            headers: {
-                Accept: 'text/plain;charset=UTF-8',
-                'Content-Type': 'application/json',
-                'x-mp-key': mpInstance._Store.devToken,
-            },
-            body: JSON.stringify(identityApiRequest),
+        const failIdentity = (errorMessage: string, runFailureQueue?: boolean) => {
+            if (rokt && rokt._onIdentityComplete) {
+                rokt._onIdentityComplete(true, method === Logout);
+            }
+            invokeCallback(callback, HTTPCodes.noHttpCoverage, errorMessage);
+            if (runFailureQueue && mpInstance.processQueueOnIdentityFailure) {
+                mpInstance.processQueueOnIdentityFailure();
+            }
+            if (rokt && rokt.processMessageQueue) {
+                rokt.processMessageQueue();
+            }
         };
-        mpInstance._Store.identityCallInFlight = true;
 
+        let previousMPID: MPID | null;
+        let uploader: AsyncUploader;
+        let fetchPayload: IdentityApiRequestPayload;
         try {
-            const response: Response = await uploader.upload(fetchPayload);
+            if (rokt && rokt.isInitialized) {
+                store.identifyRequestCount = (store.identifyRequestCount || 0) + 1;
+                markTiming('Start');
+            }
+            Logger.verbose(Messages.InformationMessages.SendIdentityBegin);
+            if (!identityApiRequest) {
+                Logger.error(Messages.ErrorMessages.APIRequestEmpty);
+                return Promise.resolve();
+            }
+            Logger.verbose(Messages.InformationMessages.SendIdentityHttp);
 
-            let identityResponse: IIdentityResponse;
-            let message: string;
-
-            switch (response.status) {
-                case HTTP_ACCEPTED:
-                case HTTP_OK:
-
-                // Our Identity API will return a 400 error if there is an issue with the requeest body
-                // such as if the body is empty or one of the attributes is missing or malformed
-                // A 400 will return an error in the response body and will go through the happy path to report the error
-                case HTTP_BAD_REQUEST:
-                        
-                    // FetchUploader returns the response as a JSON object that we have to await
-                    if (response.json) {
-                        // https://go.mparticle.com/work/SQDSDKS-6568
-                        // FetchUploader returns the response as a JSON object that we have to await
-                        const responseBody: IdentityResultBody = await response.json();
-
-                        identityResponse = this.getIdentityResponseFromFetch(
-                            response,
-                            responseBody
-                        );
-                    } else {
-                        identityResponse = this.getIdentityResponseFromXHR(
-                            (response as unknown) as XMLHttpRequest
-                        );
-                    }
-
-                    if (identityResponse.status === HTTP_BAD_REQUEST) {
-                        const errorResponse: IdentityApiErrorResponse = identityResponse.responseText as unknown as IdentityApiErrorResponse;
-                        message = 'Issue with sending Identity Request to mParticle Servers, received HTTP Code of ' + identityResponse.status;
-
-                        if (errorResponse?.Errors) {
-                            const errorMessage = errorResponse.Errors.map((error) => error.message).join(', ');
-                            message += ' - ' + errorMessage;
-                        }
-
-                    } else if (Logger.isVerbose()) {
-                        const responseText = identityResponse.responseText;
-                        const { isDevelopmentMode } = mpInstance._Store.SDKConfig;
-                        let responseToLog = responseText;
-                        if (!isDevelopmentMode && responseText?.matched_identities) {
-                            responseToLog = {
-                                ...responseText,
-                                matched_identities: obfuscateData(responseText.matched_identities)
-                            };
-                        }
-                        message = 'Received Identity Response from server: ' + JSON.stringify(responseToLog);
-                    }
-
-                    break;
-                    
-                // Our Identity API will return:
-                // 401 if the `x-mp-key` is incorrect or missing
-                // 403 if the there is a permission or account issue related to the `x-mp-key`
-                // 401 and 403 have no response bodies and should be rejected outright
-                // 5xx server error throws error but RoktManager continues
-                default: {
-                    if (response.status >= HTTP_SERVER_ERROR) {
-                        throw new Error('Received HTTP Code of ' + response.status);
-                    }
-                    
-                    mpInstance._Store.identityCallInFlight = false;
-                    mpInstance._Store.identityCallFailed = false;
-                    const errorMessage = 'Received HTTP Code of ' + response.status;
-                    Logger.error('Error sending identity request to servers - ' + errorMessage);
-                    // A selectPlacements call with no MPID waits for this request, and this
-                    // response reaches neither onIdentityComplete nor processQueueOnIdentityFailure.
-                    mpInstance._RoktManager?.processMessageQueue();
-                    invokeCallback(callback, HTTPCodes.noHttpCoverage, errorMessage);
-                    return;
-                }
+            if (store.identityCallInFlight) {
+                invokeCallback(
+                    callback,
+                    HTTPCodes.activeIdentityRequest,
+                    'There is currently an Identity request processing. Please wait for this to return before requesting again'
+                );
+                return Promise.resolve();
             }
 
-            mpInstance._Store.identityCallInFlight = false;
-            mpInstance._Store.identityCallFailed = false;
+            previousMPID = mpid || null;
+            uploader = getUploader(this.getUploadUrl(method, mpid));
+
+            // https://go.mparticle.com/work/SQDSDKS-6568
+            fetchPayload = {
+                method: 'post',
+                headers: {
+                    Accept: 'text/plain;charset=UTF-8',
+                    'Content-Type': 'application/json',
+                    'x-mp-key': store.devToken,
+                },
+                body: JSON.stringify(identityApiRequest),
+            };
+        } catch (err) {
+            return Promise.reject(err);
+        }
+
+        store.identityCallInFlight = true;
+
+        const onError = (err: unknown) => {
+            store.identityCallInFlight = false;
+            store.identityCallFailed = true;
+            markTiming('End');
+
+            const errorMessage = getErrorMessage(err);
+            const msg = 'Error sending identity request to servers - ' + errorMessage;
+            Logger.error(msg);
+            if (errorReporter) {
+                errorReporter.report({
+                    message: msg,
+                    code: ErrorCodes.IDENTITY_REQUEST,
+                    severity: WSDKErrorSeverity.ERROR,
+                });
+            }
+
+            // Clear wait state before invokeCallback and drain after so a callback that
+            // starts another identity request is not blocked by a queued selectPlacements.
+            failIdentity(errorMessage, true);
+        };
+
+        const settle = () => {
+            // An initial identify deferred behind this request can run now.
+            onIdentityRequestSettled(mpInstance);
+        };
+
+        const handleParsed = (identityResponse: IIdentityResponse) => {
+            let message: string | undefined;
+            if (identityResponse.status === HTTP_BAD_REQUEST) {
+                const errorResponse: IdentityApiErrorResponse = identityResponse.responseText as unknown as IdentityApiErrorResponse;
+                message = 'Issue with sending Identity Request to mParticle Servers, received HTTP Code of ' + identityResponse.status;
+
+                if (errorResponse && errorResponse.Errors) {
+                    const errorMessage = errorResponse.Errors.map((error) => error.message).join(', ');
+                    message += ' - ' + errorMessage;
+                }
+            } else if (Logger.isVerbose()) {
+                const responseText = identityResponse.responseText;
+                let responseToLog = responseText;
+                if (!store.SDKConfig.isDevelopmentMode && responseText && responseText.matched_identities) {
+                    responseToLog = {
+                        ...responseText,
+                        matched_identities: obfuscateData(responseText.matched_identities),
+                    };
+                }
+                message = 'Received Identity Response from server: ' + JSON.stringify(responseToLog);
+            }
+
+            store.identityCallInFlight = false;
+            store.identityCallFailed = false;
 
             if (message) {
                 Logger.verbose(message);
             }
-            if (mpInstance._RoktManager?.isInitialized) {
-                const requestCount = mpInstance._Store.identifyRequestCount;
-                mpInstance.captureTiming(`${requestCount}-identityRequestEnd`);
-            }
+            markTiming('End');
             parseIdentityResponse(
                 identityResponse,
                 previousMPID,
@@ -334,31 +323,51 @@ export default function IdentityAPIClient(
                 knownIdentities,
                 false
             );
+        };
+
+        try {
+            return Promise.resolve(uploader.upload(fetchPayload))
+                .then((response: Response): Promise<void> | void => {
+                    const status = response.status;
+                    if (status === HTTP_ACCEPTED || status === HTTP_OK || status === HTTP_BAD_REQUEST) {
+                        if (response.json) {
+                            // https://go.mparticle.com/work/SQDSDKS-6568
+                            // FetchUploader returns the response as a JSON object that we have to await
+                            return Promise.resolve(response.json()).then((responseBody: IdentityResultBody) =>
+                                handleParsed(this.getIdentityResponseFromFetch(response, responseBody))
+                            );
+                        }
+                        handleParsed(
+                            this.getIdentityResponseFromXHR((response as unknown) as XMLHttpRequest)
+                        );
+                        return undefined;
+                    }
+                    const errorMessage = 'Received HTTP Code of ' + status;
+                    if (status >= HTTP_SERVER_ERROR) {
+                        throw new Error(errorMessage);
+                    }
+
+                    store.identityCallInFlight = false;
+                    store.identityCallFailed = false;
+                    Logger.error('Error sending identity request to servers - ' + errorMessage);
+                    // Clear the failed request's wait state and notify the kit before invokeCallback
+                    // so a callback that starts a retry gets a fresh wait, then drain after invokeCallback
+                    // so a queued selectPlacements does not take the in-flight slot before the retry.
+                    failIdentity(errorMessage);
+                    return undefined;
+                })
+                .catch(onError)
+                .then(settle, (err) => {
+                    settle();
+                    throw err;
+                });
         } catch (err) {
-            mpInstance._Store.identityCallInFlight = false;
-            mpInstance._Store.identityCallFailed = true;
-            if (mpInstance._RoktManager?.isInitialized) {
-                const requestCount = mpInstance._Store.identifyRequestCount;
-                mpInstance.captureTiming(`${requestCount}-identityRequestEnd`);
+            try {
+                onError(err);
+            } finally {
+                settle();
             }
-
-            const errorMessage = getErrorMessage(err);
-            const msg = 'Error sending identity request to servers' + ' - ' + errorMessage;
-            Logger.error(msg);
-            errorReporter?.report({
-                message: msg,
-                code: ErrorCodes.IDENTITY_REQUEST,
-                severity: WSDKErrorSeverity.ERROR,
-            });
-
-            mpInstance.processQueueOnIdentityFailure?.();
-            // processQueueOnIdentityFailure does nothing once the SDK is initialized, and a
-            // selectPlacements call with no MPID can still be waiting for this request.
-            mpInstance._RoktManager?.processMessageQueue();
-            invokeCallback(callback, HTTPCodes.noHttpCoverage, errorMessage);
-        } finally {
-            // An initial identify deferred behind this request can run now.
-            onIdentityRequestSettled(mpInstance);
+            return Promise.resolve();
         }
     };
 

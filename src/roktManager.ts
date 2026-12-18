@@ -14,6 +14,7 @@ import {
     obfuscateDevData,
     getErrorMessage,
     hasOwnProp,
+    findKeyInObject,
     isObject,
 } from "./utils";
 import { SDKIdentityApi } from "./identity.interfaces";
@@ -199,6 +200,190 @@ function buildMappingLookup(placementAttributesMapping: Dictionary<string>[]): D
 // add-to-cart click apart from a cart open, so a new one never evicts another.
 const CHECKOUT_INTENT_BUFFER_LIMIT = 6;
 const CHECKOUT_INTENT_MAX_AGE_MS = 30000;
+// Bounds how long a first-visit selectPlacements waits for the start-up identify
+// so a stalled identity request does not leave the promise unsettled forever.
+const FIRST_MPID_WAIT_TIMEOUT_MS = 3000;
+
+type PendingFirstMPIDEntry = [Dictionary<RoktAttributeValueType>, UserIdentities, number?];
+
+interface IRoktFirstMPIDWait {
+    t?: ReturnType<typeof setTimeout>;
+    o?: boolean;
+    p?: PendingFirstMPIDEntry[];
+    u?: string;
+    l?: boolean;
+    k?: Dictionary<[RoktAttributeValueType, number, string]>;
+}
+
+function clearFirstMPIDWait(manager: RoktManager, keepPending?: boolean): void {
+    const w = manager._w;
+    if (w) {
+        clearTimeout(w.t);
+        w.t = w.o = undefined;
+        if (!keepPending || !w.p) {
+            manager._w = undefined;
+        }
+    }
+}
+
+function warnAttrSkip(log: SDKLoggerApi | undefined, reason: string): void {
+    if (log) {
+        log.warning('selectPlacements attributes were not set because ' + reason);
+    }
+}
+
+function getUserIds(user: AttributeTargetUser | null | undefined): UserIdentities {
+    const ui = user && user.getUserIdentities && user.getUserIdentities();
+    return (ui && ui.userIdentities) || {};
+}
+
+function idSet(
+    manager: RoktManager,
+    curIds: UserIdentities,
+    newIds: UserIdentities,
+    entries: Array<[Dictionary<RoktAttributeValueType>, UserIdentities, Dictionary<RoktAttributeValueType>?]>,
+    startupMpid?: string
+): void {
+    const idSvc = manager['identityService'];
+    const log = manager['logger'];
+    const apply = (user: AttributeTargetUser | null | undefined) => {
+        const resMpid = user && (user as IMParticleUser).getMPID ? (user as IMParticleUser).getMPID() : '';
+        const diffProfile = startupMpid && resMpid && resMpid !== startupMpid;
+        for (let i = 0; i < entries.length; i++) {
+            const attrs = diffProfile && entries[i][2] ? entries[i][2]! : entries[i][0];
+            if (!isEmpty(attrs)) {
+                manager['setUserAttributes'](user, attrs, entries[i][1]);
+            }
+        }
+    };
+    try {
+        idSvc.identify(
+            { userIdentities: { ...curIds, ...newIds } },
+            (res) => {
+                const code = Number(res && res.httpCode);
+                if (code && (code >= 400 || code < 0) && log) {
+                    log.error('Background identify failed with HTTP ' + code);
+                }
+                apply(res && res.getUser ? res.getUser() : undefined);
+            }
+        );
+    } catch (err) {
+        if (log) {
+            log.error('Background identify threw an error: ' + getErrorMessage(err));
+        }
+        apply(idSvc.getCurrentUser());
+    }
+}
+
+function drainWait(manager: RoktManager, deferId?: boolean, isLogout?: boolean): void {
+    const w = manager._w;
+    if (!w || !w.p) {
+        clearFirstMPIDWait(manager);
+        return;
+    }
+    const idSvc = !isLogout ? manager['identityService'] : null;
+    const ready = manager.isReady();
+    if (!deferId && !ready) {
+        return;
+    }
+    const user = idSvc ? idSvc.getCurrentUser() : null;
+    if (manager._isOptedOut()) {
+        clearFirstMPIDWait(manager);
+        return;
+    }
+    const mpid = user && user.getMPID ? user.getMPID() : '';
+    const loggedIn = !!(user && user.isLoggedIn && user.isLoggedIn());
+    const first = deferId && (w.u === undefined || (!w.u && !loggedIn));
+    if (!idSvc || (!first && (mpid !== w.u || loggedIn !== w.l))) {
+        warnAttrSkip(manager['logger'], 'the user changed.');
+        clearFirstMPIDWait(manager);
+        return;
+    }
+    clearFirstMPIDWait(manager, true);
+    w.u = mpid;
+    w.l = loggedIn;
+    if (deferId && (!first || !ready)) {
+        return;
+    }
+    const pending = w.p;
+    const wrote = w.k;
+    if (!deferId) {
+        manager._w = undefined;
+        manager['currentUser'] = user;
+    }
+    const curIds = getUserIds(user);
+    const existing = user && user.getAllUserAttributes ? user.getAllUserAttributes() : null;
+    const merged: UserIdentities = {};
+    const out: Array<[Dictionary<RoktAttributeValueType>, UserIdentities, (number | Dictionary<RoktAttributeValueType>)?]> = [];
+    let nextWrote: Dictionary<[RoktAttributeValueType, number, string]> | undefined;
+    for (let i = 0; i < pending.length; i++) {
+        const entry = pending[i];
+        const attrs = entry[0];
+        const ids = entry[1];
+        const entryIdx = entry[2];
+        let needId = false;
+        for (const k in ids) {
+            if (hasOwnProp(ids, k) && manager['hasIdentityChanged'](curIds[k], ids[k])) {
+                merged[k] = ids[k];
+                needId = true;
+            }
+        }
+        if (needId && deferId) {
+            out.push([attrs, ids, i]);
+            continue;
+        }
+        let fresh: Dictionary<RoktAttributeValueType> = attrs;
+        if (existing) {
+            fresh = {};
+            for (const k in attrs) {
+                if (hasOwnProp(attrs, k)) {
+                    const exKey = findKeyInObject(existing, k);
+                    const prev = wrote && wrote[k.toLowerCase()];
+                    if (
+                        !exKey ||
+                        (prev &&
+                            exKey === prev[2] &&
+                            existing[exKey] === prev[0] &&
+                            (entryIdx === undefined || entryIdx > prev[1]))
+                    ) {
+                        fresh[k] = attrs[k];
+                    }
+                }
+            }
+        }
+        if (needId) {
+            if (!isEmpty(attrs)) {
+                out.push([fresh, ids, attrs]);
+            }
+        } else if (user && !isEmpty(fresh)) {
+            const written = manager['setUserAttributes'](user, fresh, ids);
+            if (deferId && written) {
+                nextWrote = nextWrote || Object.create(null);
+                for (const k in fresh) {
+                    if (hasOwnProp(fresh, k)) {
+                        nextWrote[k.toLowerCase()] = [fresh[k], i, k];
+                    }
+                }
+            }
+        }
+    }
+    if (deferId) {
+        if (out.length) {
+            w.p = out as PendingFirstMPIDEntry[];
+            w.k = nextWrote;
+        } else {
+            manager._w = undefined;
+        }
+    } else if (!isEmpty(merged)) {
+        idSet(
+            manager,
+            curIds,
+            merged,
+            out as Array<[Dictionary<RoktAttributeValueType>, UserIdentities, Dictionary<RoktAttributeValueType>?]>,
+            mpid
+        );
+    }
+}
 
 type AttributeTargetUser = Pick<IMParticleUser, 'getUserIdentities' | 'setUserAttributes'>;
 
@@ -457,7 +642,9 @@ function notifyKit(
     }
 }
 
-function dropQueuedPlacements(queue: Map<string, IRoktMessage>): void {
+function dropQueuedPlacements(mgr: RoktManager, keepPending?: boolean): void {
+    clearFirstMPIDWait(mgr, keepPending);
+    const queue = mgr['messageQueue'];
     queue.forEach((msg, id) => {
         if (msg.methodName === 'selectPlacements') {
             queue.delete(id);
@@ -466,13 +653,6 @@ function dropQueuedPlacements(queue: Map<string, IRoktMessage>): void {
             }
         }
     });
-}
-
-function getUserIdentitiesMap(
-    user?: { getUserIdentities?: () => { userIdentities?: UserIdentities } | null } | null
-): UserIdentities {
-    const res = user && user.getUserIdentities ? user.getUserIdentities() : null;
-    return (res && res.userIdentities) || {};
 }
 
 function revokeIfDisallowed(
@@ -493,7 +673,7 @@ function revokeIfDisallowed(
     state.a = allowed;
     if (!allowed && (!onTransitionOnly || wasAllowed)) {
         if (dropQueue) {
-            dropQueuedPlacements(mgr['messageQueue']);
+            dropQueuedPlacements(mgr, true);
         }
         notifyKit(mgr.kit, 'onConsentRevoked', mgr['logger']);
     }
@@ -512,6 +692,8 @@ export default class RoktManager {
     private launcherOptions?: IRoktLauncherOptions;
     /** @internal */
     private cookieConsentManager?: ICookieConsentManager;
+    /** @internal */
+    _w?: IRoktFirstMPIDWait;
     private logger: SDKLoggerApi;
     private errorReporter: IErrorReportingService;
     private loggingService: ILoggingService;
@@ -559,7 +741,7 @@ export default class RoktManager {
     /** @internal */
     public _onOptOut(isOptingOut: boolean, shouldNotifyKit?: boolean): void {
         if (isOptingOut) {
-            dropQueuedPlacements(this.messageQueue);
+            dropQueuedPlacements(this);
         }
         if (shouldNotifyKit) {
             notifyKit(this.kit, 'setOptOut', this.logger, isOptingOut);
@@ -577,7 +759,7 @@ export default class RoktManager {
         this._s.c = null;
         this._s.d = true;
         this._s.a = undefined;
-        dropQueuedPlacements(this.messageQueue);
+        dropQueuedPlacements(this);
         const prevKit = this.kit;
         this.kit = null;
         this.initialized = false;
@@ -719,7 +901,7 @@ export default class RoktManager {
             notifyKit(prevKit, 'onDetach', this.logger);
         }
         if (this._isOptedOut()) {
-            dropQueuedPlacements(this.messageQueue);
+            dropQueuedPlacements(this);
         } else if (this.kit) {
             revokeIfDisallowed(this, true);
         } else {
@@ -858,14 +1040,12 @@ export default class RoktManager {
     // from being logged.
     public hasTargetingOptOut(): boolean {
         const options = this.launcherOptions || {};
-        if (
+        return !!(
             options.noTargeting ||
             options.doNotShareOrSell ||
-            this.hasPageTargetingOptOut()
-        ) {
-            return true;
-        }
-        return hasGlobalPrivacyControl();
+            this.hasPageTargetingOptOut() ||
+            hasGlobalPrivacyControl()
+        );
     }
 
     // Checkout intent is off unless the flag is on, and under opt-out, any Rokt
@@ -902,16 +1082,12 @@ export default class RoktManager {
     // suppressed, link clicks are forwarded or the attached kit handles per-link
     // withholding, and the browser exposes the composed path the detector reads.
     public isCheckoutIntentLive(): boolean {
-        if (this.isCheckoutIntentSuppressed()) {
-            return false;
-        }
-        if (
-            !this.autoLinkClicksForwarded &&
-            !kitSupportsLinkIntentWithholding(this.kit)
-        ) {
-            return false;
-        }
-        return typeof Event !== 'undefined' && isFunction(Event.prototype.composedPath);
+        return (
+            !this.isCheckoutIntentSuppressed() &&
+            (this.autoLinkClicksForwarded || kitSupportsLinkIntentWithholding(this.kit)) &&
+            typeof Event !== 'undefined' &&
+            isFunction(Event.prototype.composedPath)
+        );
     }
 
     // Reads `this.kit` at call time; before a kit attaches the signal is buffered
@@ -1006,20 +1182,34 @@ export default class RoktManager {
                 this.captureTiming(PerformanceMarkType.JointSdkSelectPlacements);
             }
 
-            if (this._isOptedOut() || (!this.isReady() && this._s.d)) {
+            const ready = this.isReady();
+            if (this._isOptedOut() || (!ready && this._s.d)) {
                 return Promise.resolve(createEmptyRoktSelection());
             }
 
             // A first visit has no MPID until its start-up identify returns, and a selection sent
-            // before then carries none, so only a user with no MPID waits for an identity request.
-            const identityInFlight = !!(this.store && this.store.identityCallInFlight);
-            const activeUser = identityInFlight ? this.identityService.getCurrentUser() : null;
-            const awaitingFirstMPID = identityInFlight && !(activeUser && activeUser.getMPID());
-            if (!this.isReady() || awaitingFirstMPID) {
+            // before then carries none, so only a user with no MPID waits for an identity request,
+            // bounded by FIRST_MPID_WAIT_TIMEOUT_MS so a stalled identify cannot hang placements.
+            const store = this.store;
+            const identityInFlight = !!(store && store.identityCallInFlight);
+            const w = this._w;
+            let currentUser: IMParticleUser | null;
+            const awaitingFirstMPID =
+                ready &&
+                identityInFlight &&
+                !(w && w.o) &&
+                !((currentUser = this.identityService.getCurrentUser()) && currentUser.getMPID());
+            if (!ready || awaitingFirstMPID) {
+                if (awaitingFirstMPID && !(w && w.t)) {
+                    const next: IRoktFirstMPIDWait = (this._w = w || {});
+                    next.t = setTimeout(() => {
+                        next.t = undefined;
+                        next.o = true;
+                        this.processMessageQueue();
+                    }, FIRST_MPID_WAIT_TIMEOUT_MS);
+                }
                 return this.deferredCall<IRoktSelection>('selectPlacements', options);
             }
-
-            this.currentUser = this.identityService.getCurrentUser();
 
             // Like the iOS and Android SDKs, a user with an MPID does not wait for an identity request,
             // so the selection can go out for the user from before it. The log counts how often that happens.
@@ -1033,40 +1223,43 @@ export default class RoktManager {
             const { attributes } = options;
             const sandboxValue = (attributes && attributes.sandbox) || null;
             const mappedAttributes = this.mapPlacementAttributes(attributes, this.placementAttributesMapping);
-            if (this.logger && this.logger.isVerbose()) {
-                const isDev = !!(this.store && this.store.SDKConfig && this.store.SDKConfig.isDevelopmentMode);
+            const log = this.logger;
+            if (log && log.isVerbose()) {
+                const isDev = !!(store && store.SDKConfig && store.SDKConfig.isDevelopmentMode);
                 const attributesToLog = obfuscateDevData(attributes, isDev);
-                this.logger.verbose(`mParticle.Rokt selectPlacements called with attributes:\n${JSON.stringify(attributesToLog, null, 2)}`);
+                log.verbose(`mParticle.Rokt selectPlacements called with attributes:\n${JSON.stringify(attributesToLog, null, 2)}`);
             }
 
-            const currentUserIdentities = getUserIdentitiesMap(this.currentUser);
+            const curUser = (this.currentUser = this.identityService.getCurrentUser());
+            const currentUserIdentities = getUserIds(curUser);
 
             const currentEmail = currentUserIdentities.email;
             const newEmail = mappedAttributes.email as string;
 
             let currentHashedEmail: string | undefined;
             let newHashedEmail: string | undefined;
-            
+            const shaType = this.mappedEmailShaIdentityType;
+
             // Hashed email identity is valid if it is set to Other-Other10
             const isValidHashedEmailIdentityType =
-                this.mappedEmailShaIdentityType &&
-                IdentityType.getIdentityType(this.mappedEmailShaIdentityType) !== false;
+                shaType && IdentityType.getIdentityType(shaType) !== false;
 
             if (isValidHashedEmailIdentityType) {
-                currentHashedEmail = currentUserIdentities[this.mappedEmailShaIdentityType];
+                currentHashedEmail = currentUserIdentities[shaType];
                 newHashedEmail =
                     (mappedAttributes['emailsha256'] as string) ||
-                    (mappedAttributes[this.mappedEmailShaIdentityType] as string) ||
+                    (mappedAttributes[shaType] as string) ||
                     undefined;
             }
 
             const emailChanged = this.hasIdentityChanged(currentEmail, newEmail);
             const hashedEmailChanged = this.hasIdentityChanged(currentHashedEmail, newHashedEmail);
 
-            const newIdentities: UserIdentities = {};
-            const warnMismatch = (label: string, currentLabel: string, field: string): void => {
-                const msg = `${label} mismatch detected. Current ${currentLabel} differs from ${field} passed to selectPlacements call. Proceeding to call identify with ${field} from selectPlacements call. Please verify your implementation.`;
-                this.logger.warning(msg);
+            const reportMismatch = (prefix: string, cur: string, passed: string) => {
+                const msg = `${prefix} mismatch detected. Current ${cur} differs from ${passed} passed to selectPlacements call. Proceeding to call identify with ${passed} from selectPlacements call. Please verify your implementation.`;
+                if (log) {
+                    log.warning(msg);
+                }
                 if (this.errorReporter) {
                     this.errorReporter.report({
                         message: msg,
@@ -1075,53 +1268,36 @@ export default class RoktManager {
                     });
                 }
             };
+
+            const newIdentities: UserIdentities = {};
             if (emailChanged) {
                 newIdentities.email = newEmail;
                 if (newEmail) {
-                    warnMismatch('Email', 'email', 'email');
+                    reportMismatch('Email', 'email', 'email');
                 }
             }
 
             if (hashedEmailChanged) {
-                newIdentities[this.mappedEmailShaIdentityType] = newHashedEmail;
-                warnMismatch('emailsha256', 'mParticle hashedEmail', 'hashedEmail');
+                newIdentities[shaType] = newHashedEmail;
+                reportMismatch('emailsha256', 'mParticle hashedEmail', 'hashedEmail');
             }
             
             const userAttributes = this.toUserAttributes(attributes, this.placementAttributesMapping);
 
-            if (isEmpty(newIdentities)) {
-                this.setUserAttributes(this.currentUser, userAttributes);
-            } else {
-                // Fire-and-forget identify — best-effort, does not block selectPlacements
-                try {
-                    this.identityService.identify(
-                        {
-                            userIdentities: {
-                                ...currentUserIdentities,
-                                ...newIdentities,
-                            },
-                        },
-                        (result) => {
-                            const httpCode = Number(result && result.httpCode);
-                            if (httpCode && (httpCode >= 400 || httpCode < 0)) {
-                                this.logger.error(
-                                    'Background identify failed with HTTP ' + httpCode
-                                );
-                            }
-                            this.setUserAttributes(
-                                result && result.getUser ? result.getUser() : undefined,
-                                userAttributes,
-                                newIdentities
-                            );
-                        }
-                    );
-                } catch (error) {
-                    this.logger.error(
-                        'Background identify threw an error: ' +
-                            getErrorMessage(error)
-                    );
-                    this.setUserAttributes(this.identityService.getCurrentUser(), userAttributes, newIdentities);
+            if (!curUser && identityInFlight && w && w.o) {
+                if (!isEmpty(userAttributes) || !isEmpty(newIdentities)) {
+                    const p = (w.p = w.p || []);
+                    if (p.length >= 10) {
+                        p.shift();
+                    }
+                    p.push([userAttributes, newIdentities]);
                 }
+            } else if (isEmpty(newIdentities)) {
+                this.setUserAttributes(curUser, userAttributes);
+            } else {
+                idSet(this, currentUserIdentities, newIdentities, [
+                    [userAttributes, newIdentities],
+                ]);
             }
 
             // The identify above needs every identity, so currentUserIdentities stays unfiltered.
@@ -1130,10 +1306,10 @@ export default class RoktManager {
                 this.currentUser && this.createFilteredUser
                     ? this.createFilteredUser(this.currentUser.getMPID())
                     : null;
-            const roktUserIdentities = getUserIdentitiesMap(roktUser);
+            const roktUserIdentities = getUserIds(roktUser);
 
-            const timeOnSite = this.store && this.store.getTimeOnSite ? this.store.getTimeOnSite() : undefined;
-            const totalTimeOnSite = this.store && this.store.getTotalTimeOnSite ? this.store.getTotalTimeOnSite() : undefined;
+            const timeOnSite = store && store.getTimeOnSite ? store.getTimeOnSite() : undefined;
+            const totalTimeOnSite = store && store.getTotalTimeOnSite ? store.getTotalTimeOnSite() : undefined;
 
             const enrichedAttributes: RoktAttributes = { ...mappedAttributes };
             if (sandboxValue !== null) {
@@ -1159,13 +1335,13 @@ export default class RoktManager {
             if (
                 isValidHashedEmailIdentityType &&
                 !enrichedAttributes.emailsha256 &&
-                !enrichedAttributes[this.mappedEmailShaIdentityType]
+                !enrichedAttributes[shaType]
             ) {
-                const hashedEmail = roktUserIdentities[this.mappedEmailShaIdentityType];
+                const hashedEmail = roktUserIdentities[shaType];
                 if (hashedEmail) {
                     enrichedAttributes.emailsha256 = hashedEmail;
-                } else if (currentUserIdentities[this.mappedEmailShaIdentityType]) {
-                    this.logFilteredIdentity(this.mappedEmailShaIdentityType);
+                } else if (currentUserIdentities[shaType]) {
+                    this.logFilteredIdentity(shaType);
                 }
             }
 
@@ -1190,10 +1366,11 @@ export default class RoktManager {
                 return Promise.resolve(createEmptyRoktSelection());
             }
             const consentAllowed = isEnabledForUserConsent(this._s.c, this.identityService.getCurrentUser());
-            this._s.a = consentAllowed;
             if (!consentAllowed) {
+                revokeIfDisallowed(this, true, undefined, true);
                 return Promise.resolve(createEmptyRoktSelection());
             }
+            this._s.a = true;
 
             return Promise.resolve(this.kit.selectPlacements(enrichedOptions));
         } catch (error) {
@@ -1226,34 +1403,33 @@ export default class RoktManager {
             return {};
         };
         try {
-            if (!attributes || typeof attributes !== 'object') {
+            let keys: string[];
+            if (
+                !attributes ||
+                typeof attributes !== 'object' ||
+                !(keys = Object.keys(attributes)).length
+            ) {
                 return Promise.resolve({});
             }
-            const keys = Object.keys(attributes);
-            if (!keys.length) {
-                return Promise.resolve({});
-            }
-            const pairs = keys.map(key => {
-                const attributeValue = attributes[key] as RoktAttributeValueType;
-                return Promise.resolve(this.hashSha256(attributeValue)).then(hashedValue => ({
-                    key,
-                    attributeValue,
-                    hashedValue,
-                }));
+            const values = keys.map((key) => {
+                const value = attributes[key];
+                return Array.isArray(value) ? value.slice() : value;
             });
-            return Promise.all(pairs)
-                .then(results => {
-                    const hashedAttributes: RoktAttributes = {};
-                    for (let i = 0; i < results.length; i++) {
-                        const r = results[i];
-                        hashedAttributes[r.key] = r.attributeValue;
-                        if (r.hashedValue) {
-                            hashedAttributes[`${r.key}sha256`] = r.hashedValue;
-                        }
+            return Promise.all(
+                values.map((value) =>
+                    this.hashSha256(value as RoktAttributeValueType)
+                )
+            ).then((hashes) => {
+                const hashedAttributes: RoktAttributes = {};
+                for (let i = 0; i < keys.length; i++) {
+                    const key = keys[i];
+                    hashedAttributes[key] = values[i];
+                    if (hashes[i]) {
+                        hashedAttributes[`${key}sha256`] = hashes[i];
                     }
-                    return hashedAttributes;
-                })
-                .catch(onErr);
+                }
+                return hashedAttributes;
+            }, onErr);
         } catch (error) {
             return Promise.resolve(onErr(error));
         }
@@ -1303,31 +1479,30 @@ export default class RoktManager {
      * @returns {Promise<void>} Resolves once the launcher has torn down. Never rejects.
      */
     public terminate(): Promise<void> {
-        if (!this.isReady()) {
-            if (this.logger) {
-                this.logger.verbose('mParticle.Rokt.terminate called before the Rokt kit was ready. Nothing to terminate.');
-            }
-            return Promise.resolve();
-        }
+        dropQueuedPlacements(this, true);
 
-        if (!isFunction(this.kit.terminate)) {
-            if (this.logger) {
-                this.logger.error('mParticle.Rokt.terminate is not supported by the attached Rokt Kit version.');
+        const log = this.logger;
+        if (this.kit && !isFunction(this.kit.terminate)) {
+            if (log) {
+                log.error('mParticle.Rokt.terminate is not supported by the attached Rokt Kit version.');
             }
-            return Promise.resolve();
-        }
-
-        const onErr = (error: unknown): void => {
-            if (this.logger) {
-                this.logger.error(`Failed to terminate the Rokt launcher: ${getErrorMessage(error)}`);
+        } else if (!this.isReady()) {
+            if (log) {
+                log.verbose('mParticle.Rokt.terminate called before the Rokt kit was ready. Nothing to terminate.');
             }
-        };
-        try {
-            return Promise.resolve(this.kit.terminate()).catch(onErr);
-        } catch (error) {
-            onErr(error);
-            return Promise.resolve();
+        } else {
+            const onErr = (error: unknown) => {
+                if (log) {
+                    log.error(`Failed to terminate the Rokt launcher: ${getErrorMessage(error)}`);
+                }
+            };
+            try {
+                return Promise.resolve(this.kit.terminate()).then(noop, onErr);
+            } catch (error) {
+                onErr(error);
+            }
         }
+        return Promise.resolve();
     }
 
     public onShoppableAdsReady(callback: () => void): void {
@@ -1453,32 +1628,40 @@ export default class RoktManager {
     private setUserAttributes(
         user: AttributeTargetUser | null | undefined,
         userAttributes: Dictionary<RoktAttributeValueType>,
-        identitiesUserMustNotContradict: UserIdentities = {}
-    ): void {
+        identitiesUserMustNotContradict?: UserIdentities
+    ): boolean {
+        const log = this.logger;
+        let reason: string | undefined;
         if (!user) {
-            this.logger.warning('selectPlacements attributes were not set because there is no user to set them on.');
-            return;
-        }
-
-        try {
-            if (this.hasContradictingIdentity(user, identitiesUserMustNotContradict)) {
-                this.logger.warning(
-                    'selectPlacements attributes were not set because identify did not resolve to a user with the passed email or hashed email.'
-                );
-                return;
+            reason = 'there is no user to set them on.';
+        } else {
+            try {
+                if (
+                    identitiesUserMustNotContradict &&
+                    this.hasContradictingIdentity(user, identitiesUserMustNotContradict)
+                ) {
+                    reason = 'identify did not resolve to a user with the passed email or hashed email.';
+                } else {
+                    user.setUserAttributes(userAttributes);
+                    return true;
+                }
+            } catch (error) {
+                if (log) {
+                    log.error('Error setting user attributes: ' + error);
+                }
+                return false;
             }
-            user.setUserAttributes(userAttributes);
-        } catch (error) {
-            this.logger.error('Error setting user attributes: ' + error);
         }
+        warnAttrSkip(log, reason);
+        return false;
     }
 
     private hasContradictingIdentity(user: AttributeTargetUser, identities: UserIdentities): boolean {
-        const userIdentities = getUserIdentitiesMap(user);
-        return Object.keys(identities).some((identityType) => {
-            const userValue = userIdentities[identityType];
-            return !!userValue && userValue !== identities[identityType];
-        });
+        const ids = getUserIds(user);
+        return Object.keys(identities).some(
+            (identityType) =>
+                !!ids[identityType] && ids[identityType] !== identities[identityType]
+        );
     }
 
     private mapPlacementAttributes(attributes: RoktAttributes, placementAttributesMapping: Dictionary<string>[]): RoktAttributes {
@@ -1495,20 +1678,37 @@ export default class RoktManager {
     }
 
     public onIdentityComplete(): void {
-        revokeIfDisallowed(this, true, undefined, true);
+        this._onIdentityComplete();
+    }
+
+    /** @internal */
+    public _onIdentityComplete(deferQueue?: boolean, isLogout?: boolean): void {
+        if (!deferQueue) {
+            revokeIfDisallowed(this, true, undefined, true);
+        }
+        drainWait(this, true, isLogout);
+        notifyKit(this.kit, 'onIdentityComplete', this.logger, isLogout);
         if (this.isReady()) {
             this.currentUser = this.identityService.getCurrentUser();
-            this.processMessageQueue();
+            if (!deferQueue) {
+                this.processMessageQueue();
+            }
         }
     }
 
     public processMessageQueue(): void {
+        revokeIfDisallowed(this, true, undefined, true);
+        if (!this.store || !this.store.identityCallInFlight) {
+            drainWait(this);
+        }
+
         if (!this.isReady() || this.messageQueue.size === 0) {
             return;
         }
 
-        if (this.logger) {
-            this.logger.verbose(`RoktManager: Processing ${this.messageQueue.size} queued messages`);
+        const log = this.logger;
+        if (log) {
+            log.verbose(`RoktManager: Processing ${this.messageQueue.size} queued messages`);
         }
 
         const messagesToProcess = Array.from(this.messageQueue.values());
@@ -1518,26 +1718,26 @@ export default class RoktManager {
         
         messagesToProcess.forEach((message) => {
             if (!(message.methodName in this) || !isFunction(this[message.methodName])) {
-                if (this.logger) {
-                    this.logger.error(`RoktManager: Method ${message.methodName} not found`);
+                if (log) {
+                    log.error(`RoktManager: Method ${message.methodName} not found`);
                 }
 
                 return;
             }
 
-            if (this.logger && this.logger.isVerbose()) {
+            if (log && log.isVerbose()) {
                 const isDev = !!(this.store && this.store.SDKConfig && this.store.SDKConfig.isDevelopmentMode);
                 const payloadToLog = obfuscateDevData(message.payload, isDev);
-                this.logger.verbose(`RoktManager: Processing queued message: ${message.methodName} with payload: ${JSON.stringify(payloadToLog)}`);
+                log.verbose(`RoktManager: Processing queued message: ${message.methodName} with payload: ${JSON.stringify(payloadToLog)}`);
             }
 
             // Capture resolve/reject functions before async processing
-            const resolve = message.resolve;
+            const resolve = message.resolve as ((value: any) => void) | undefined;
             const reject = message.reject;
 
             const handleError = (error: unknown) => {
-                if (this.logger) {
-                    this.logger.error(
+                if (log) {
+                    log.error(
                         `RoktManager: Error processing message '${message.methodName}': ${getErrorMessage(error)}`
                     );
                 }
@@ -1549,13 +1749,7 @@ export default class RoktManager {
             try {
                 const result = (this[message.methodName] as Function)(message.payload);
                 // Handle both sync and async methods
-                Promise.resolve(result)
-                    .then((resolvedResult) => {
-                        if (resolve) {
-                            resolve(resolvedResult);
-                        }
-                    })
-                    .catch(handleError);
+                Promise.resolve(result).then(resolve).catch(handleError);
             } catch (error) {
                 handleError(error);
             }

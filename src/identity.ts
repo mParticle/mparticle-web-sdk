@@ -1437,6 +1437,16 @@ export default function Identity(
         let identityApiResult;
         let newUser;
         let newIdentitiesByType = {};
+        let roktNotified = false;
+        const notifyRokt = () => {
+            if (!roktNotified) {
+                roktNotified = true;
+                mpInstance._RoktManager._onIdentityComplete(
+                    true,
+                    method === Logout
+                );
+            }
+        };
         const runLt = ((mpInstance._Forwarders as any) || {})._lt;
         let lt: any;
 
@@ -1626,6 +1636,8 @@ export default function Identity(
                 );
             }
 
+            notifyRokt();
+
             if (callback) {
                 const callbackCode =
                     identityResponse.status === 0
@@ -1662,6 +1674,7 @@ export default function Identity(
             if (lt) {
                 runLt(2);
             }
+            notifyRokt();
             if (callback) {
                 mpInstance._Helpers.invokeCallback(
                     callback,
@@ -1675,7 +1688,7 @@ export default function Identity(
         }
         mpInstance._Store.isInitialized = true;
 
-        mpInstance._RoktManager.onIdentityComplete();
+        mpInstance._RoktManager.processMessageQueue();
 
         mpInstance._preInit.readyQueue = processReadyQueue(
             mpInstance._preInit.readyQueue,
@@ -1835,12 +1848,13 @@ export default function Identity(
         method: IdentityAPIMethod
     ): void {
         // https://go.mparticle.com/work/SQDSDKS-6036
-        if (mpInstance._Forwarders) {
-            mpInstance._Forwarders.setForwarderUserIdentities(
+        const forwarders = mpInstance._Forwarders;
+        if (forwarders) {
+            forwarders.setForwarderUserIdentities(
                 user.getUserIdentities().userIdentities
             );
-            mpInstance._Forwarders.setForwarderOnIdentityComplete(user, method);
-            mpInstance._Forwarders.setForwarderOnUserIdentified(user);
+            forwarders.setForwarderOnIdentityComplete(user, method);
+            forwarders.setForwarderOnUserIdentified(user);
         }
     };
 }

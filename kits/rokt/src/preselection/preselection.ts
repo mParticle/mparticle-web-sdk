@@ -1867,7 +1867,15 @@ function fireDispatch(
         }
       : {}),
     ...(offEntry
-      ? { [PRESELECT_BOUND_USER_OPTION]: { mpid: getUserId(host.filteredUser), requireLogin: offEntry.requireLogin } }
+      ? {
+          [PRESELECT_BOUND_USER_OPTION]: {
+            mpid: getUserId(host.filteredUser),
+            requireLogin: offEntry.requireLogin,
+            ...(typeof host.getIdentityCallCount === 'function'
+              ? { identityCallCount: host.getIdentityCallCount() }
+              : {}),
+          },
+        }
       : {}),
     ...(sessionEmailKey ? { [PRESELECT_SESSION_EMAIL_OPTION]: sessionEmailKey } : {}),
   };
