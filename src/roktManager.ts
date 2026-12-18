@@ -44,6 +44,25 @@ interface IRoktKitProfileKeys {
     isProfileKeptAttribute?: (key: string) => boolean;
 }
 
+// Kits that read areAutoLinkClicksForwarded() keep dispatchDelayMs on page
+// views while link clicks are withheld. Newer kits set
+// supportsLinkIntentWithholding; already-released kits (3.43.2+) expose
+// isLinkIntentWithheld() on their prototype. Kept off IRoktKit and
+// RoktManager, so the public types stay the same; an older kit has neither.
+function kitSupportsLinkIntentWithholding(kit: IRoktKit | null): boolean {
+    const candidate = kit as
+        | (IRoktKit & {
+              supportsLinkIntentWithholding?: boolean;
+              isLinkIntentWithheld?: unknown;
+          })
+        | null;
+    return (
+        !!candidate &&
+        (candidate.supportsLinkIntentWithholding === true ||
+            isFunction(candidate.isLinkIntentWithheld))
+    );
+}
+
 // The listed name a page passes its cart under, once normalized (cartItems, cart_items).
 const CART_SOURCE_KEY = 'cartitems';
 
@@ -880,10 +899,16 @@ export default class RoktManager {
     }
 
     // True when the kit can wait for the shopper's confirm click: signals are not
-    // suppressed and the browser exposes the composed path the detector reads.
-    // Decided from config alone, so tracker setup and teardown never change it.
+    // suppressed, link clicks are forwarded or the attached kit handles per-link
+    // withholding, and the browser exposes the composed path the detector reads.
     public isCheckoutIntentLive(): boolean {
         if (this.isCheckoutIntentSuppressed()) {
+            return false;
+        }
+        if (
+            !this.autoLinkClicksForwarded &&
+            !kitSupportsLinkIntentWithholding(this.kit)
+        ) {
             return false;
         }
         return typeof Event !== 'undefined' && isFunction(Event.prototype.composedPath);

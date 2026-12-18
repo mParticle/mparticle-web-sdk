@@ -48,7 +48,7 @@ describe('modular build check', () => {
 
         expect(checkModularBuilds(dir).failures).toEqual([
             expect.stringMatching(
-                /^mparticle\.buttonTracking\.js is \d+ B, over its 16000 B budget$/
+                /^mparticle\.buttonTracking\.js is \d+ B, over its 16500 B budget$/
             ),
         ]);
     });

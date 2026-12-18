@@ -516,6 +516,35 @@ describe('describeButtonClick', () => {
         );
     });
 
+    it('skips the form id for role controls inside banner or contentinfo chrome within a wrapping form', () => {
+        document.body.innerHTML =
+            '<form id="banner-form"><div role="banner landmark"><div role="button" id="banner-btn">Menu</div>' +
+            '<button id="native-btn">Submit</button></div>' +
+            '<div role="contentinfo"><div role="button" id="footer-btn">Help</div></div>' +
+            '<header><div role="button" id="header-tag-btn">Nav</div></header>' +
+            '<footer><div role="button" id="footer-tag-btn">Terms</div></footer>' +
+            '<header role="group"><div role="button" id="role-group-header-btn">Step</div></header>' +
+            '<article><header><div role="button" id="scoped-header-btn">Edit</div></header></article>' +
+            '<div role="button" id="inner-btn">Apply</div></form>';
+        const bannerBtn = document.getElementById('banner-btn')!;
+        const footerBtn = document.getElementById('footer-btn')!;
+        const headerTagBtn = document.getElementById('header-tag-btn')!;
+        const footerTagBtn = document.getElementById('footer-tag-btn')!;
+        const roleGroupHeaderBtn = document.getElementById('role-group-header-btn')!;
+        const scopedHeaderBtn = document.getElementById('scoped-header-btn')!;
+        const nativeBtn = document.getElementById('native-btn')!;
+        const innerBtn = document.getElementById('inner-btn')!;
+
+        expect(describeButtonClick(bannerBtn, [bannerBtn]).form).toBeUndefined();
+        expect(describeButtonClick(footerBtn, [footerBtn]).form).toBeUndefined();
+        expect(describeButtonClick(headerTagBtn, [headerTagBtn]).form).toBeUndefined();
+        expect(describeButtonClick(footerTagBtn, [footerTagBtn]).form).toBeUndefined();
+        expect(describeButtonClick(roleGroupHeaderBtn, [roleGroupHeaderBtn]).form).toBe('banner-form');
+        expect(describeButtonClick(scopedHeaderBtn, [scopedHeaderBtn]).form).toBe('banner-form');
+        expect(describeButtonClick(nativeBtn, [nativeBtn]).form).toBe('banner-form');
+        expect(describeButtonClick(innerBtn, [innerBtn]).form).toBe('banner-form');
+    });
+
     it('keeps controls and form only when hand-written', () => {
         document.body.innerHTML =
             '<form id="form-12345678"><button aria-controls="radix-:r1:">Go</button></form>';
@@ -1119,8 +1148,20 @@ describe('describeButtonClick', () => {
             ['a library prefix and the newest React id', '<input type="radio" name="react-aria-_R_1_">', undefined],
             ['a plain name that matches a library prefix, kept as written', '<input type="radio" name="reach">', 'reach'],
             ['another plain name that matches a library prefix, kept as written', '<input type="radio" name="ark">', 'ark'],
+            ['a single-letter client React id', '<input type="radio" name="size-:ra:">', 'size'],
+            ['a multi-letter client React id', '<input type="radio" name="size-:rab:">', 'size'],
             ['a colon-namespaced word that starts with r', '<input type="radio" name="orderForm:region:0">', undefined],
-            ['an underscored word that starts with r, kept whole', '<input type="radio" name="pick_r_size_">', 'pick_r_size'],
+            ['a colon-namespaced radio word', '<input type="radio" name="orderForm:radio:0">', undefined],
+            ['a colon-namespaced red word', '<input type="radio" name="orderForm:red:0">', undefined],
+            ['an underscored word that starts with r, kept whole', '<input type="radio" name="pick_r_size_option">', 'pick_r_size_option'],
+            ['a trailing underscore without a React id, not trimmed', '<input type="radio" name="pick_r_size_">', undefined],
+            ['double underscores without a React id, not collapsed', '<input type="radio" name="color__swatch">', undefined],
+            ['double underscores before a product number', '<input type="radio" name="color__48213907">', 'color'],
+            ['a MUI RadioGroup counter name', '<input type="radio" name="mui-7">', undefined],
+            ['a MUI RadioGroup long counter name', '<input type="radio" name="mui-48213907">', undefined],
+            ['a MUI RadioGroup counter with doubled separator', '<input type="radio" name="mui--48213907">', undefined],
+            ['a MUI RadioGroup counter with a product suffix', '<input type="radio" name="mui-7-48213907">', undefined],
+            ['a Headless UI prefixed question with a product suffix', '<input type="radio" name="headlessui-delivery-speed-48213907">', 'headlessui-delivery-speed'],
             ['a React id beside a generated name', '<input type="radio" name="ember1234_R_1mn_">', undefined],
         ])('names the question of %s without its product number', (_, html, expected) => {
             document.body.innerHTML = html;
@@ -1238,6 +1279,16 @@ describe('describeButtonClick', () => {
             ['a fieldset labelled by a heading beside its legend around setting rows, never', '<h3 id="p">Jane Doe</h3><fieldset aria-labelledby="p"><legend>Toppings</legend><div role="button"><input type="checkbox"><span>Pickles</span></div><div role="button"><input type="checkbox"><span>Onions</span></div></fieldset>', undefined],
             ['a fieldset whose rows sit in an unnamed wrapper group, never', '<fieldset><legend>Toppings</legend><div role="group"><div role="button"><input type="checkbox"><span>Pickles</span></div><div role="button"><input type="checkbox"><span>Onions</span></div></div></fieldset>', undefined],
             ['a fieldset with a blank aria-label, named by its legend', '<fieldset aria-label=" "><legend>Toppings</legend><div role="button"><input type="checkbox"><span>Pickles</span></div><div role="button"><input type="checkbox"><span>Onions</span></div></fieldset>', 'toppings'],
+            ['a fieldset with a transparent legend around setting rows, never', '<fieldset><legend style="opacity:0">Jane Doe</legend><div role="button"><input type="checkbox"><span>Default shipping</span></div><div role="button"><input type="checkbox"><span>Default billing</span></div></fieldset>', undefined],
+            ['a fieldset with a clipped visually hidden legend around setting rows, never', '<fieldset><legend style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0, 0, 0, 0)">Jane Doe</legend><div role="button"><input type="checkbox"><span>Default shipping</span></div><div role="button"><input type="checkbox"><span>Default billing</span></div></fieldset>', undefined],
+            ['a fieldset with a clip-only visually hidden legend around radios, never', '<fieldset><legend style="position:absolute;clip:rect(0, 0, 0, 0)">Jane Doe</legend><input type="radio" name="addr"><input type="radio" name="addr"></fieldset>', undefined],
+            ['a fieldset with a rect(1px) clipped legend around radios, never', '<fieldset><legend style="position:absolute;clip:rect(1px, 1px, 1px, 1px)">Jane Doe</legend><input type="radio" name="addr"><input type="radio" name="addr"></fieldset>', undefined],
+            ['a fieldset with a 4-value inset clipped legend around radios, never', '<fieldset><legend style="clip-path:inset(50% 0 50% 0)">Jane Doe</legend><input type="radio" name="addr"><input type="radio" name="addr"></fieldset>', undefined],
+            ['a fieldset with a legend wrapping a clipped span around radios, never', '<fieldset><legend><span style="position:absolute;clip:rect(0, 0, 0, 0)">Jane Doe</span></legend><input type="radio" name="addr"><input type="radio" name="addr"></fieldset>', undefined],
+            ['a fieldset with a visible legend and clipped child span around radios, omitting clipped text', '<fieldset><legend>Toppings <span style="position:absolute;clip:rect(0, 0, 0, 0)">Jane Doe</span></legend><input type="radio" name="top"><input type="radio" name="top"></fieldset>', 'toppings'],
+            ['a fieldset with a visibility-hidden legend and visible child span around radios', '<fieldset><legend style="visibility:hidden"><span style="visibility:visible">Toppings</span></legend><input type="radio" name="top"><input type="radio" name="top"></fieldset>', 'toppings'],
+            ['a fieldset with a display-contents legend around radios', '<fieldset><legend style="display:contents">Toppings</legend><input type="radio" name="top"><input type="radio" name="top"></fieldset>', 'toppings'],
+            ['a fieldset with a display-none legend around radios, never', '<fieldset><legend style="display:none">Jane Doe</legend><input type="radio" name="addr"><input type="radio" name="addr"></fieldset>', undefined],
             ['a card beside a row too large to check, never', '<div role="group" aria-label="Jane Doe"><input type="radio" name="to"><div role="button"><input type="radio" name="to" style="opacity:0">' + '<i></i>'.repeat(64) + '<span>Home</span></div></div>', undefined],
             ['a card beside a row whose radio is opted out, never', '<div role="group" aria-label="Jane Doe"><input type="radio" name="to"><div role="button"><input type="radio" name="to" style="opacity:0" data-mp-no-track><span>Home</span></div></div>', undefined],
             ['a card beside a row with a slot, never', '<div role="group" aria-label="Jane Doe"><input type="radio" name="to"><div role="button"><input type="radio" name="to" style="opacity:0"><slot>Home</slot></div></div>', undefined],

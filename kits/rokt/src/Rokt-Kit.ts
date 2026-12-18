@@ -2801,6 +2801,10 @@ class RoktKit implements KitInterface {
     return removeCarryDeniedAttributes(attributes, this._perCallMappedNames);
   }
 
+  // Signals to core at attachKit that this kit reads areAutoLinkClicksForwarded()
+  // and keeps dispatchDelayMs on page views when link clicks are withheld.
+  public readonly supportsLinkIntentWithholding = true;
+
   // Core saves no order or payment key to the profile, except one the kit reads back from there itself: the account's
   // pre-selection cart attribute, a gate only, which no call ever sends on.
   public isProfileKeptAttribute(key: string): boolean {

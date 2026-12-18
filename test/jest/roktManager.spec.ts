@@ -5182,6 +5182,7 @@ describe('checkout intent', () => {
             { launcherOptions }
         );
         roktManager.setAutoButtonClicksForwarded(true);
+        roktManager.setAutoLinkClicksForwarded(true);
     };
 
     const attachKitWith = (onCheckoutIntent?: (signal: unknown) => void): void => {
@@ -5401,6 +5402,34 @@ describe('checkout intent', () => {
     });
 
     it('is live when not suppressed and the browser has composedPath', () => {
+        expect(roktManager.isCheckoutIntentLive()).toBe(true);
+    });
+
+    it('keeps checkout intent off when link clicks are blocked unless the attached kit supports per-link withholding', () => {
+        roktManager.setAutoLinkClicksForwarded(false);
+        expect(roktManager.isCheckoutIntentLive()).toBe(false);
+
+        roktManager.attachKit(({
+            filters: {},
+            launcher: {},
+        } as unknown) as IRoktKit);
+
+        expect(roktManager.isCheckoutIntentLive()).toBe(false);
+
+        roktManager.attachKit(({
+            filters: {},
+            launcher: {},
+            isLinkIntentWithheld: () => true,
+        } as unknown) as IRoktKit);
+
+        expect(roktManager.isCheckoutIntentLive()).toBe(true);
+
+        roktManager.attachKit(({
+            filters: {},
+            launcher: {},
+            supportsLinkIntentWithholding: true,
+        } as unknown) as IRoktKit);
+
         expect(roktManager.isCheckoutIntentLive()).toBe(true);
     });
 

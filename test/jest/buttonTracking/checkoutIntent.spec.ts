@@ -1525,9 +1525,24 @@ describe('checkoutIntent', () => {
         '/orders/12345/confirmation',
         '/orders/12345/purchase/thank-you',
         '/purchase/complete',
+        '/orders/12345/done',
+        '/checkout/done.html',
+        '/orders/12345/finish',
+        '/orders/12345/finished',
+        '/orders/12345/order-placed',
+        '/checkout/placed',
     ])('never reads a route-gated label as a commit on the order confirmation page %s', pathname => {
         expect(classify([control('<button>Purchase</button>')], pathname)).toBeUndefined();
+        expect(classify([control('<button>Buy now</button>')], pathname)).toBeUndefined();
         expect(classify([control('<button>Place order</button>')], pathname)).toBe('commit');
+    });
+
+    it('still counts checkout finish and non-terminal order routes as checkout routes', () => {
+        expect(classify([control('<button>Buy now</button>')], '/checkout/finish')).toBe('commit');
+        expect(classify([control('<button>Buy now</button>')], '/checkout/finish/payment')).toBe('commit');
+        expect(classify([control('<button>Buy now</button>')], '/orders/placed/purchase')).toBe('commit');
+        expect(classify([control('<button>Buy now</button>')], '/checkout/finish-order')).toBe('commit');
+        expect(classify([control('<button>Buy now</button>')], '/checkout/not-placed')).toBe('commit');
     });
     it.each([
         '/orders',
@@ -2048,6 +2063,21 @@ describe('namesWallet', () => {
     it('reads no wallet from a plain confirm label', () => {
         expect(namesWallet(control('Place order'))).toBe(false);
         expect(namesWallet(control('Place order'), loggedClick({ label: 'place order', testId: 'place-order' }))).toBe(false);
+    });
+
+    it('reads no wallet from a label naming two wallets or exceeding the word limit', () => {
+        expect(namesWallet(control('Pay with PayPal or Venmo'))).toBe(false);
+        expect(
+            namesWallet(
+                control('Place order'),
+                loggedClick({ label: 'Pay with PayPal or Venmo' })
+            )
+        ).toBe(false);
+        expect(
+            namesWallet(
+                control('Click here to place your order now and complete your payment with PayPal')
+            )
+        ).toBe(false);
     });
 
     it('reads an unlogged control by the text it renders, as a logged click is read by its label', () => {

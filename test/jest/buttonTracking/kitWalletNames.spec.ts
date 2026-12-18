@@ -2,10 +2,10 @@ import { namesWallet } from '../../../src/buttonTracking/checkoutIntent';
 import { IButtonClick } from '../../../src/buttonTracking/buttonDescription';
 import { classifyPaymentFamily } from '../../../kits/rokt/src/paymentFamily';
 
-// Core ships its own copy of the Rokt kit's wallet words, so a click core reads
-// as naming a wallet is one the kit reads a wallet family from. Each label names
-// one method at most: from a label naming two wallets the kit reads none, while
-// core still reads it as naming one.
+// Core ships its own copy of the Rokt kit's wallet words and single-wallet
+// family read, so a click core reads as naming a wallet is one the kit reads a
+// wallet family from (including ignoring labels naming two wallets or exceeding
+// the word or length limit).
 describe('wallet names in core and the Rokt kit', () => {
     it.each([
         'PayPal',
@@ -14,6 +14,11 @@ describe('wallet names in core and the Rokt kit', () => {
         'PAYPAL_EXPRESS',
         'paypal2',
         'PayPal Credit',
+        'Pay with PayPal or Venmo',
+        'PayPal or Apple Pay',
+        'Click here to place your order now and complete your payment with PayPal',
+        'Use your gift card balance and rewards points to complete your order with PayPal',
+        'a'.repeat(125) + ' PayPal',
         'Apple Pay',
         'applePayButton',
         'Apple Pay gift card',

@@ -50,9 +50,10 @@ const accountAreaPath = /(?:^|\/)(?:accounts?|my-?account|profile|order-?history
 // A route with a checkout segment itself, not just a payment or order one, which account pages also use.
 const checkoutSegmentPath = new RegExp('(?:^|\\/)' + CHECKOUT_SEGMENT + '(?:\\/|$)', 'i');
 // A confirmation page under a checkout route, such as /checkout/thankyou/<order> or /checkouts/<token>/thank_you, comes
-// after the confirm click. "Complete" and "success" mark one only as the last word of a segment, so /complete-checkout
-// and /checkout/complete-registration stay checkout routes.
-const confirmationPath = /(?:^|[\/_-])(?:thank[-_]?you|thanks|confirmation|confirmed|receipt|received)(?:[\/_.-]|$)|(?:^|[\/_-])(?:complete|completed|success)(?:[\/.]|$)/i;
+// after the confirm click. "Complete" and "success" mark one only as the last word of a segment; "done", "finished",
+// "placed" and "order-placed" mark one only as the final segment (and "finish" only under an order path), so
+// /complete-checkout, /checkout/finish, /checkout/finish-order and /checkout/not-placed stay checkout routes.
+const confirmationPath = /(?:^|[\/_-])(?:thank[-_]?you|thanks|confirmation|confirmed|receipt|received)(?:[\/_.-]|$)|(?:^|[\/_-])(?:complete|completed|success)(?:[\/.]|$)|(?:(?:^|\/)(?:done|finished|placed|order[-_]placed)|\/orders?\/[^\/]+\/finish)(?:\.[^\/]+)?\/?$/i;
 // A bare "Register" creates an account, rather than placing the order, on a checkout's sign-in or account step or in a
 // form that asks for a password.
 const bareRegister = /^register(?: now)?$/;
@@ -162,9 +163,10 @@ const walletBrands = new RegExp(
     '^(?:' + WALLET_NAMES + ')(?: (?:checkout|check out|express(?: checkout)?|express pay|buy now|pay now|pay|now)' +
         '| (?:logo|icon|mark|button)(?: (?:logo|icon|mark|button))*)?$'
 );
-// The wallets the Rokt kit reads from a click's label or identifiers, as words:
-// "Place order with PayPal!" and "paypal-pay-button" both name PayPal.
-const KIT_WALLET_WORDS = /(?:^| )(?:apple ?pay|google ?pay|g ?pay|android ?pay|venmo|pay ?pal|amazon ?pay|shop ?pay|klarna|after ?pay|clear ?pay|affirm|cash ?app|sezzle|samsung ?pay)(?= |$)/;
+// The wallet families the Rokt kit reads from a click's label or identifiers, as words:
+// "Place order with PayPal!" and "paypal-pay-button" both name PayPal, while a label naming
+// two wallets or exceeding the kit's length/word limits reads as no family there.
+const KIT_WALLET_WORDS = /\b(?:(apple ?pay)|(google ?pay|g ?pay|android ?pay)|(venmo)|(pay ?pal)|(amazon ?pay)|(shop ?pay)|(klarna)|(after ?pay|clear ?pay)|(affirm)|(cash ?app)(?! after ?pay\b)|(sezzle)|(samsung ?pay))\b/g;
 // The payment method a frame's focus picks, in the Rokt kit's family names.
 export type PaymentFrameFamily =
     | 'apple_pay'
@@ -540,6 +542,38 @@ function kitWords(value: string | null | undefined): string {
         .trim();
 }
 
+// Matches the Rokt kit's single-wallet family read: drops non-method balance
+// words first, ignores values over the kit's length or word limit, and ignores
+// values naming more than one wallet.
+const KIT_NOT_A_METHOD = /\b(?:gift cards?|store credit|rewards?|points?|balance|vouchers?|promo codes?|coupons?)\b/g;
+
+function namesOneWallet(value: string | null | undefined): boolean {
+    if (!value || value.length > 128) {
+        return false;
+    }
+    const words = kitWords(value)
+        .replace(KIT_NOT_A_METHOD, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!words || words.split(' ').length > 12) {
+        return false;
+    }
+    KIT_WALLET_WORDS.lastIndex = 0;
+    let seen = 0;
+    let match: RegExpExecArray | null;
+    while ((match = KIT_WALLET_WORDS.exec(words))) {
+        let family = 1;
+        while (!match[family]) {
+            family++;
+        }
+        if (seen && seen !== family) {
+            return false;
+        }
+        seen = family;
+    }
+    return seen > 0;
+}
+
 // A confirm control may name its wallet, so "Place order with PayPal" names
 // its own method. Matching the Rokt kit's paymentFamilyFromClick rule, a
 // button with its own name (aria-label or a non-heading label) is judged by
@@ -559,7 +593,7 @@ export function namesWallet(control: Element, click?: IButtonClick): boolean {
                   .concat(TEST_ID_ATTRIBUTES)
                   .map(attribute => attr(control, attribute))
           );
-    return values.some(value => KIT_WALLET_WORDS.test(kitWords(value)));
+    return values.some(namesOneWallet);
 }
 
 export function classifyIntentControl(

@@ -170,14 +170,18 @@ function isBlank(node: Element | Text): boolean {
 // than MAX_READS nodes to read, or takes in a form field through a slot, so a
 // label is never cut short at a node boundary.
 /** @internal */
-export function renderedText(root: Element, hides?: string): string | undefined {
+export function renderedText(
+    root: Element,
+    hides?: string,
+    skip?: (element: Element) => boolean
+): string | undefined {
     let text = '';
     let reads = 0;
     const append = (value: string) => {
         text = (text + value).replace(/\s+/g, ' ');
     };
     const read = (element: Element): boolean => {
-        if (hidesSubtree(element, hides)) {
+        if (hidesSubtree(element, hides) || (skip && skip(element))) {
             return true;
         }
         const assigned = assignedNodes(element);
@@ -408,16 +412,18 @@ function stableIdentifier(value: string | null): string | undefined {
 }
 
 // An id React's useId generates, in any of the forms React has used: `:r1:`,
-// `«r1»` and `_r_1_`. On the client it is r and a short base-32 counter; on
-// the server, R and a base-32 tree id, where a component's later ids add an H
-// and a counter (`:R1H1:`). A word that only starts with r, such as
-// `:region:`, is not one.
-const REACT_ID = /:(?:r[0-9a-v]{1,4}|R[0-9a-v]+(?:H[0-9a-v]+)?):|\u00ab(?:r[0-9a-v]{1,4}|R[0-9a-v]+(?:H[0-9a-v]+)?)\u00bb|_(?:r_[0-9a-v]{1,4}|R_[0-9a-v]+(?:H[0-9a-v]+)?)_/g;
+// guillemet `r1` and `_r_1_`. On the client it is r and a short base-32 counter
+// (all-letter colon counters only at a boundary, so colon-namespaced words like
+// `orderForm:radio:0` or `orderForm:red:0` never match); on the server, R and
+// a base-32 tree id, where a component's later ids add an H and a counter.
+const REACT_ID = /:(?:r(?=[0-9a-v]{0,3}[0-9])[0-9a-v]{1,4}|R[0-9a-v]+(?:H[0-9a-v]+)?):|\u00ab(?:r[0-9a-v]{1,4}|R[0-9a-v]+(?:H[0-9a-v]+)?)\u00bb|_(?:r_[0-9a-v]{1,4}|R_[0-9a-v]+(?:H[0-9a-v]+)?)_/g;
+const REACT_ALPHA_ID = /(^|[-_]):r[a-v]{1,4}:(?=$|[-_])/g;
 
-// What a UI library puts before the React id it names an unnamed group with
-// (`radix-:r1:`, `react-aria-:R1:`). Left on its own once that id is removed,
-// it names the library, not the question.
+// What a UI library puts before the React id or numeric counter it names an
+// unnamed group with (`radix-:r1:`, `react-aria-:R1:`, `mui-7`). Left on its
+// own once that id is removed, it names the library, not the question.
 const LIBRARY_ID_PREFIX = /^(?:radix|react-aria|headlessui(?:-[a-z]+)*|mui|chakra|reach|ark|mantine|base-ui)$/i;
+const LIBRARY_COUNTER_PREFIX = /^(?:radix|react-aria|headlessui|mui|chakra|mantine|base-ui)$/i;
 
 // A picker's input name, which names its question. Sites often end it with the
 // id of the product it belongs to (`color-swatches-48213907`), or build it
@@ -428,14 +434,23 @@ function questionName(value: string | null): string | undefined {
         return undefined;
     }
     const trimmed = value.trim();
-    const withoutReactId = trimmed.replace(REACT_ID, '-');
-    const name = stableIdentifier(
-        withoutReactId
-            .replace(/([-_])[-_]+/g, '$1')
-            .replace(/^[-_]+|[-_]+$/g, '')
-            .replace(/[-_][0-9]{4,}$/, '')
-    );
-    return name && withoutReactId !== trimmed && LIBRARY_ID_PREFIX.test(name)
+    const withoutReactId = trimmed
+        .replace(REACT_ID, '-')
+        .replace(REACT_ALPHA_ID, '$1-');
+    const strippedReactId = withoutReactId !== trimmed;
+    const cleaned = strippedReactId
+        ? withoutReactId
+              .replace(/([-_])[-_]+/g, '$1')
+              .replace(/^[-_]+|[-_]+$/g, '')
+        : trimmed;
+    const withoutProductId = cleaned.replace(/[-_]+[0-9]{4,}$/, '');
+    const withoutCounter = withoutProductId.replace(/[-_]+[0-9]+$/, '');
+    const name = stableIdentifier(withoutProductId);
+    return !name ||
+        (strippedReactId && LIBRARY_ID_PREFIX.test(name)) ||
+        (withoutProductId !== cleaned && LIBRARY_COUNTER_PREFIX.test(name)) ||
+        (withoutCounter !== withoutProductId &&
+            LIBRARY_COUNTER_PREFIX.test(withoutCounter))
         ? undefined
         : name;
 }
@@ -475,19 +490,44 @@ function controlsIdentifier(control: Element): string | undefined {
 
 // The id of the form a button or input actually submits, which the browser
 // resolves from its form attribute or its owning form. A role control, such as
-// a styled radio box, belongs to the form around it, read without following a
-// form attribute or leaving its shadow root, since neither makes it part of
-// the form; a link, anchor or role, to none. getAttribute, because a field
-// named "id" shadows form.id.
+// a styled radio box, belongs to the form around it unless it sits inside
+// banner or contentinfo chrome within that form, read without following a form
+// attribute or leaving its shadow root; a link, anchor or role, to none.
+// getAttribute, because a field named "id" shadows form.id.
+const PAGE_CHROME_LANDMARK = '[role~="banner"], [role~="contentinfo"]';
+const LANDMARK_SECTION =
+    'article, aside, main, nav, section, [role~="article"], [role~="complementary"], [role~="main"], [role~="navigation"], [role~="region"]';
+
+function isPageChromeInForm(control: Element, form: Element): boolean {
+    const explicit = control.closest(PAGE_CHROME_LANDMARK);
+    if (explicit && Node.prototype.contains.call(form, explicit)) {
+        return true;
+    }
+    const landmark = control.closest('header, footer');
+    return (
+        !!landmark &&
+        Node.prototype.contains.call(form, landmark) &&
+        !nonBlank(landmark.getAttribute('role')) &&
+        !landmark.closest(LANDMARK_SECTION)
+    );
+}
+
 function formIdentifier(control: Element): string | undefined {
-    const form =
+    const isNative =
         control instanceof HTMLButtonElement ||
-        control instanceof HTMLInputElement
-            ? control.form
-            : control.matches(LINK_CONTROL)
-            ? null
-            : control.closest('form');
-    return form ? stableIdentifier(attr(form, 'id')) : undefined;
+        control instanceof HTMLInputElement;
+    const form = isNative
+        ? control.form
+        : control.matches(LINK_CONTROL)
+        ? null
+        : control.closest('form');
+    if (!form) {
+        return undefined;
+    }
+    if (!isNative && isPageChromeInForm(control, form)) {
+        return undefined;
+    }
+    return stableIdentifier(attr(form, 'id'));
 }
 
 // The browser's normalised type: a button defaults to 'submit' and an unknown
@@ -1168,14 +1208,68 @@ function legendOf(group: Element): Element | undefined {
         : undefined;
 }
 
+function isVisuallyClipped(element: Element): boolean {
+    const s = window.getComputedStyle(element);
+    if (s.opacity === '0') {
+        return true;
+    }
+    if (
+        (s.position === 'absolute' || s.position === 'fixed') &&
+        /^rect\(\s*(0(?:px)?(?:\s*,?\s*0(?:px)?){3}|1px(?:\s*,?\s*1px){3})\s*\)$/.test(
+            s.clip || ''
+        )
+    ) {
+        return true;
+    }
+    const inset = /^inset\(\s*([^)]+)\)/.exec(s.clipPath || '');
+    if (inset) {
+        const p = inset[1].trim().split(/\s+/);
+        const pct = (v: string) =>
+            v.indexOf('%') !== -1 ? parseFloat(v) : 0;
+        if (
+            pct(p[0]) + pct(p[2] || p[0]) >= 100 ||
+            pct(p[1] || p[0]) + pct(p[3] || p[1] || p[0]) >= 100
+        ) {
+            return true;
+        }
+    }
+    return (
+        (s.overflow === 'hidden' || s.overflow === 'clip') &&
+        s.display !== 'inline' &&
+        (parseFloat(s.width) +
+            (parseFloat(s.paddingLeft) || 0) +
+            (parseFloat(s.paddingRight) || 0) <=
+            1 ||
+            parseFloat(s.height) +
+                (parseFloat(s.paddingTop) || 0) +
+                (parseFloat(s.paddingBottom) || 0) <=
+                1)
+    );
+}
+
+// Reads a legend or its descendant while omitting transparent or
+// screen-reader-only clipped subtrees, bounded by renderedText's MAX_READS.
+function visibleLegendText(
+    source: Element,
+    group: Element
+): string | undefined {
+    return !isUnsafeTextSource(source) &&
+        isShown(source) &&
+        !someComposedAncestor(source, isVisuallyClipped, group)
+        ? renderedText(source, undefined, isVisuallyClipped)
+        : '';
+}
+
 // Whether a fieldset is named by its own legend, which nameOf reads only when
-// no aria-label overrides it and any aria-labelledby points at that legend.
+// no aria-label overrides it, any aria-labelledby points at that legend, and
+// the legend renders visible text.
 function namedByLegend(group: Element): boolean {
     const legend = legendOf(group);
     return (
         !!legend &&
         !nonBlank(attr(group, 'aria-label')) &&
-        (!attr(group, 'aria-labelledby') || labelledBy(group) === legend)
+        (!attr(group, 'aria-labelledby') || labelledBy(group) === legend) &&
+        !!visibleLegendText(legend, group)
     );
 }
 
@@ -1234,7 +1328,9 @@ function nameOf(group: Element): string | undefined {
             ) &&
             !source.querySelector(NOT_A_QUESTION) &&
             !(holder && (holder.control || holder.querySelector(CHOICE)))
-                ? textOf(source)
+                ? source.closest('legend')
+                    ? visibleLegendText(source, group)
+                    : textOf(source)
                 : undefined;
     }
     return raw ? maskLabel(raw.split(':')[0]) : undefined;

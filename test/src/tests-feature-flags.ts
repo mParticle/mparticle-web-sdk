@@ -440,14 +440,21 @@ describe('feature-flags', () => {
                     KitFilterHelper.hashEventName('Auto Link Click', EventType.Other),
                 ];
 
-                it('stays on but skips link clicks when the Rokt connection filters auto link clicks by name', async () => {
+                it('stays off until a capable kit attaches, then reports live while marking link clicks unforwarded when the Rokt connection filters auto link clicks by name', async () => {
                     const roktManager = await initWith({
                         flags: { autoButtonTracking: 'True', autoLinkTracking: 'True' },
                         kitConfigs: [{ ...roktConfig, eventNameFilters: linkNameFilters }],
                     });
 
-                    expect(roktManager.isCheckoutIntentLive()).to.equal(canDetect);
+                    expect(roktManager.isCheckoutIntentLive()).to.equal(false);
                     expect(roktManager.areAutoLinkClicksForwarded()).to.equal(false);
+
+                    roktManager.attachKit(({
+                        filters: {},
+                        launcher: {},
+                        supportsLinkIntentWithholding: true,
+                    } as unknown) as any);
+                    expect(roktManager.isCheckoutIntentLive()).to.equal(canDetect);
                 });
 
                 it('marks link clicks as received when the Rokt connection takes them', async () => {
@@ -489,8 +496,15 @@ describe('feature-flags', () => {
                         kitConfigs: [roktConfig],
                         dataPlanOptions,
                     } as unknown) as Partial<SDKInitConfig>);
-                    expect(withLinks.isCheckoutIntentLive()).to.equal(canDetect);
+                    expect(withLinks.isCheckoutIntentLive()).to.equal(false);
                     expect(withLinks.areAutoLinkClicksForwarded()).to.equal(false);
+
+                    withLinks.attachKit(({
+                        filters: {},
+                        launcher: {},
+                        supportsLinkIntentWithholding: true,
+                    } as unknown) as any);
+                    expect(withLinks.isCheckoutIntentLive()).to.equal(canDetect);
                 });
 
                 it('names Auto Link Click in the warning', async () => {

@@ -7542,6 +7542,7 @@ describe('Rokt Forwarder', () => {
       }
     });
     it('reports link intent withheld only when the core SDK says link clicks are not forwarded', () => {
+      expect(kit.supportsLinkIntentWithholding).toBe(true);
       const rokt = (window as any).mParticle.Rokt;
       const original = rokt.areAutoLinkClicksForwarded;
       const isWithheld = () => (kit as any).buildPreselectHost().isLinkIntentWithheld();
