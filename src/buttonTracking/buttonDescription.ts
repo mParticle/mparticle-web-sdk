@@ -78,9 +78,10 @@ function elementKind(control: Element): ButtonElementKind {
 
 // aria-hidden and inert text is still drawn on screen, and page CSS can show a
 // [hidden] element: a label leaves them out, naming the button as a screen
-// reader would, but a reader of what the shopper sees goes by computed display.
+// reader would, but a reader of what the shopper sees goes by computed display
+// and content-visibility (which also hides hidden="until-found").
 // Both are written out in full: Terser keeps a join of the two at runtime,
-// which the module's size budget has no room for.
+// which costs extra bytes in the module.
 /** @internal */
 export const NOT_DRAWN = 'script, style, template';
 const NOT_RENDERED =
@@ -115,9 +116,20 @@ function hidesSubtree(element: Element, hides?: string): boolean {
     if (element.matches(hides || NOT_RENDERED) || isUnslotted(element)) {
         return true;
     }
+    if (element instanceof SVGTitleElement) {
+        return false;
+    }
+    const style = window.getComputedStyle(element);
+    const contentVisibility = style.getPropertyValue('content-visibility');
     return (
-        !(element instanceof SVGTitleElement) &&
-        window.getComputedStyle(element).display === 'none'
+        style.display === 'none' ||
+        (!/^(?:$|contents|inline$|ruby|table-(?!caption))/.test(
+            style.display
+        ) &&
+            (contentVisibility === 'hidden' ||
+                (!contentVisibility &&
+                    (attr(element, 'hidden') || '').toLowerCase() ===
+                        'until-found')))
     );
 }
 
@@ -128,8 +140,12 @@ function isVisible(element: Element): boolean {
     return visibility !== 'hidden' && visibility !== 'collapse';
 }
 
-function isShown(element: Element, until?: Element): boolean {
-    return !someComposedAncestor(element, hidesSubtree, until);
+function isShown(element: Element, until?: Element, hides?: string): boolean {
+    return !someComposedAncestor(
+        element,
+        ancestor => hidesSubtree(ancestor, hides),
+        until
+    );
 }
 
 function isElementVisible(element: Element, until?: Element): boolean {
@@ -143,13 +159,14 @@ function inputLabels(element: Element): HTMLLabelElement[] {
 }
 
 // A shadow host shows a light child only through a slot, and only while
-// nothing from that slot up to the host hides it. This always goes by the
-// label's rule, so a slot inside aria-hidden or inert reads as hidden even for
-// a reader of what is drawn: the module's size budget has no room to pass the
-// other rule down.
-function isShownThroughSlot(node: Element | Text, host: Element): boolean {
+// nothing from that slot up to the host hides it under the active hide rule.
+function isShownThroughSlot(
+    node: Element | Text,
+    host: Element,
+    hides?: string
+): boolean {
     const slot = node.assignedSlot;
-    return !!slot && isShown(slot, host);
+    return !!slot && isShown(slot, host, hides);
 }
 
 // Whitespace hides nothing, so a node holding only whitespace is taken as it
@@ -199,7 +216,7 @@ export function renderedText(
             if (++reads > MAX_READS) {
                 return false;
             }
-            if (element.shadowRoot && !isShownThroughSlot(node, element)) {
+            if (element.shadowRoot && !isShownThroughSlot(node, element, hides)) {
                 continue;
             }
             if (isText) {
@@ -220,7 +237,12 @@ export function renderedText(
         }
         return true;
     };
-    return read(root) ? text.trim() : undefined;
+    const result = read(root) ? text.trim() : undefined;
+    return result === '' &&
+        hides &&
+        (window.getComputedStyle(root).display === 'none' || !isVisible(root))
+        ? undefined
+        : result;
 }
 
 // '' when the element can't name the button, undefined when its text can't be
@@ -1457,8 +1479,9 @@ export function describeCheckedPaymentChoice(): IPaymentChoice | undefined {
                 option: (shown.length ? shown : names).join('\n'),
             };
         });
-    const options = new Set(choices.map(choice => choice.option));
-    return options.size === 1 && choices[0].names.length
+    return choices.length &&
+        choices.every(choice => choice.option === choices[0].option) &&
+        choices[0].names.length
         ? { radio: choices[0].radio, names: choices[0].names }
         : undefined;
 }

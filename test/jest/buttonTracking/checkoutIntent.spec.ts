@@ -704,12 +704,11 @@ describe('checkoutIntent', () => {
                     ).toBe('commit');
                 });
 
-                // A known gap: the slot check keeps the label's hide rule to fit
-                // the module's size budget.
-                it('still drops a suffix a shadow root slots inside such an element', () => {
+                it('reads a suffix a shadow root slots inside such an element, while the logged label leaves it out', () => {
                     const host = rendered('<pay-button role="button">Pay <span slot="suffix">in 4 installments</span></pay-button>');
                     host.attachShadow({ mode: 'open' }).innerHTML = `<slot></slot> <span ${attribute}><slot name="suffix"></slot></span>`;
-                    expect(classify([host], '/checkout')).toBe('commit');
+                    expect(classify([host], '/checkout')).toBeUndefined();
+                    expect(describeButtonClick(host, [host]).label).toBe('pay');
                 });
             }
         );
@@ -722,6 +721,40 @@ describe('checkoutIntent', () => {
             expect(classify([firstButton('<button>Pay <span hidden>with PayPal</span></button>')], '/checkout')).toBe(
                 'commit'
             );
+        });
+
+        it.each([
+            ['lowercase', 'until-found'],
+            ['uppercase', 'UNTIL-FOUND'],
+        ])('skips %s hidden="until-found" block content even when display is not none', (_, value) => {
+            const button = firstButton(
+                `<style>[hidden] { display: block; }</style><button>Pay <span hidden="${value}">with PayPal</span></button>`
+            );
+            expect(classify([button], '/checkout')).toBe('commit');
+            expect(describeButtonClick(button, [button]).label).toBe('pay');
+        });
+
+        it.each([
+            ['display:inline', 'inline'],
+            ['display:contents', 'contents'],
+        ])('reads hidden="until-found" content on a %s wrapper', (_, display) => {
+            const button = firstButton(
+                `<style>[hidden] { display: ${display}; }</style><button>Pay <span hidden="until-found">with PayPal</span></button>`
+            );
+            expect(classify([button], '/checkout')).toBe('wallet');
+        });
+
+        it('does not recombine all-hidden text with a display:none sibling into an intent', () => {
+            const combined = firstButton(
+                '<style>.cv[hidden] { display: block; }</style>' +
+                    '<button><span class="cv" hidden="until-found">Place</span><span style="display:none"> order</span></button>'
+            );
+            const single = firstButton(
+                '<style>.cv[hidden] { display: block; }</style>' +
+                    '<button><span class="cv" hidden="until-found">Place order</span></button>'
+            );
+            expect(classify([combined], '/checkout')).toBeUndefined();
+            expect(classify([single], '/checkout')).toBeUndefined();
         });
 
         it('reads a non-Latin confirm label past a hidden status line', () => {

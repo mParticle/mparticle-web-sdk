@@ -20,10 +20,11 @@ export {
 // views carry. No intent: classifying clicks is left to whoever reads the data.
 const clickAttributes = (
     click: IButtonClick,
-    pathname: string
+    pathname: string,
+    stripLabel?: boolean
 ): { [key: string]: string | boolean } => {
     const data: { [key: string]: string | boolean } = {
-        label_source: click.labelSource,
+        label_source: stripLabel ? 'none' : click.labelSource,
         element: click.element,
         type: click.type,
         path: pagePath(pathname),
@@ -31,8 +32,8 @@ const clickAttributes = (
     };
     // Optional fields are left out when the control has no safe value for them.
     const optional: { [key: string]: string | undefined } = {
-        label: click.label,
-        aria_label: click.ariaLabel,
+        label: stripLabel ? undefined : click.label,
+        aria_label: stripLabel ? undefined : click.ariaLabel,
         icon: click.icon,
         element_id: click.elementId,
         element_name: click.elementName,
@@ -84,14 +85,9 @@ export const buildLinkClickEvent = (
     pathname: string
 ): BaseEvent => {
     const data = clickAttributes(
+        click,
+        pathname,
         click.linkType === 'internal' && click.element === 'link'
-            ? Object.assign({}, click, {
-                  label: undefined,
-                  labelSource: 'none',
-                  ariaLabel: undefined,
-              })
-            : click,
-        pathname
     );
     data[AUTO_LINK_ATTRIBUTE] = true;
     return {

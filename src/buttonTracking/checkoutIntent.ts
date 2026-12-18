@@ -183,7 +183,7 @@ const walletFrameFamilies: { [host: string]: PaymentFrameFamily } = {
 };
 // PayPal serves its buttons and its card fields and pay-later messages from
 // the same hosts; only the button frames are wallet taps.
-const paypalFrameHosts = new Set(['www.paypal.com', 'www.sandbox.paypal.com']);
+const PAYPAL_FRAME_HOST = /^www\.(?:sandbox\.)?paypal\.com$/;
 const PAYPAL_BUTTON_FRAME = /^\/smart\/(?:buttons|menu)(?:\/|$)/;
 const PAYPAL_CARD_FRAME = /^\/smart\/card-fields?(?:\/|$)/;
 // PayPal's JS SDK, used directly or wrapped by a processor, leaves its frames
@@ -196,13 +196,7 @@ const STRIPE_CARD_FRAME = /\/elements-inner-card\b/;
 // Hosted card-entry and fingerprint frames: focus there is typing card details.
 // Some of these hosts also serve gift card and bank account fields, so none
 // names a family.
-const CARD_FRAME_DOMAINS = [
-    'adyen.com',
-    'braintreegateway.com',
-    'cybersource.com',
-    'squarecdn.com',
-    'checkout.com',
-];
+const CARD_FRAME_HOST = /(?:^|\.)(?:adyen|braintreegateway|cybersource|squarecdn|checkout)\.com$/;
 // Keep these classes ASCII-only in source bytes to avoid mojibake parse failures
 // when a host page forces non-UTF-8 decoding before JavaScript parse.
 const TYPOGRAPHIC_APOSTROPHES = /[\u2019\u2018]/g;
@@ -229,14 +223,6 @@ function isCheckoutRoute(pathname: string): boolean {
 
 const SEPARATORS = /[-_|\u00B7\u2022]/g;
 const CURRENCY_CODES = /(?:^| )(?:usd|aud|cad|nzd|gbp|eur|chf|sgd|hkd|jpy|inr|mxn)(?= |$)|\b(?:a|au|ca|c|us|nz|hk|s)\$/g;
-const WALLET_ALIASES: Array<[RegExp, string]> = [
-    [/\bapplepay\b/g, 'apple pay'],
-    [/\bgooglepay\b/g, 'google pay'],
-    [/\bg ?pay\b/g, 'google pay'],
-    [/\bamazonpay\b/g, 'amazon pay'],
-    [/\bshoppay\b/g, 'shop pay'],
-    [/\bcashapp\b/g, 'cash app'],
-];
 // Labels longer than this are sentences: they neither match nor veto intent.
 const MAX_LABEL_WORDS = 8;
 
@@ -244,7 +230,7 @@ function normalize(text: string | null | undefined): string | undefined {
     if (!text || text.length > 128) {
         return undefined;
     }
-    let label = text
+    const label = text
         .toLowerCase()
         .replace(TYPOGRAPHIC_APOSTROPHES, "'")
         .replace(/[&+]/g, ' and ')
@@ -252,10 +238,10 @@ function normalize(text: string | null | undefined): string | undefined {
         .replace(CURRENCY_CODES, ' ')
         .replace(CURRENCY_AND_NUMBER_CHARS, '')
         .replace(/\s+/g, ' ')
-        .trim();
-    WALLET_ALIASES.forEach(([alias, name]) => {
-        label = label.replace(alias, name);
-    });
+        .trim()
+        .replace(/\b(apple|google|amazon|shop)pay\b/g, '$1 pay')
+        .replace(/\bg ?pay\b/g, 'google pay')
+        .replace(/\bcashapp\b/g, 'cash app');
     return label.split(' ').length > MAX_LABEL_WORDS ? undefined : label;
 }
 
@@ -271,15 +257,16 @@ function coreLabel(text: string): string {
 
 // Labels come from aria-label then the text the control draws on screen, read as
 // button tracking reads a label except that aria-hidden and inert text count,
-// since the shopper still sees it. When the control draws no text (a hidden
+// since the shopper still sees it. When the control itself is hidden (a hidden
 // submit button a script submits its form with), or its text runs past the
 // reader's node or length budget or takes in a slotted form field, the raw text
-// is read as before. A control that draws only a price or a glyph while its
-// words are hidden gives no text label: the module's size budget has no room
-// for that fallback. Only submit and button inputs have their value read, so a
-// typed field value is never touched. A control holding form fields or more than
-// four children gives only its aria-label.
+// is read as before. A shown control whose children draw no text gives no text
+// label, so hidden words are never recombined into an intent. Only submit and
+// button inputs have their value read, so a typed field value is never touched.
+// A control holding form fields or more than four children gives only its
+// aria-label.
 function labelSources(element: Element): Array<string | null> {
+    const aria = attr(element, 'aria-label');
     if (element instanceof HTMLInputElement) {
         const type = element.type;
         let text: string | null = null;
@@ -288,15 +275,13 @@ function labelSources(element: Element): Array<string | null> {
         } else if (type === 'image') {
             text = attr(element, 'alt');
         }
-        return [attr(element, 'aria-label'), text];
+        return [aria, text];
     }
     if (element.children.length > 4 || isUnsafeTextSource(element)) {
-        return [attr(element, 'aria-label')];
+        return [aria];
     }
-    return [
-        attr(element, 'aria-label'),
-        renderedText(element, NOT_DRAWN) || element.textContent,
-    ];
+    const text = renderedText(element, NOT_DRAWN);
+    return [aria, text === undefined ? element.textContent : text];
 }
 
 function labels(element: Element): string[] {
@@ -604,18 +589,21 @@ export function classifyIntentControl(
     return intent ? intent.kind : undefined;
 }
 
-// The host is the domain or one of its subdomains, never a look-alike suffix.
-function isOnDomain(host: string, domain: string): boolean {
-    return (
-        host === domain ||
-        (host.length > domain.length &&
-            host.slice(host.length - domain.length - 1) === '.' + domain)
-    );
-}
-
 export interface IPaymentFrame {
     kind: 'wallet' | 'frame';
     family?: PaymentFrameFamily;
+}
+
+function classifyPathFrame(
+    path: string,
+    wallet: RegExp,
+    card: RegExp
+): IPaymentFrame {
+    return wallet.test(path)
+        ? { kind: 'wallet' }
+        : card.test(path)
+        ? { kind: 'frame', family: 'card' }
+        : { kind: 'frame' };
 }
 
 // Focus moving into a visible hosted wallet button counts as a wallet click;
@@ -648,26 +636,24 @@ export function classifyPaymentFrame(
     try {
         const url = new URL(target.src);
         const host = url.protocol === 'https:' ? url.hostname : '';
-        if (paypalFrameHosts.has(host)) {
-            if (PAYPAL_BUTTON_FRAME.test(url.pathname)) {
-                return { kind: 'wallet' };
-            }
-            return PAYPAL_CARD_FRAME.test(url.pathname)
-                ? { kind: 'frame', family: 'card' }
-                : { kind: 'frame' };
+        if (PAYPAL_FRAME_HOST.test(host)) {
+            return classifyPathFrame(
+                url.pathname,
+                PAYPAL_BUTTON_FRAME,
+                PAYPAL_CARD_FRAME
+            );
         }
         if (Object.prototype.hasOwnProperty.call(walletFrameFamilies, host)) {
             return { kind: 'wallet', family: walletFrameFamilies[host] };
         }
         if (host === 'js.stripe.com') {
-            if (STRIPE_WALLET_FRAME.test(url.pathname)) {
-                return { kind: 'wallet' };
-            }
-            return STRIPE_CARD_FRAME.test(url.pathname)
-                ? { kind: 'frame', family: 'card' }
-                : { kind: 'frame' };
+            return classifyPathFrame(
+                url.pathname,
+                STRIPE_WALLET_FRAME,
+                STRIPE_CARD_FRAME
+            );
         }
-        if (CARD_FRAME_DOMAINS.some(domain => isOnDomain(host, domain))) {
+        if (CARD_FRAME_HOST.test(host)) {
             return { kind: 'frame' };
         }
     } catch (e) {

@@ -3,6 +3,7 @@ import {
     describeButtonClick,
     describePaymentChoice,
 } from '../../src/buttonTracking/buttonDescription';
+import { classifyIntentControl } from '../../src/buttonTracking/checkoutIntent';
 import { findControl } from '../../src/buttonTracking/controls';
 import { maskLabel } from '../../src/buttonTracking/labelMasking';
 
@@ -285,5 +286,49 @@ describe('button description in a browser', () => {
             sendsLabels ? ['pay with paypal', 'paypal', 'mp-test-paypal'] : ['mp-test-paypal']
         );
         expect(describeButtonClick(radio).label).to.equal(undefined);
+    });
+
+    describe('checkout intent rendered text', () => {
+        const supportsContentVisibility =
+            typeof CSS !== 'undefined' &&
+            typeof CSS.supports === 'function' &&
+            CSS.supports('content-visibility', 'hidden');
+
+        const intentOf = (html: string) => {
+            root.innerHTML = html;
+            return classifyIntentControl(root.querySelector('button'), '/checkout');
+        };
+
+        it('keeps inline hidden="until-found" text that the browser still paints', () => {
+            expect(
+                intentOf(
+                    '<button>Pay <span hidden="until-found" style="display:inline">with PayPal</span></button>'
+                )
+            ).to.equal('wallet');
+        });
+
+        it('skips block hidden="until-found" text that content-visibility hides', () => {
+            expect(
+                intentOf(
+                    '<button>Pay <span hidden="until-found" style="display:block">with PayPal</span></button>'
+                )
+            ).to.equal('commit');
+        });
+
+        it('does not recombine all-hidden text with a display:none sibling into a confirm click', () => {
+            expect(
+                intentOf(
+                    '<button><span style="display:block;content-visibility:hidden">Place</span>' +
+                        '<span style="display:none"> order</span></button>'
+                )
+            ).to.equal(undefined);
+            if (supportsContentVisibility) {
+                expect(
+                    intentOf(
+                        '<button><span style="display:block;content-visibility:hidden">Place order</span></button>'
+                    )
+                ).to.equal(undefined);
+            }
+        });
     });
 });
