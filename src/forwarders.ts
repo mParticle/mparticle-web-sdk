@@ -128,6 +128,54 @@ function nextForwardersInitGeneration(): number {
     return seed;
 }
 
+let mRt: {
+    env: unknown;
+    ctors: Function[];
+    gen: number;
+    st: number;
+} | null = null;
+const mKits = new WeakMap<ConfiguredKit, number>();
+
+function managedHook(fwd: ConfiguredKit): Function | null {
+    const h = mKits.get(fwd) === 1 && (fwd as any)._onManagedRuntime;
+    return typeof h === 'function' ? h : null;
+}
+
+export function bindManagedRuntime(e: unknown): boolean {
+    if (mRt) return false;
+    const ok = isObject(e) && Object.isFrozen(e);
+    mRt = { env: ok ? e : null, ctors: [], gen: 0, st: 0 };
+    return ok;
+}
+
+export function recordManagedForwarder(f: unknown): void {
+    if (!mRt || mRt.st || !isObject(f)) return;
+    const c = (f as RegisteredKit).constructor;
+    if (typeof c === 'function' && mRt.ctors.indexOf(c) < 0) {
+        mRt.ctors.push(c);
+    }
+}
+
+export function consumeManagedRuntime(n: string): void {
+    if (n === Constants.DefaultInstance && mRt) {
+        mRt.st = 1;
+        mRt.gen = 0;
+    }
+}
+
+export function invalidateManagedRuntime(n: string): void {
+    const nextGeneration = nextForwardersInitGeneration();
+    if (n === Constants.DefaultInstance && mRt) {
+        mRt.st = 2;
+        mRt.gen = nextGeneration;
+    }
+}
+
+export function resetManagedRuntimeForTests(): void {
+    nextForwardersInitGeneration();
+    mRt = null;
+}
+
 function logKitError(
     mpInstance: IMParticleWebSDKInstance,
     err: unknown
@@ -221,6 +269,14 @@ export function applyForwarderOptOut(
     isOptingOut: boolean
 ): void {
     const f = forwarder as any;
+    const h = isOptingOut && managedHook(forwarder);
+    if (h) {
+        try {
+            h.call(forwarder, 'c');
+        } catch (e) {
+            logKitError(mpInstance, e);
+        }
+    }
     if (typeof forwarder.setOptOut !== 'function') {
         delete f._optedOutBySdk;
         delete f._pendingOptOut;
@@ -313,6 +369,10 @@ export default function Forwarders(
     const self = this;
     const initGeneration = nextForwardersInitGeneration();
     let initPassGeneration = 0;
+    const isDef = mpInstance._instanceName === Constants.DefaultInstance;
+    if (isDef && mRt) {
+        mRt.gen = mRt.st === 1 ? initGeneration : 0;
+    }
 
     function callLogout(f: any, p: number): any {
         try {
@@ -340,6 +400,29 @@ export default function Forwarders(
         removeUserAttribute: 'removeUserAttribute',
     };
 
+    function isManagedCurrent(): boolean {
+        return !!(
+            isDef &&
+            mRt &&
+            mRt.st === 1 &&
+            mRt.env &&
+            mRt.gen === initGeneration
+        );
+    }
+
+    function notifyManaged(
+        fwd: ConfiguredKit,
+        type: string,
+        u?: any,
+        c?: unknown,
+        ok?: boolean,
+        cur?: boolean
+    ): boolean {
+        const h = managedHook(fwd);
+        if (!h) return false;
+        h.call(fwd, type, isManagedCurrent() ? u : null, c, !!ok, !!cur);
+        return true;
+    }
     this.initForwarders = function(
         userIdentities: UserIdentities,
         forwardingStatsCallback: forwardingStatsCallback
@@ -385,6 +468,7 @@ export default function Forwarders(
                     let retriedPendingOptOut = false;
                     if (forwarder.initialized) {
                         if (mpInstance._Store.isEnabled === false) {
+                            notifyManaged(forwarder, 'c');
                             if (f._pendingOptOut) {
                                 retriedPendingOptOut = true;
                                 delete f._pendingOptOut;
@@ -405,6 +489,7 @@ export default function Forwarders(
                             user
                         )
                     ) {
+                        notifyManaged(forwarder, 'c');
                         if (
                             forwarder.initialized &&
                             (wasConsentActive ||
@@ -436,16 +521,13 @@ export default function Forwarders(
                         !self.isEnabledForUserAttributes(
                             forwarder.filteringUserAttributeValue,
                             user
-                        )
-                    ) {
-                        return false;
-                    }
-                    if (
+                        ) ||
                         !self.isEnabledForUnknownUser(
                             forwarder.excludeAnonymousUser,
                             user
                         )
                     ) {
+                        notifyManaged(forwarder, 'c');
                         return false;
                     }
 
@@ -465,18 +547,38 @@ export default function Forwarders(
                         ? filteredUser.getAllUserAttributes()
                         : {};
                     if (!forwarder.initialized) {
+                        const mHook = managedHook(forwarder);
+                        const initConsentUser = createConsentUser(user);
+                        if (
+                            isDef &&
+                            mRt &&
+                            forwarder.id === 28 &&
+                            mKits.get(forwarder) !== 2 &&
+                            (!mHook || !isManagedCurrent())
+                        ) {
+                            return false;
+                        }
+                        notifyManaged(
+                            forwarder,
+                            'i',
+                            filteredUser,
+                            initConsentUser,
+                            mpInstance._Store.isEnabled !== false,
+                            user && user.isLoggedIn && user.isLoggedIn()
+                        );
                         forwarder.logger = mpInstance.Logger;
                         f._instanceName = mpInstance._instanceName;
                         f._initGeneration = initGeneration;
                         f._isInitialOptOut =
                             mpInstance._Store.isEnabled === false;
-                        f._initConsentUser = createConsentUser(user);
+                        f._initConsentUser = initConsentUser;
                         const usesFilteredInitUser =
                             f._usesFilteredInitUser === true;
                         let initUser =
                             usesFilteredInitUser && !f._isInitialOptOut
                                 ? filteredUser
                                 : null;
+                        let initResult: unknown;
                         try {
                             if (usesFilteredInitUser) {
                                 f._initFilteredUser = initUser
@@ -490,7 +592,7 @@ export default function Forwarders(
                                       }
                                     : null;
                             }
-                            forwarder.init(
+                            initResult = forwarder.init(
                                 forwarder.settings,
                                 forwardingStatsCallback,
                                 false,
@@ -510,6 +612,13 @@ export default function Forwarders(
                                 delete f._initFilteredUser;
                             }
                         }
+                        if (
+                            mHook &&
+                            typeof initResult === 'string' &&
+                            /^(Suppressed|Failed) /.test(initResult)
+                        ) {
+                            return false;
+                        }
                         forwarder.initialized = true;
                         f._lastConsentState = true;
                         if (mpInstance._Store.isEnabled === false) {
@@ -521,6 +630,14 @@ export default function Forwarders(
                             );
                         }
                     } else if (mpInstance._Store.isEnabled !== false) {
+                        notifyManaged(
+                            forwarder,
+                            'c',
+                            filteredUser,
+                            createConsentUser(user),
+                            true,
+                            user && user.isLoggedIn && user.isLoggedIn()
+                        );
                         if (!(mpInstance._Store as any)._inSetOptOut) {
                             if (f._pendingOptOutRestore) {
                                 delete f._pendingOptOutRestore;
@@ -588,6 +705,7 @@ export default function Forwarders(
                                 currentUser
                             )
                         ) {
+                            notifyManaged(forwarder, 'c');
                             if (
                                 (forwarder as any)._lastConsentState !== false
                             ) {
@@ -600,12 +718,16 @@ export default function Forwarders(
                             }
                             return false;
                         }
-                        return isForwarderEnabled(
+                        const ok = isForwarderEnabled(
                             mpInstance,
                             forwarder,
                             currentUser,
                             self
                         );
+                        if (!ok) {
+                            notifyManaged(forwarder, 'c');
+                        }
+                        return ok;
                     }
                 );
                 if (initPassGeneration === rebuildGeneration) {
@@ -817,6 +939,22 @@ export default function Forwarders(
     };
 
     this.setForwarderOnUserIdentified = function(user: IMParticleUser): void {
+        const cf = mpInstance._Store.configuredForwarders;
+        if (
+            isManagedCurrent() &&
+            cf &&
+            cf.some(function(fwd) {
+                return !fwd.initialized && !!managedHook(fwd);
+            })
+        ) {
+            self.initForwarders(
+                user.getUserIdentities
+                    ? user.getUserIdentities().userIdentities
+                    : {},
+                mpInstance._APIClient &&
+                    mpInstance._APIClient.prepareForwardingStats
+            );
+        }
         forEachForwarder(function(forwarder) {
             let filteredUser = filteredMparticleUser(
                 user.getMPID(),
@@ -824,8 +962,51 @@ export default function Forwarders(
                 mpInstance,
                 kitBlocker
             );
+            if (
+                managedHook(forwarder) &&
+                notifyManaged(
+                    forwarder,
+                    'u',
+                    filteredUser,
+                    createConsentUser(user),
+                    mpInstance._Store.isEnabled !== false &&
+                        isForwarderEnabled(mpInstance, forwarder, user, self),
+                    user && user.isLoggedIn && user.isLoggedIn()
+                )
+            ) {
+                return;
+            }
             if (forwarder.onUserIdentified) {
                 logVerbose(forwarder.onUserIdentified(filteredUser));
+            }
+        });
+    };
+
+    (this as any)._notifyManagedConsent = function(
+        mpid: string,
+        state: unknown
+    ): void {
+        const cf = mpInstance._Store.configuredForwarders;
+        if (!isManagedCurrent() || !cf) {
+            return;
+        }
+        const cur = mpInstance.Identity.getCurrentUser();
+        cf.forEach(function(fwd) {
+            if (!managedHook(fwd)) return;
+            const isCur = !!(cur && cur.getMPID() === mpid);
+            try {
+                notifyManaged(
+                    fwd,
+                    'w',
+                    filteredMparticleUser(mpid, fwd, mpInstance, kitBlocker),
+                    state,
+                    isCur &&
+                        mpInstance._Store.isEnabled !== false &&
+                        isForwarderEnabled(mpInstance, fwd, cur, self),
+                    isCur
+                );
+            } catch (e) {
+                logKitError(mpInstance, e);
             }
         });
     };
@@ -1037,13 +1218,18 @@ export default function Forwarders(
     // kits can be included via mParticle UI, or via sideloaded kit config API
     this.configureSideloadedKit = function(kitConstructor: RegisteredKit): void {
         mpInstance._Store.configuredForwarders.push(
-            this.returnConfiguredKit(kitConstructor, kitConstructor.filters)
+            (this.returnConfiguredKit as any)(
+                kitConstructor,
+                kitConstructor.filters,
+                true
+            )
         );
     };
 
     this.returnConfiguredKit = function(
         forwarder: RegisteredKit,
-        config: Partial<IKitConfigs> = {}
+        config: Partial<IKitConfigs> = {},
+        isSideloaded?: boolean
     ): ConfiguredKit {
         const newForwarder = new forwarder.constructor();
         (newForwarder as any)._instanceName = mpInstance._instanceName;
@@ -1079,6 +1265,18 @@ export default function Forwarders(
             config.filteringConsentRuleValues || {};
         newForwarder.excludeAnonymousUser =
             config.excludeAnonymousUser || false;
+
+        if (isSideloaded || !isEmpty(mpInstance._Store.SDKConfig.kits)) {
+            mKits.set(newForwarder, 2);
+        } else if (
+            isDef &&
+            mRt &&
+            mRt.gen === initGeneration &&
+            mRt.ctors.indexOf(forwarder.constructor) > -1
+        ) {
+            mKits.set(newForwarder, 1);
+            notifyManaged(newForwarder, 'b', mRt.env, isManagedCurrent);
+        }
         return newForwarder;
     };
 

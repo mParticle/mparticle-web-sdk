@@ -1,4 +1,12 @@
-import Forwarders, { isForwarderEnabled } from '../../src/forwarders';
+import Forwarders, {
+    applyForwarderOptOut,
+    bindManagedRuntime,
+    consumeManagedRuntime,
+    invalidateManagedRuntime,
+    isForwarderEnabled,
+    recordManagedForwarder,
+    resetManagedRuntimeForTests,
+} from '../../src/forwarders';
 import Identity from '../../src/identity';
 import Constants from '../../src/constants';
 import Helpers from '../../src/helpers';
@@ -482,6 +490,454 @@ describe('Forwarders kit blocking', () => {
             expect(kit.initialized).toBe(true);
             expect(kit).not.toHaveProperty('_initFilteredUser');
             expect(kit).not.toHaveProperty('_initConsentUser');
+        });
+
+        describe('Managed V3 runtime contract', () => {
+            afterEach(() => {
+                resetManagedRuntimeForTests();
+            });
+
+            function createValidEnvelope(overrides = {}) {
+                return Object.freeze({
+                    schemaVersion: 1,
+                    runtimeClass: 'managed-v3',
+                    installationId: 'synthetic-install-001',
+                    coreVersion: null,
+                    coreSourceSha: null,
+                    kitDigests: Object.freeze({
+                        '28-v6': 'a'.repeat(64),
+                    }),
+                    ...overrides,
+                });
+            }
+
+            it('binds managed bundle kits via _onManagedRuntime, isolates sideloaded kits, and is first-caller-wins', () => {
+                let boundEnv: any = null;
+                let isCurrentFn: (() => boolean) | null = null;
+                let initUserArg: any = null;
+                let initEnabledArg: boolean | null = null;
+                const managedInit = jest.fn(
+                    () => 'Successfully initialized: Appboy'
+                );
+                function ManagedBrazeConstructor(this: any) {
+                    this.init = managedInit;
+                    this._onManagedRuntime = (
+                        type: string,
+                        a1: any,
+                        a2: any,
+                        a3: any
+                    ) => {
+                        if (type === 'b') {
+                            boundEnv = a1;
+                            isCurrentFn = a2;
+                        } else if (type === 'i') {
+                            initUserArg = a1;
+                            initEnabledArg = a3;
+                        }
+                    };
+                }
+
+                const envelope = createValidEnvelope();
+                expect(bindManagedRuntime(envelope)).toBe(true);
+                expect(
+                    bindManagedRuntime(
+                        createValidEnvelope({ installationId: 'second-caller' })
+                    )
+                ).toBe(false);
+                recordManagedForwarder({
+                    constructor: ManagedBrazeConstructor,
+                });
+                consumeManagedRuntime('default_instance');
+
+                const mpInstance = createMpInstance(createRecordingKit());
+                mpInstance._instanceName = 'default_instance';
+                const forwarders = createForwarders(mpInstance);
+
+                let sideloadedBoundCount = 0;
+                const managedKit = forwarders.returnConfiguredKit(
+                    { constructor: ManagedBrazeConstructor as any },
+                    {
+                        moduleId: 28,
+                        settings: {
+                            userIdentificationType: 'CustomerId',
+                        },
+                        userIdentityFilters: [IdentityType.Email],
+                    }
+                );
+                const prevBoundEnv = boundEnv;
+                boundEnv = null;
+                forwarders.configureSideloadedKit({
+                    constructor: ManagedBrazeConstructor as any,
+                    filters: {
+                        moduleId: 28,
+                        settings: { userIdentificationType: 'CustomerId' },
+                    },
+                } as any);
+                if (boundEnv !== null) {
+                    sideloadedBoundCount++;
+                }
+                boundEnv = prevBoundEnv;
+                const sideloadedKit =
+                    mpInstance._Store.configuredForwarders[
+                        mpInstance._Store.configuredForwarders.length - 1
+                    ];
+                mpInstance._Store.configuredForwarders = [
+                    managedKit,
+                    sideloadedKit,
+                ];
+
+                forwarders.initForwarders({}, jest.fn());
+
+                expect(boundEnv).toBe(envelope);
+                expect(isCurrentFn && isCurrentFn()).toBe(true);
+                expect(sideloadedBoundCount).toBe(0);
+                expect(initEnabledArg).toBe(true);
+                expect(initUserArg.getMPID()).toBe(testMPID);
+                expect(
+                    initUserArg.getUserIdentities().userIdentities
+                ).toEqual({
+                    customerid: 'cust-1',
+                    google: 'google-id',
+                    yahoo: 'yahoo-id',
+                });
+                expect(
+                    initUserArg.getUserIdentities().userIdentities
+                ).not.toHaveProperty('email');
+                expect(managedInit).toHaveBeenCalledTimes(2);
+
+                invalidateManagedRuntime('default_instance');
+                expect(isCurrentFn && isCurrentFn()).toBe(false);
+            });
+
+            it('fails closed on managed Braze startup when the envelope is non-frozen', () => {
+                const initSpy = jest.fn(() => 'should not run');
+                function ManagedBrazeConstructor(this: any) {
+                    this.init = initSpy;
+                    this._onManagedRuntime = jest.fn();
+                }
+
+                const unfrozenEnvelope = {
+                    schemaVersion: 1,
+                    runtimeClass: 'managed-v3',
+                    installationId: 'synthetic-install-unfrozen',
+                    kitDigests: Object.freeze({ '28-v6': 'b'.repeat(64) }),
+                };
+                expect(bindManagedRuntime(unfrozenEnvelope)).toBe(false);
+                recordManagedForwarder({
+                    constructor: ManagedBrazeConstructor,
+                });
+                consumeManagedRuntime('default_instance');
+
+                const mpInstance = createMpInstance(createRecordingKit());
+                mpInstance._instanceName = 'default_instance';
+                const forwarders = createForwarders(mpInstance);
+                const managedKit = forwarders.returnConfiguredKit(
+                    { constructor: ManagedBrazeConstructor as any },
+                    { moduleId: 28, settings: {} }
+                );
+                mpInstance._Store.configuredForwarders = [managedKit];
+
+                forwarders.initForwarders({}, jest.fn());
+
+                expect(initSpy).not.toHaveBeenCalled();
+                expect(mpInstance._Store.activeForwarders).toEqual([]);
+            });
+
+            it('fails closed on managed Braze startup when paired with an older kit lacking _onManagedRuntime', () => {
+                const legacyBrazeInit = jest.fn(() => 'should not run');
+                function OlderBrazeConstructor(this: any) {
+                    this.init = legacyBrazeInit;
+                }
+
+                expect(bindManagedRuntime(createValidEnvelope())).toBe(true);
+                recordManagedForwarder({
+                    constructor: OlderBrazeConstructor,
+                });
+                consumeManagedRuntime('default_instance');
+
+                const mpInstance = createMpInstance(createRecordingKit());
+                mpInstance._instanceName = 'default_instance';
+                const forwarders = createForwarders(mpInstance);
+                const olderBrazeKit = forwarders.returnConfiguredKit(
+                    { constructor: OlderBrazeConstructor as any },
+                    { moduleId: 28, settings: {} }
+                );
+                mpInstance._Store.configuredForwarders = [olderBrazeKit];
+
+                forwarders.initForwarders({}, jest.fn());
+
+                expect(legacyBrazeInit).not.toHaveBeenCalled();
+                expect(mpInstance._Store.activeForwarders).toEqual([]);
+            });
+
+            it('dispatches filtered user and consent state on same-profile consent withdrawal', () => {
+                let withdrawCall: any = null;
+                function ManagedBrazeConstructor(this: any) {
+                    this.init = jest.fn(
+                        () => 'Successfully initialized: Appboy'
+                    );
+                    this._onManagedRuntime = (
+                        type: string,
+                        u: any,
+                        c: any,
+                        ok: boolean,
+                        cur: boolean
+                    ) => {
+                        if (type === 'w') {
+                            withdrawCall = { u, c, ok, cur };
+                        }
+                    };
+                }
+
+                expect(bindManagedRuntime(createValidEnvelope())).toBe(true);
+                recordManagedForwarder({
+                    constructor: ManagedBrazeConstructor,
+                });
+                consumeManagedRuntime('default_instance');
+
+                const mpInstance = createMpInstance(createRecordingKit());
+                mpInstance._instanceName = 'default_instance';
+                const forwarders = createForwarders(mpInstance);
+                const managedKit = forwarders.returnConfiguredKit(
+                    { constructor: ManagedBrazeConstructor as any },
+                    {
+                        moduleId: 28,
+                        settings: {
+                            userIdentificationType: 'CustomerId',
+                            consentMappingSDK: JSON.stringify([
+                                {
+                                    map: 'Marketing',
+                                    value: 'google_ad_user_data',
+                                },
+                            ]),
+                        },
+                        userIdentityFilters: [IdentityType.Email],
+                    }
+                );
+                mpInstance._Store.configuredForwarders = [managedKit];
+
+                const consent = new mParticleInstance('consent-test').Consent;
+                const revokedState = consent
+                    .createConsentState()
+                    .addGDPRConsentState(
+                        'marketing',
+                        consent.createGDPRConsent(false, 2)
+                    );
+
+                (forwarders as any)._notifyManagedConsent(
+                    testMPID,
+                    revokedState
+                );
+
+                expect(withdrawCall).not.toBeNull();
+                expect(withdrawCall.cur).toBe(true);
+                expect(withdrawCall.u.getMPID()).toBe(testMPID);
+                expect(
+                    withdrawCall.u.getUserIdentities().userIdentities
+                ).toEqual({
+                    customerid: 'cust-1',
+                    google: 'google-id',
+                    yahoo: 'yahoo-id',
+                });
+                expect(
+                    withdrawCall.u.getUserIdentities().userIdentities
+                ).not.toHaveProperty('email');
+                expect(
+                    withdrawCall.c.getGDPRConsentState().marketing.Consented
+                ).toBe(false);
+            });
+
+            it('rejects unbound CDN Braze kits registered before bootstrap or after init while keeping sideloaded and self-hosted exempt', () => {
+                const preBindInit = jest.fn(() => 'should not run');
+                const postConsumeInit = jest.fn(() => 'should not run');
+                const sideloadedInit = jest.fn(
+                    () => 'Successfully initialized: Appboy'
+                );
+                const selfHostedInit = jest.fn(
+                    () => 'Successfully initialized: Appboy'
+                );
+                function PreBindBraze(this: any) {
+                    this.init = preBindInit;
+                    this._onManagedRuntime = jest.fn();
+                }
+                function PostConsumeBraze(this: any) {
+                    this.init = postConsumeInit;
+                    this._onManagedRuntime = jest.fn();
+                }
+                function SideloadedBraze(this: any) {
+                    this.init = sideloadedInit;
+                }
+                function SelfHostedBraze(this: any) {
+                    this.init = selfHostedInit;
+                }
+
+                // Registered before bindManagedRuntime: ignored by recordManagedForwarder
+                recordManagedForwarder({ constructor: PreBindBraze });
+                expect(bindManagedRuntime(createValidEnvelope())).toBe(true);
+                consumeManagedRuntime('default_instance');
+                // Registered after consumeManagedRuntime (e.g. while async config loads)
+                recordManagedForwarder({ constructor: PostConsumeBraze });
+
+                const mpInstance = createMpInstance(createRecordingKit());
+                mpInstance._instanceName = 'default_instance';
+                const forwarders = createForwarders(mpInstance);
+                const preBindKit = forwarders.returnConfiguredKit(
+                    { constructor: PreBindBraze as any },
+                    { moduleId: 28, settings: {} }
+                );
+                const postConsumeKit = forwarders.returnConfiguredKit(
+                    { constructor: PostConsumeBraze as any },
+                    { moduleId: 28, settings: {} }
+                );
+                forwarders.configureSideloadedKit({
+                    constructor: SideloadedBraze as any,
+                    filters: { moduleId: 28, settings: {} },
+                } as any);
+                const sideloadedKit =
+                    mpInstance._Store.configuredForwarders[
+                        mpInstance._Store.configuredForwarders.length - 1
+                    ];
+                mpInstance._Store.SDKConfig.kits = {
+                    'Appboy-v6': { constructor: SelfHostedBraze as any },
+                } as any;
+                const selfHostedKit = forwarders.returnConfiguredKit(
+                    { constructor: SelfHostedBraze as any },
+                    { moduleId: 28, settings: {} }
+                );
+                mpInstance._Store.configuredForwarders = [
+                    preBindKit,
+                    postConsumeKit,
+                    sideloadedKit,
+                    selfHostedKit,
+                ];
+
+                forwarders.initForwarders({}, jest.fn());
+
+                expect(preBindInit).not.toHaveBeenCalled();
+                expect(postConsumeInit).not.toHaveBeenCalled();
+                expect(sideloadedInit).toHaveBeenCalledTimes(1);
+                expect(selfHostedInit).toHaveBeenCalledTimes(1);
+                expect(mpInstance._Store.activeForwarders).toEqual([
+                    sideloadedKit,
+                    selfHostedKit,
+                ]);
+            });
+
+            it('delivers runtime opt-out via _onManagedRuntime when kit lacks legacy opt-out callbacks', () => {
+                const hookCalls: string[] = [];
+                function ManagedBrazeConstructor(this: any) {
+                    this.init = jest.fn(
+                        () => 'Successfully initialized: Appboy'
+                    );
+                    this._onManagedRuntime = (type: string, u: any) => {
+                        hookCalls.push(type + ':' + (u ? 'user' : 'none'));
+                    };
+                }
+
+                expect(bindManagedRuntime(createValidEnvelope())).toBe(true);
+                recordManagedForwarder({
+                    constructor: ManagedBrazeConstructor,
+                });
+                consumeManagedRuntime('default_instance');
+
+                const mpInstance = createMpInstance(createRecordingKit());
+                mpInstance._instanceName = 'default_instance';
+                const forwarders = createForwarders(mpInstance);
+                const managedKit = forwarders.returnConfiguredKit(
+                    { constructor: ManagedBrazeConstructor as any },
+                    { moduleId: 28, settings: {} }
+                );
+                mpInstance._Store.configuredForwarders = [managedKit];
+                forwarders.initForwarders({}, jest.fn());
+
+                hookCalls.length = 0;
+                applyForwarderOptOut(
+                    mpInstance,
+                    managedKit,
+                    mpInstance.Identity.getCurrentUser(),
+                    true
+                );
+
+                expect(hookCalls).toEqual(['c:none']);
+            });
+
+            it('retries a suppressed managed kit when setForwarderOnUserIdentified runs on same-MPID modify', () => {
+                let allowInit = false;
+                const managedInit = jest.fn(() =>
+                    allowInit
+                        ? 'Successfully initialized: Appboy'
+                        : 'Suppressed managed initialization: Appboy'
+                );
+                function ManagedBrazeConstructor(this: any) {
+                    this.init = managedInit;
+                    this._onManagedRuntime = jest.fn();
+                }
+
+                expect(bindManagedRuntime(createValidEnvelope())).toBe(true);
+                recordManagedForwarder({
+                    constructor: ManagedBrazeConstructor,
+                });
+                consumeManagedRuntime('default_instance');
+
+                const mpInstance = createMpInstance(createRecordingKit());
+                mpInstance._instanceName = 'default_instance';
+                (mpInstance as any)._APIClient = {
+                    prepareForwardingStats: jest.fn(),
+                };
+                const currentUser = mpInstance.Identity.getCurrentUser();
+                (currentUser as any).getUserIdentities = () => ({
+                    userIdentities: { customerid: 'cust-1' },
+                });
+                const forwarders = createForwarders(mpInstance);
+                const managedKit = forwarders.returnConfiguredKit(
+                    { constructor: ManagedBrazeConstructor as any },
+                    { moduleId: 28, settings: {} }
+                );
+                mpInstance._Store.configuredForwarders = [managedKit];
+
+                forwarders.initForwarders({}, jest.fn());
+                expect(managedKit.initialized).toBeFalsy();
+                expect(mpInstance._Store.activeForwarders).toEqual([]);
+
+                allowInit = true;
+                forwarders.setForwarderOnUserIdentified(
+                    mpInstance.Identity.getCurrentUser()
+                );
+
+                expect(managedInit).toHaveBeenCalledTimes(2);
+                expect(managedKit.initialized).toBe(true);
+                expect(mpInstance._Store.activeForwarders).toEqual([
+                    managedKit,
+                ]);
+            });
+
+            it('keeps base init behavior for non-Braze managed bundle kits returning Failed to initialize', () => {
+                const legacyInit = jest.fn(
+                    () => 'Failed to initialize: OtherKit'
+                );
+                function OtherBundleKit(this: any) {
+                    this.init = legacyInit;
+                }
+
+                expect(bindManagedRuntime(createValidEnvelope())).toBe(true);
+                recordManagedForwarder({ constructor: OtherBundleKit });
+                consumeManagedRuntime('default_instance');
+
+                const mpInstance = createMpInstance(createRecordingKit());
+                mpInstance._instanceName = 'default_instance';
+                const forwarders = createForwarders(mpInstance);
+                const otherKit = forwarders.returnConfiguredKit(
+                    { constructor: OtherBundleKit as any },
+                    { moduleId: 99, settings: {} }
+                );
+                mpInstance._Store.configuredForwarders = [otherKit];
+
+                forwarders.initForwarders({}, jest.fn());
+                forwarders.initForwarders({}, jest.fn());
+
+                expect(otherKit.initialized).toBe(true);
+                expect(legacyInit).toHaveBeenCalledTimes(1);
+            });
         });
 
         it('should not initialize a kit at all when the webview bridge is enabled', () => {

@@ -3254,4 +3254,1407 @@ user.getUserIdentities is not a function,\n`;
             Number.isInteger(lineItem.quantity).should.equal(true);
         });
     });
+
+    describe('Managed V3 runtime forwarding filters and consent', function() {
+        var capabilityCurrent;
+        var consentMappingSetting = JSON.stringify([
+            { map: 'ad_user_data', value: 'google_ad_user_data' },
+            { map: 'ad_personalization', value: 'google_ad_personalization' },
+        ]);
+
+        function makeCapability(overrides) {
+            var base = {
+                schemaVersion: 1,
+                runtimeClass: 'managed-v3',
+                installationId: 'synthetic-install-v3',
+                instanceName: 'default_instance',
+                initGeneration: 7,
+                kitInstanceToken: 'tok-7-1',
+                isCurrent: function() {
+                    return capabilityCurrent;
+                },
+            };
+            if (overrides) {
+                Object.keys(overrides).forEach(function(k) {
+                    base[k] = overrides[k];
+                });
+            }
+            return Object.freeze(base);
+        }
+
+        function makeProfileContext(overrides) {
+            var base = {
+                mpid: 'synthetic-mpid-a',
+                approvedIdentities: Object.freeze({
+                    customerid: 'synthetic-cust-a',
+                }),
+                selectedBrazeId: 'synthetic-cust-a',
+                mappedConsentState: Object.freeze({
+                    $google_ad_user_data: true,
+                    $google_ad_personalization: true,
+                }),
+                hasConsentMappings: true,
+                consentGeneration: 1,
+                identityGeneration: 1,
+                initGeneration: 7,
+            };
+            if (overrides) {
+                Object.keys(overrides).forEach(function(k) {
+                    base[k] = overrides[k];
+                });
+            }
+            return Object.freeze(base);
+        }
+
+        function makeManagedBrazeMock(storage) {
+            var customAttrWrites = [];
+            var customAttrReturnValue = true;
+            var customAttrThrow = false;
+            var liveUserId = null;
+            var inAppCallback = null;
+            var mock = {
+                initializeCalls: 0,
+                unregisterPushCalls: [],
+                wipeDataCalls: 0,
+                changeUserCalls: [],
+                openSessionCalls: 0,
+                startedSessionUserIds: [],
+                subscribeToInAppMessageCalls: 0,
+                showInAppMessageCalls: 0,
+                requestPushPermissionCalls: 0,
+                logCustomEventCalls: [],
+                setEmailCalls: [],
+                customAttrWrites: customAttrWrites,
+                requestImmediateDataFlushCalls: 0,
+                pendingFlushCallback: null,
+                disableSDKCalls: 0,
+                InAppMessage: function(extras, buttons) {
+                    this.extras = extras || {};
+                    this.buttons = buttons || [];
+                },
+                isPushSupported: function() {
+                    return true;
+                },
+                isPushPermissionGranted: function() {
+                    return false;
+                },
+                isPushBlocked: function() {
+                    return false;
+                },
+                triggerInAppMessage: function(msg) {
+                    if (inAppCallback) {
+                        inAppCallback(msg);
+                    }
+                },
+                showInAppMessage: function() {
+                    mock.showInAppMessageCalls += 1;
+                },
+                requestPushPermission: function() {
+                    mock.requestPushPermissionCalls += 1;
+                },
+                setLiveUserId: function(id) {
+                    liveUserId = id;
+                },
+                setCustomAttrBehavior: function(returnVal, shouldThrow) {
+                    customAttrReturnValue = returnVal;
+                    customAttrThrow = shouldThrow;
+                },
+                initialize: function() {
+                    mock.initializeCalls += 1;
+                    if (storage) {
+                        liveUserId = storage.userId || null;
+                    }
+                    return true;
+                },
+                unregisterPush: function() {
+                    mock.unregisterPushCalls.push(
+                        storage ? storage.pushEndpoint || null : null
+                    );
+                    if (storage) {
+                        storage.pushEndpoint = null;
+                    }
+                },
+                wipeData: function() {
+                    mock.wipeDataCalls += 1;
+                    liveUserId = null;
+                    inAppCallback = null;
+                    if (storage) {
+                        storage.userId = null;
+                        storage.pushEndpoint = null;
+                        if (Array.isArray(storage.pendingQueue)) {
+                            storage.pendingQueue.length = 0;
+                        }
+                    }
+                },
+                addSdkMetadata: function() {},
+                subscribeToInAppMessage: function(cb) {
+                    mock.subscribeToInAppMessageCalls += 1;
+                    inAppCallback = cb;
+                },
+                changeUser: function(id) {
+                    mock.changeUserCalls.push(id);
+                    liveUserId = id;
+                    if (storage) {
+                        storage.userId = id;
+                    }
+                },
+                openSession: function() {
+                    mock.openSessionCalls += 1;
+                    mock.startedSessionUserIds.push(liveUserId);
+                },
+                logCustomEvent: function(name) {
+                    mock.logCustomEventCalls.push(name);
+                    return true;
+                },
+                requestImmediateDataFlush: function(cb) {
+                    mock.requestImmediateDataFlushCalls += 1;
+                    if (storage && storage.sessionExpired) {
+                        mock.startedSessionUserIds.push(liveUserId);
+                    }
+                    var completeFlush = function(ok) {
+                        if (
+                            ok &&
+                            storage &&
+                            Array.isArray(storage.pendingQueue)
+                        ) {
+                            if (Array.isArray(storage.flushedQueue)) {
+                                for (
+                                    var i = 0;
+                                    i < storage.pendingQueue.length;
+                                    i++
+                                ) {
+                                    storage.flushedQueue.push(
+                                        storage.pendingQueue[i]
+                                    );
+                                }
+                            }
+                            storage.pendingQueue.length = 0;
+                        }
+                        if (typeof cb === 'function') {
+                            cb(ok);
+                        }
+                    };
+                    if (storage && storage.flushMode === 'async') {
+                        mock.pendingFlushCallback = completeFlush;
+                        return;
+                    }
+                    if (storage && storage.flushMode === 'fail') {
+                        completeFlush(false);
+                        return;
+                    }
+                    completeFlush(true);
+                },
+                disableSDK: function() {
+                    mock.disableSDKCalls += 1;
+                },
+                getUser: function() {
+                    return {
+                        getUserId: function() {
+                            return liveUserId;
+                        },
+                        setEmail: function(email) {
+                            mock.setEmailCalls.push(email);
+                        },
+                        setCustomUserAttribute: function(k, v) {
+                            customAttrWrites.push({ key: k, value: v });
+                            if (customAttrThrow) {
+                                throw new Error('synthetic write error');
+                            }
+                            if (
+                                customAttrReturnValue === true &&
+                                storage &&
+                                Array.isArray(storage.pendingQueue)
+                            ) {
+                                storage.pendingQueue.push({
+                                    userId: liveUserId,
+                                    key: k,
+                                    value: v,
+                                });
+                            }
+                            return customAttrReturnValue;
+                        },
+                    };
+                },
+            };
+            return mock;
+        }
+
+        var savedForwarder;
+        var savedIdentity;
+
+        beforeEach(function() {
+            capabilityCurrent = true;
+            savedForwarder = mParticle.forwarder;
+            savedIdentity = mParticle.Identity;
+            window.braze = makeManagedBrazeMock();
+            var regConfig = {};
+            brazeInstance.register(regConfig);
+            var BrazeKitCtor = regConfig.kits['Appboy-v6'].constructor;
+            mParticle.forwarder = new BrazeKitCtor();
+            mParticle.Identity = {
+                getCurrentUser: function() {
+                    throw new Error(
+                        'managed V3 kit must not read global getCurrentUser'
+                    );
+                },
+            };
+        });
+
+        afterEach(function() {
+            mParticle.forwarder = savedForwarder;
+            mParticle.Identity = savedIdentity;
+        });
+
+        it('initializes with permitted synthetic identities while keeping excluded values unavailable', function() {
+            mParticle.forwarder._bindManagedCapability(makeCapability());
+            mParticle.forwarder._setManagedProfileContext(
+                makeProfileContext({
+                    approvedIdentities: Object.freeze({
+                        customerid: 'synthetic-cust-a',
+                    }),
+                    selectedBrazeId: 'synthetic-cust-a',
+                })
+            );
+
+            var result = mParticle.forwarder.init(
+                {
+                    apiKey: 'synthetic-key',
+                    userIdentificationType: 'CustomerId',
+                    consentMappingSDK: consentMappingSetting,
+                },
+                function() {},
+                false,
+                null,
+                {},
+                []
+            );
+
+            result.should.equal('Successfully initialized: Appboy');
+            window.braze.initializeCalls.should.equal(1);
+            window.braze.changeUserCalls.should.eql(['synthetic-cust-a']);
+            window.braze.setEmailCalls.should.eql([]);
+            window.braze.openSessionCalls.should.equal(1);
+        });
+
+        it('starts anonymously when configured identity is absent and suppresses when consent is denied', function() {
+            mParticle.forwarder._bindManagedCapability(makeCapability());
+            mParticle.forwarder._setManagedProfileContext(
+                makeProfileContext({
+                    mappedConsentState: Object.freeze({
+                        $google_ad_user_data: false,
+                        $google_ad_personalization: true,
+                    }),
+                })
+            );
+            var deniedResult = mParticle.forwarder.init(
+                {
+                    apiKey: 'synthetic-key',
+                    userIdentificationType: 'CustomerId',
+                    consentMappingSDK: consentMappingSetting,
+                },
+                function() {},
+                false,
+                null,
+                {},
+                []
+            );
+            deniedResult.should.equal(
+                'Suppressed managed initialization: Appboy'
+            );
+            window.braze.initializeCalls.should.equal(0);
+            window.braze.openSessionCalls.should.equal(0);
+
+            mParticle.forwarder._setManagedProfileContext(
+                makeProfileContext({
+                    selectedBrazeId: null,
+                    approvedIdentities: Object.freeze({}),
+                })
+            );
+            var anonResult = mParticle.forwarder.init(
+                {
+                    apiKey: 'synthetic-key',
+                    userIdentificationType: 'CustomerId',
+                },
+                function() {},
+                false,
+                null,
+                {},
+                []
+            );
+            anonResult.should.equal('Successfully initialized: Appboy');
+            window.braze.initializeCalls.should.equal(1);
+            window.braze.changeUserCalls.should.eql([]);
+            window.braze.openSessionCalls.should.equal(1);
+
+            mParticle.forwarder.process({
+                EventName: 'Anonymous Event',
+                EventDataType: MessageType.PageEvent,
+            });
+            window.braze.logCustomEventCalls.should.eql(['Anonymous Event']);
+
+            mParticle.forwarder._onManagedUserIdentified(
+                makeProfileContext({
+                    approvedIdentities: Object.freeze({
+                        customerid: 'synthetic-cust-a',
+                    }),
+                    selectedBrazeId: 'synthetic-cust-a',
+                    identityGeneration: 2,
+                })
+            );
+            window.braze.changeUserCalls.should.eql(['synthetic-cust-a']);
+        });
+
+        it('rebinds anonymous profile on guest-checkout MPID switch without Braze ID and blocks identified-to-anonymous switch', function() {
+            mParticle.forwarder._bindManagedCapability(makeCapability());
+            mParticle.forwarder._setManagedProfileContext(
+                makeProfileContext({
+                    mpid: 'synthetic-mpid-anon',
+                    selectedBrazeId: null,
+                    approvedIdentities: Object.freeze({}),
+                })
+            );
+            var initRes = mParticle.forwarder.init(
+                {
+                    apiKey: 'synthetic-key',
+                    userIdentificationType: 'CustomerId',
+                },
+                function() {},
+                false,
+                null,
+                {},
+                []
+            );
+            initRes.should.equal('Successfully initialized: Appboy');
+            window.braze.changeUserCalls.should.eql([]);
+
+            // Guest-checkout login assigns a new MPID with email only (no CustomerId).
+            mParticle.forwarder._onManagedUserIdentified(
+                makeProfileContext({
+                    mpid: 'synthetic-mpid-guest',
+                    selectedBrazeId: null,
+                    approvedIdentities: Object.freeze({
+                        email: 'synthetic-guest@example.com',
+                    }),
+                    identityGeneration: 2,
+                })
+            );
+            window.braze.changeUserCalls.should.eql([]);
+            window.braze.setEmailCalls.should.eql([
+                'synthetic-guest@example.com',
+            ]);
+
+            mParticle.forwarder.process({
+                EventName: 'Guest Checkout Purchase',
+                EventDataType: MessageType.PageEvent,
+            });
+            window.braze.logCustomEventCalls.should.eql([
+                'Guest Checkout Purchase',
+            ]);
+
+            // Switching to a second distinct email-only MPID must not overwrite
+            // the first guest account's email on the same anonymous Braze profile.
+            mParticle.forwarder._onManagedUserIdentified(
+                makeProfileContext({
+                    mpid: 'synthetic-mpid-guest-2',
+                    selectedBrazeId: null,
+                    approvedIdentities: Object.freeze({
+                        email: 'synthetic-guest-2@example.com',
+                    }),
+                    identityGeneration: 3,
+                })
+            );
+            window.braze.setEmailCalls.should.eql([
+                'synthetic-guest@example.com',
+            ]);
+            mParticle.forwarder.process({
+                EventName: 'Blocked Second Guest',
+                EventDataType: MessageType.PageEvent,
+            });
+            window.braze.logCustomEventCalls.should.eql([
+                'Guest Checkout Purchase',
+            ]);
+
+            // Upgrade to an identified Braze profile, then switch to another MPID
+            // without a Braze ID: must fail closed while live Braze holds cust-a.
+            mParticle.forwarder._onManagedUserIdentified(
+                makeProfileContext({
+                    mpid: 'synthetic-mpid-identified',
+                    selectedBrazeId: 'synthetic-cust-a',
+                    approvedIdentities: Object.freeze({
+                        customerid: 'synthetic-cust-a',
+                    }),
+                    identityGeneration: 4,
+                })
+            );
+            window.braze.changeUserCalls.should.eql(['synthetic-cust-a']);
+
+            mParticle.forwarder._onManagedUserIdentified(
+                makeProfileContext({
+                    mpid: 'synthetic-mpid-after-identified',
+                    selectedBrazeId: null,
+                    approvedIdentities: Object.freeze({
+                        email: 'synthetic-other@example.com',
+                    }),
+                    identityGeneration: 5,
+                })
+            );
+            window.braze.setEmailCalls.should.eql([
+                'synthetic-guest@example.com',
+            ]);
+            mParticle.forwarder.process({
+                EventName: 'Blocked After Identified',
+                EventDataType: MessageType.PageEvent,
+            });
+            window.braze.logCustomEventCalls.should.eql([
+                'Guest Checkout Purchase',
+            ]);
+        });
+
+        it('handles profile switches A to B with scoped consent dedup and suppresses stale or denied switches', function() {
+            mParticle.forwarder._bindManagedCapability(makeCapability());
+            mParticle.forwarder._setManagedProfileContext(makeProfileContext());
+            mParticle.forwarder.init(
+                {
+                    apiKey: 'synthetic-key',
+                    userIdentificationType: 'CustomerId',
+                    consentMappingSDK: consentMappingSetting,
+                },
+                function() {},
+                false,
+                null,
+                {},
+                []
+            );
+            window.braze.customAttrWrites.length.should.equal(2);
+
+            // Switch A -> B with identical mapped consent values: must still write for B
+            mParticle.forwarder._onManagedUserIdentified(
+                makeProfileContext({
+                    mpid: 'synthetic-mpid-b',
+                    approvedIdentities: Object.freeze({
+                        customerid: 'synthetic-cust-b',
+                    }),
+                    selectedBrazeId: 'synthetic-cust-b',
+                    identityGeneration: 2,
+                })
+            );
+            window.braze.changeUserCalls.should.eql([
+                'synthetic-cust-a',
+                'synthetic-cust-b',
+            ]);
+            window.braze.customAttrWrites.length.should.equal(4);
+
+            // Stale identityGeneration must be ignored without disabling forwarding for active B
+            mParticle.forwarder._onManagedUserIdentified(
+                makeProfileContext({
+                    mpid: 'synthetic-mpid-a',
+                    selectedBrazeId: 'synthetic-cust-a',
+                    identityGeneration: 1,
+                })
+            );
+            window.braze.changeUserCalls.should.eql([
+                'synthetic-cust-a',
+                'synthetic-cust-b',
+            ]);
+            mParticle.forwarder.process({
+                EventName: 'Active B Event',
+                EventDataType: MessageType.PageEvent,
+            });
+            window.braze.logCustomEventCalls.should.eql(['Active B Event']);
+
+            // Sibling switch changing live Braze userId suppresses managed forwarding
+            window.braze.setLiveUserId('synthetic-sibling-user');
+            mParticle.forwarder.process({
+                EventName: 'Wrong Profile Event',
+                EventDataType: MessageType.PageEvent,
+            });
+            window.braze.logCustomEventCalls.should.eql(['Active B Event']);
+
+            // Switch to denied profile C must suppress changeUser and forwarding
+            mParticle.forwarder._onManagedUserIdentified(
+                makeProfileContext({
+                    mpid: 'synthetic-mpid-c',
+                    approvedIdentities: Object.freeze({
+                        customerid: 'synthetic-cust-c',
+                    }),
+                    selectedBrazeId: 'synthetic-cust-c',
+                    mappedConsentState: Object.freeze({
+                        $google_ad_user_data: false,
+                        $google_ad_personalization: true,
+                    }),
+                    identityGeneration: 3,
+                })
+            );
+            window.braze.changeUserCalls.should.eql([
+                'synthetic-cust-a',
+                'synthetic-cust-b',
+            ]);
+            mParticle.forwarder.process({
+                EventName: 'Denied C Event',
+                EventDataType: MessageType.PageEvent,
+            });
+            window.braze.logCustomEventCalls.should.eql(['Active B Event']);
+
+            // Capability invalidation (reset/re-init) suppresses forwarding
+            window.braze.setLiveUserId('synthetic-cust-b');
+            capabilityCurrent = false;
+            mParticle.forwarder.process({
+                EventName: 'Synthetic Event',
+                EventDataType: MessageType.PageEvent,
+            });
+            window.braze.logCustomEventCalls.should.eql(['Active B Event']);
+        });
+
+        it('enqueues same-profile consent withdrawal locally only when all preconditions hold', function() {
+            mParticle.forwarder._bindManagedCapability(makeCapability());
+            mParticle.forwarder._setManagedProfileContext(makeProfileContext());
+            mParticle.forwarder.init(
+                {
+                    apiKey: 'synthetic-key',
+                    userIdentificationType: 'CustomerId',
+                    consentMappingSDK: consentMappingSetting,
+                },
+                function() {},
+                false,
+                null,
+                {},
+                []
+            );
+            window.braze.customAttrWrites.length = 0;
+
+            // Non-current profile B must not write to active A
+            var otherProfileResult = mParticle.forwarder.onManagedConsentWithdrawal(
+                Object.freeze({
+                    mpid: 'synthetic-mpid-b',
+                    approvedBrazeId: 'synthetic-cust-b',
+                    revokedMappedPurposes: Object.freeze([
+                        '$google_ad_user_data',
+                    ]),
+                    consentGeneration: 2,
+                    initGeneration: 7,
+                })
+            );
+            otherProfileResult.status.should.equal('not_queued');
+            window.braze.customAttrWrites.should.eql([]);
+
+            // Mismatched live getUserId must not write
+            window.braze.setLiveUserId('synthetic-other-live-id');
+            var mismatchResult = mParticle.forwarder.onManagedConsentWithdrawal(
+                Object.freeze({
+                    mpid: 'synthetic-mpid-a',
+                    approvedBrazeId: 'synthetic-cust-a',
+                    revokedMappedPurposes: Object.freeze([
+                        '$google_ad_user_data',
+                    ]),
+                    consentGeneration: 2,
+                    initGeneration: 7,
+                })
+            );
+            mismatchResult.status.should.equal('not_queued');
+            window.braze.customAttrWrites.should.eql([]);
+
+            // Restored live getUserId with false return must stay not_queued
+            window.braze.setLiveUserId('synthetic-cust-a');
+            window.braze.setCustomAttrBehavior(false, false);
+            var failedWriteResult = mParticle.forwarder.onManagedConsentWithdrawal(
+                Object.freeze({
+                    mpid: 'synthetic-mpid-a',
+                    approvedBrazeId: 'synthetic-cust-a',
+                    revokedMappedPurposes: Object.freeze([
+                        '$google_ad_user_data',
+                    ]),
+                    consentGeneration: 3,
+                    initGeneration: 7,
+                })
+            );
+            failedWriteResult.status.should.equal('not_queued');
+
+            // Successful write queues locally and gates ordinary forwarding
+            window.braze.customAttrWrites.length = 0;
+            window.braze.setCustomAttrBehavior(true, false);
+            var queuedResult = mParticle.forwarder.onManagedConsentWithdrawal(
+                Object.freeze({
+                    mpid: 'synthetic-mpid-a',
+                    approvedBrazeId: 'synthetic-cust-a',
+                    revokedMappedPurposes: Object.freeze([
+                        '$google_ad_user_data',
+                    ]),
+                    consentGeneration: 3,
+                    initGeneration: 7,
+                })
+            );
+            queuedResult.status.should.equal('queued_locally');
+            window.braze.customAttrWrites.should.eql([
+                { key: '$google_ad_user_data', value: false },
+            ]);
+            window.braze.requestImmediateDataFlushCalls.should.equal(0);
+            window.braze.disableSDKCalls.should.equal(0);
+            window.braze.openSessionCalls.should.equal(1);
+
+            // Ordinary forwarding stays gated after withdrawal
+            mParticle.forwarder.process({
+                EventName: 'Post Withdrawal Event',
+                EventDataType: MessageType.PageEvent,
+            });
+            window.braze.logCustomEventCalls.should.eql([]);
+
+            // Re-granting mapped consent refreshes the running kit and restores forwarding
+            mParticle.forwarder._onManagedConsentUpdate(
+                makeProfileContext({ consentGeneration: 4 })
+            );
+            mParticle.forwarder.process({
+                EventName: 'Regranted Event',
+                EventDataType: MessageType.PageEvent,
+            });
+            window.braze.logCustomEventCalls.should.eql(['Regranted Event']);
+        });
+
+        it('fails managed startup without opening a session when Braze rejects the initial consent write', function() {
+            window.braze.setCustomAttrBehavior(false, false);
+            mParticle.forwarder._bindManagedCapability(makeCapability());
+            mParticle.forwarder._setManagedProfileContext(makeProfileContext());
+
+            var result = mParticle.forwarder.init(
+                {
+                    apiKey: 'synthetic-key',
+                    userIdentificationType: 'CustomerId',
+                    consentMappingSDK: consentMappingSetting,
+                },
+                function() {},
+                false,
+                null,
+                {},
+                []
+            );
+
+            result.should.equal('Failed to initialize: Appboy');
+            window.braze.openSessionCalls.should.equal(0);
+        });
+
+        it('preserves legacy behavior unchanged when no managed capability is bound', function() {
+            mParticle.Identity = {
+                getCurrentUser: function() {
+                    return {
+                        getMPID: function() {
+                            return 'legacy-mpid';
+                        },
+                        getUserIdentities: function() {
+                            return {
+                                userIdentities: {
+                                    customerid: 'legacy-cust',
+                                    email: 'legacy@example.invalid',
+                                },
+                            };
+                        },
+                        getConsentState: function() {
+                            return null;
+                        },
+                    };
+                },
+            };
+
+            var result = mParticle.forwarder.init(
+                {
+                    apiKey: 'synthetic-key',
+                    userIdentificationType: 'CustomerId',
+                },
+                function() {},
+                false,
+                null,
+                {},
+                []
+            );
+
+            result.should.equal('Successfully initialized: Appboy');
+            window.braze.initializeCalls.should.equal(1);
+            window.braze.changeUserCalls.should.eql(['legacy-cust']);
+            window.braze.setEmailCalls.should.eql(['legacy@example.invalid']);
+        });
+
+        it('validates the frozen envelope and builds filtered contexts via _onManagedRuntime', function() {
+            var badEnv = Object.freeze({
+                schemaVersion: 1,
+                runtimeClass: 'managed-v3',
+                installationId: 'synthetic-bad',
+                kitDigests: { '28-v6': 'unfrozen-digest' },
+            });
+            mParticle.forwarder._instanceName = 'default_instance';
+            mParticle.forwarder._initGeneration = 9;
+            mParticle.forwarder._onManagedRuntime('b', badEnv, function() {
+                return true;
+            });
+            var filteredUser = {
+                getMPID: function() {
+                    return 'synthetic-mpid-rt';
+                },
+                getUserIdentities: function() {
+                    return {
+                        userIdentities: { customerid: 'synthetic-cust-rt' },
+                    };
+                },
+            };
+            var grantedConsent = {
+                getConsentState: function() {
+                    return {
+                        getGDPRConsentState: function() {
+                            return {
+                                ad_user_data: { Consented: true },
+                                ad_personalization: { Consented: true },
+                            };
+                        },
+                    };
+                },
+            };
+            mParticle.forwarder._onManagedRuntime(
+                'i',
+                filteredUser,
+                grantedConsent,
+                true
+            );
+            var suppressed = mParticle.forwarder.init(
+                {
+                    apiKey: 'synthetic-key',
+                    userIdentificationType: 'CustomerId',
+                    consentMappingSDK: consentMappingSetting,
+                },
+                function() {},
+                false,
+                null,
+                {},
+                []
+            );
+            suppressed.should.equal('Suppressed managed initialization: Appboy');
+            window.braze.initializeCalls.should.equal(0);
+
+            var validEnv = Object.freeze({
+                schemaVersion: 1,
+                runtimeClass: 'managed-v3',
+                installationId: 'synthetic-install-rt',
+                kitDigests: Object.freeze({ '28-v6': 'a'.repeat(64) }),
+            });
+            mParticle.forwarder._onManagedRuntime('b', validEnv, function() {
+                return capabilityCurrent;
+            });
+            mParticle.forwarder._onManagedRuntime(
+                'i',
+                filteredUser,
+                grantedConsent,
+                true
+            );
+            var ok = mParticle.forwarder.init(
+                {
+                    apiKey: 'synthetic-key',
+                    userIdentificationType: 'CustomerId',
+                    consentMappingSDK: consentMappingSetting,
+                },
+                function() {},
+                false,
+                null,
+                {},
+                []
+            );
+            ok.should.equal('Successfully initialized: Appboy');
+            window.braze.initializeCalls.should.equal(1);
+            window.braze.changeUserCalls.should.eql(['synthetic-cust-rt']);
+
+            var revokedConsent = {
+                getGDPRConsentState: function() {
+                    return {
+                        ad_user_data: { Consented: false },
+                        ad_personalization: { Consented: true },
+                    };
+                },
+            };
+            window.braze.customAttrWrites.length = 0;
+            mParticle.forwarder._onManagedRuntime(
+                'w',
+                filteredUser,
+                revokedConsent,
+                false,
+                true
+            );
+            window.braze.customAttrWrites.should.eql([
+                { key: '$google_ad_user_data', value: false },
+            ]);
+        });
+
+        it('suppresses managed startup when initOptions withdraws consent re-entrantly', function() {
+            var validEnv = Object.freeze({
+                schemaVersion: 1,
+                runtimeClass: 'managed-v3',
+                installationId: 'synthetic-install-reentrant',
+                kitDigests: Object.freeze({ '28-v6': 'a'.repeat(64) }),
+            });
+            mParticle.forwarder._instanceName = 'default_instance';
+            mParticle.forwarder._initGeneration = 11;
+            mParticle.forwarder._onManagedRuntime('b', validEnv, function() {
+                return capabilityCurrent;
+            });
+            var filteredUser = {
+                getMPID: function() {
+                    return 'synthetic-mpid-reentrant';
+                },
+                getUserIdentities: function() {
+                    return {
+                        userIdentities: { customerid: 'synthetic-cust-re' },
+                    };
+                },
+            };
+            var grantedConsent = {
+                getConsentState: function() {
+                    return {
+                        getGDPRConsentState: function() {
+                            return {
+                                ad_user_data: { Consented: true },
+                                ad_personalization: { Consented: true },
+                            };
+                        },
+                    };
+                },
+            };
+            var revokedConsent = {
+                getGDPRConsentState: function() {
+                    return {
+                        ad_user_data: { Consented: false },
+                        ad_personalization: { Consented: true },
+                    };
+                },
+            };
+            mParticle.forwarder._onManagedRuntime(
+                'i',
+                filteredUser,
+                grantedConsent,
+                true
+            );
+            var settings = {
+                apiKey: 'synthetic-key',
+                userIdentificationType: 'CustomerId',
+                consentMappingSDK: consentMappingSetting,
+            };
+            var initOptionsCalled = false;
+            var result = mParticle.forwarder.init(
+                settings,
+                function() {},
+                false,
+                null,
+                {},
+                [],
+                null,
+                null,
+                {
+                    '28': {
+                        initOptions: function() {
+                            initOptionsCalled = true;
+                            mParticle.forwarder._onManagedRuntime(
+                                'i',
+                                filteredUser,
+                                revokedConsent,
+                                true
+                            );
+                            mParticle.forwarder.init(
+                                settings,
+                                function() {},
+                                false,
+                                null,
+                                {},
+                                []
+                            );
+                            mParticle.forwarder._onManagedRuntime(
+                                'w',
+                                filteredUser,
+                                revokedConsent,
+                                false,
+                                true
+                            );
+                        },
+                    },
+                }
+            );
+            initOptionsCalled.should.equal(true);
+            result.should.equal('Suppressed managed initialization: Appboy');
+            window.braze.initializeCalls.should.equal(0);
+            window.braze.openSessionCalls.should.equal(0);
+            window.braze.customAttrWrites.should.eql([]);
+        });
+
+        it('closes in-app message and pending push-primer guards immediately on runtime opt-out', function() {
+            var validEnv = Object.freeze({
+                schemaVersion: 1,
+                runtimeClass: 'managed-v3',
+                installationId: 'synthetic-install-optout',
+                kitDigests: Object.freeze({ '28-v6': 'a'.repeat(64) }),
+            });
+            mParticle.forwarder._instanceName = 'default_instance';
+            mParticle.forwarder._initGeneration = 12;
+            mParticle.forwarder._onManagedRuntime('b', validEnv, function() {
+                return capabilityCurrent;
+            });
+            var filteredUser = {
+                getMPID: function() {
+                    return 'synthetic-mpid-optout';
+                },
+                getUserIdentities: function() {
+                    return {
+                        userIdentities: { customerid: 'synthetic-cust-optout' },
+                    };
+                },
+            };
+            mParticle.forwarder._onManagedRuntime(
+                'i',
+                filteredUser,
+                null,
+                true
+            );
+            var result = mParticle.forwarder.init(
+                {
+                    apiKey: 'synthetic-key',
+                    userIdentificationType: 'CustomerId',
+                    register_inapp: 'True',
+                },
+                function() {},
+                false,
+                null,
+                {},
+                []
+            );
+            result.should.equal('Successfully initialized: Appboy');
+
+            var buttonClickCb = null;
+            var primerMsg = new window.braze.InAppMessage(
+                { 'msg-id': 'push-primer' },
+                [
+                    {
+                        subscribeToClickedEvent: function(cb) {
+                            buttonClickCb = cb;
+                        },
+                    },
+                ]
+            );
+            window.braze.triggerInAppMessage(primerMsg);
+            window.braze.showInAppMessageCalls.should.equal(1);
+
+            // Runtime opt-out via managed lifecycle
+            mParticle.forwarder._onManagedRuntime('c');
+
+            // Pending push-primer click must be blocked after opt-out
+            buttonClickCb();
+            window.braze.requestPushPermissionCalls.should.equal(0);
+
+            // Subsequent incoming in-app message must also be blocked
+            var nextMsg = new window.braze.InAppMessage({}, []);
+            window.braze.triggerInAppMessage(nextMsg);
+            window.braze.showInAppMessageCalls.should.equal(1);
+        });
+
+        it('defers post-logout anonymous startup without flushing or wiping a retained prior Braze account and preserves queued withdrawals', function() {
+            var persistedStorage = {
+                userId: null,
+                pushEndpoint: 'https://push.example.invalid/prior-sub',
+                pendingQueue: [],
+                flushedQueue: [],
+                sessionExpired: false,
+            };
+            window.braze = makeManagedBrazeMock(persistedStorage);
+
+            // Prior identified session persists user ID and queues a consent withdrawal
+            mParticle.forwarder._bindManagedCapability(makeCapability());
+            mParticle.forwarder._setManagedProfileContext(
+                makeProfileContext({
+                    mpid: 'synthetic-mpid-prior',
+                    approvedIdentities: Object.freeze({
+                        customerid: 'synthetic-cust-prior',
+                    }),
+                    selectedBrazeId: 'synthetic-cust-prior',
+                    isLoggedIn: true,
+                })
+            );
+            var priorResult = mParticle.forwarder.init(
+                {
+                    apiKey: 'synthetic-key',
+                    userIdentificationType: 'CustomerId',
+                    consentMappingSDK: consentMappingSetting,
+                },
+                function() {},
+                false,
+                null,
+                {},
+                []
+            );
+            priorResult.should.equal('Successfully initialized: Appboy');
+            persistedStorage.userId.should.equal('synthetic-cust-prior');
+            persistedStorage.pendingQueue.length = 0;
+
+            var withdrawal = mParticle.forwarder.onManagedConsentWithdrawal(
+                Object.freeze({
+                    mpid: 'synthetic-mpid-prior',
+                    approvedBrazeId: 'synthetic-cust-prior',
+                    revokedMappedPurposes: Object.freeze([
+                        '$google_ad_user_data',
+                    ]),
+                    consentGeneration: 2,
+                    initGeneration: 7,
+                })
+            );
+            withdrawal.status.should.equal('queued_locally');
+            persistedStorage.pendingQueue.should.eql([
+                {
+                    userId: 'synthetic-cust-prior',
+                    key: '$google_ad_user_data',
+                    value: false,
+                },
+            ]);
+
+            // Simulate logout, inactivity timeout (expired saved session), and fresh page load
+            persistedStorage.sessionExpired = true;
+            window.braze = makeManagedBrazeMock(persistedStorage);
+            var regConfig = {};
+            brazeInstance.register(regConfig);
+            var BrazeKitCtor = regConfig.kits['Appboy-v6'].constructor;
+            mParticle.forwarder = new BrazeKitCtor();
+            mParticle.forwarder._bindManagedCapability(makeCapability());
+            mParticle.forwarder._setManagedProfileContext(
+                makeProfileContext({
+                    mpid: 'synthetic-mpid-anon-after-logout',
+                    approvedIdentities: Object.freeze({}),
+                    selectedBrazeId: null,
+                    isLoggedIn: false,
+                })
+            );
+
+            var anonResult = mParticle.forwarder.init(
+                {
+                    apiKey: 'synthetic-key',
+                    userIdentificationType: 'CustomerId',
+                },
+                function() {},
+                false,
+                null,
+                {},
+                []
+            );
+
+            anonResult.should.equal('Successfully initialized: Appboy');
+            window.braze.initializeCalls.should.equal(1);
+            window.braze.unregisterPushCalls.should.eql([
+                'https://push.example.invalid/prior-sub',
+            ]);
+            window.braze.requestImmediateDataFlushCalls.should.equal(0);
+            window.braze.wipeDataCalls.should.equal(0);
+            window.braze.openSessionCalls.should.equal(0);
+            window.braze.startedSessionUserIds.should.eql([]);
+            persistedStorage.pendingQueue.should.eql([
+                {
+                    userId: 'synthetic-cust-prior',
+                    key: '$google_ad_user_data',
+                    value: false,
+                },
+            ]);
+
+            // Anonymous events are not attributed to the retained prior account
+            mParticle.forwarder.process({
+                EventName: 'Deferred Post Logout Anon Event',
+                EventDataType: MessageType.PageEvent,
+            });
+            window.braze.logCustomEventCalls.should.eql([]);
+
+            // Routine anonymous consent and identify updates keep deferral intact
+            mParticle.forwarder._onManagedConsentUpdate(
+                makeProfileContext({
+                    mpid: 'synthetic-mpid-anon-after-logout',
+                    approvedIdentities: Object.freeze({}),
+                    selectedBrazeId: null,
+                    isLoggedIn: false,
+                    consentGeneration: 2,
+                })
+            );
+            mParticle.forwarder._onManagedUserIdentified(
+                makeProfileContext({
+                    mpid: 'synthetic-mpid-anon-after-logout',
+                    approvedIdentities: Object.freeze({}),
+                    selectedBrazeId: null,
+                    isLoggedIn: false,
+                    identityGeneration: 2,
+                })
+            );
+            window.braze.requestImmediateDataFlushCalls.should.equal(0);
+            window.braze.wipeDataCalls.should.equal(0);
+            window.braze.openSessionCalls.should.equal(0);
+            window.braze.startedSessionUserIds.should.eql([]);
+
+            // Subsequent login recovers cleanly via changeUser without wiping prior queue
+            mParticle.forwarder._onManagedUserIdentified(
+                makeProfileContext({
+                    mpid: 'synthetic-mpid-b',
+                    approvedIdentities: Object.freeze({
+                        customerid: 'synthetic-cust-b',
+                    }),
+                    selectedBrazeId: 'synthetic-cust-b',
+                    isLoggedIn: true,
+                    identityGeneration: 3,
+                })
+            );
+            window.braze.changeUserCalls.should.eql(['synthetic-cust-b']);
+            window.braze.openSessionCalls.should.equal(1);
+            window.braze.startedSessionUserIds.should.eql(['synthetic-cust-b']);
+            window.braze.wipeDataCalls.should.equal(0);
+            persistedStorage.pendingQueue.length.should.equal(1);
+
+            mParticle.forwarder.process({
+                EventName: 'Recovered Login Event',
+                EventDataType: MessageType.PageEvent,
+            });
+            window.braze.logCustomEventCalls.should.eql([
+                'Recovered Login Event',
+            ]);
+        });
+
+        it('opens an anonymous session once retained Braze user state is cleared', function() {
+            var persistedStorage = {
+                userId: 'synthetic-cust-prior',
+                sessionExpired: true,
+            };
+            window.braze = makeManagedBrazeMock(persistedStorage);
+
+            mParticle.forwarder._bindManagedCapability(makeCapability());
+            mParticle.forwarder._setManagedProfileContext(
+                makeProfileContext({
+                    mpid: 'synthetic-mpid-anon-deferred',
+                    approvedIdentities: Object.freeze({}),
+                    selectedBrazeId: null,
+                    isLoggedIn: false,
+                })
+            );
+
+            var initRes = mParticle.forwarder.init(
+                {
+                    apiKey: 'synthetic-key',
+                    userIdentificationType: 'CustomerId',
+                },
+                function() {},
+                false,
+                null,
+                {},
+                []
+            );
+            initRes.should.equal('Successfully initialized: Appboy');
+            window.braze.openSessionCalls.should.equal(0);
+            window.braze.startedSessionUserIds.should.eql([]);
+
+            // Once Braze storage has no retained user ID, anonymous startup succeeds
+            persistedStorage.userId = null;
+            window.braze.setLiveUserId(null);
+            var recovered = mParticle.forwarder._onManagedConsentUpdate(
+                makeProfileContext({
+                    mpid: 'synthetic-mpid-anon-deferred',
+                    approvedIdentities: Object.freeze({}),
+                    selectedBrazeId: null,
+                    isLoggedIn: false,
+                    consentGeneration: 2,
+                })
+            );
+            recovered.should.equal(true);
+            window.braze.openSessionCalls.should.equal(1);
+            window.braze.startedSessionUserIds.should.eql([null]);
+
+            mParticle.forwarder.process({
+                EventName: 'Clean Anon Event',
+                EventDataType: MessageType.PageEvent,
+            });
+            window.braze.logCustomEventCalls.should.eql(['Clean Anon Event']);
+        });
+
+        it('preserves unfinished login deferred init when a consent write fails and completes startup on retry', function() {
+            var persistedStorage = {
+                userId: 'synthetic-cust-prior',
+                pushEndpoint: 'https://push.example.invalid/prior-sub',
+                sessionExpired: true,
+            };
+            window.braze = makeManagedBrazeMock(persistedStorage);
+
+            mParticle.forwarder._bindManagedCapability(makeCapability());
+            mParticle.forwarder._setManagedProfileContext(
+                makeProfileContext({
+                    mpid: 'synthetic-mpid-anon-deferred',
+                    approvedIdentities: Object.freeze({}),
+                    selectedBrazeId: null,
+                    isLoggedIn: false,
+                })
+            );
+
+            var initRes = mParticle.forwarder.init(
+                {
+                    apiKey: 'synthetic-key',
+                    userIdentificationType: 'CustomerId',
+                    consentMappingSDK: consentMappingSetting,
+                },
+                function() {},
+                false,
+                null,
+                {},
+                []
+            );
+            initRes.should.equal('Successfully initialized: Appboy');
+            window.braze.openSessionCalls.should.equal(0);
+
+            window.braze.setCustomAttrBehavior(false, false);
+            mParticle.forwarder._onManagedUserIdentified(
+                makeProfileContext({
+                    mpid: 'synthetic-mpid-b',
+                    approvedIdentities: Object.freeze({
+                        customerid: 'synthetic-cust-b',
+                    }),
+                    selectedBrazeId: 'synthetic-cust-b',
+                    isLoggedIn: true,
+                    identityGeneration: 2,
+                })
+            );
+            window.braze.changeUserCalls.should.eql(['synthetic-cust-b']);
+            window.braze.openSessionCalls.should.equal(0);
+            window.braze.subscribeToInAppMessageCalls.should.equal(0);
+
+            mParticle.forwarder.process({
+                EventName: 'Blocked Before Session Event',
+                EventDataType: MessageType.PageEvent,
+            });
+            window.braze.logCustomEventCalls.should.eql([]);
+
+            window.braze.setCustomAttrBehavior(true, false);
+            var recovered = mParticle.forwarder._onManagedConsentUpdate(
+                makeProfileContext({
+                    mpid: 'synthetic-mpid-b',
+                    approvedIdentities: Object.freeze({
+                        customerid: 'synthetic-cust-b',
+                    }),
+                    selectedBrazeId: 'synthetic-cust-b',
+                    isLoggedIn: true,
+                    consentGeneration: 2,
+                    identityGeneration: 2,
+                })
+            );
+            recovered.should.equal(true);
+            window.braze.subscribeToInAppMessageCalls.should.equal(1);
+            window.braze.openSessionCalls.should.equal(1);
+            window.braze.startedSessionUserIds.should.eql(['synthetic-cust-b']);
+
+            mParticle.forwarder.process({
+                EventName: 'Recovered Login Retry Event',
+                EventDataType: MessageType.PageEvent,
+            });
+            window.braze.logCustomEventCalls.should.eql([
+                'Recovered Login Retry Event',
+            ]);
+        });
+
+        it('preserves unfinished anonymous deferred init when a consent write fails and completes startup on retry', function() {
+            var persistedStorage = {
+                userId: 'synthetic-cust-prior',
+                sessionExpired: true,
+            };
+            window.braze = makeManagedBrazeMock(persistedStorage);
+
+            mParticle.forwarder._bindManagedCapability(makeCapability());
+            mParticle.forwarder._setManagedProfileContext(
+                makeProfileContext({
+                    mpid: 'synthetic-mpid-anon-retry',
+                    approvedIdentities: Object.freeze({}),
+                    selectedBrazeId: null,
+                    isLoggedIn: false,
+                })
+            );
+
+            var initRes = mParticle.forwarder.init(
+                {
+                    apiKey: 'synthetic-key',
+                    userIdentificationType: 'CustomerId',
+                    consentMappingSDK: consentMappingSetting,
+                },
+                function() {},
+                false,
+                null,
+                {},
+                []
+            );
+            initRes.should.equal('Successfully initialized: Appboy');
+            window.braze.openSessionCalls.should.equal(0);
+
+            persistedStorage.userId = null;
+            window.braze.setLiveUserId(null);
+            window.braze.setCustomAttrBehavior(false, false);
+            var firstTry = mParticle.forwarder._onManagedConsentUpdate(
+                makeProfileContext({
+                    mpid: 'synthetic-mpid-anon-retry',
+                    approvedIdentities: Object.freeze({}),
+                    selectedBrazeId: null,
+                    isLoggedIn: false,
+                    consentGeneration: 2,
+                })
+            );
+            firstTry.should.equal(false);
+            window.braze.openSessionCalls.should.equal(0);
+            window.braze.subscribeToInAppMessageCalls.should.equal(0);
+
+            window.braze.setCustomAttrBehavior(true, false);
+            var secondTry = mParticle.forwarder._onManagedConsentUpdate(
+                makeProfileContext({
+                    mpid: 'synthetic-mpid-anon-retry',
+                    approvedIdentities: Object.freeze({}),
+                    selectedBrazeId: null,
+                    isLoggedIn: false,
+                    consentGeneration: 3,
+                })
+            );
+            secondTry.should.equal(true);
+            window.braze.subscribeToInAppMessageCalls.should.equal(1);
+            window.braze.openSessionCalls.should.equal(1);
+            window.braze.startedSessionUserIds.should.eql([null]);
+
+            mParticle.forwarder.process({
+                EventName: 'Clean Anon Retry Event',
+                EventDataType: MessageType.PageEvent,
+            });
+            window.braze.logCustomEventCalls.should.eql([
+                'Clean Anon Retry Event',
+            ]);
+        });
+
+        it('does not wipe retained Braze state when a signed-in visitor has their configured identity filtered out', function() {
+            var persistedStorage = {
+                userId: 'synthetic-cust-signed-in',
+                pushEndpoint: 'https://push.example.invalid/signed-in-sub',
+            };
+            window.braze = makeManagedBrazeMock(persistedStorage);
+
+            mParticle.forwarder._bindManagedCapability(makeCapability());
+            mParticle.forwarder._setManagedProfileContext(
+                makeProfileContext({
+                    mpid: 'synthetic-mpid-signed-in-filtered',
+                    approvedIdentities: Object.freeze({}),
+                    selectedBrazeId: null,
+                    isLoggedIn: true,
+                })
+            );
+
+            var result = mParticle.forwarder.init(
+                {
+                    apiKey: 'synthetic-key',
+                    userIdentificationType: 'CustomerId',
+                },
+                function() {},
+                false,
+                null,
+                {},
+                []
+            );
+
+            result.should.equal('Failed to initialize: Appboy');
+            window.braze.wipeDataCalls.should.equal(0);
+            window.braze.unregisterPushCalls.should.eql([]);
+            persistedStorage.userId.should.equal('synthetic-cust-signed-in');
+            persistedStorage.pushEndpoint.should.equal(
+                'https://push.example.invalid/signed-in-sub'
+            );
+            window.braze.openSessionCalls.should.equal(0);
+            window.braze.startedSessionUserIds.should.eql([]);
+        });
+    });
 });

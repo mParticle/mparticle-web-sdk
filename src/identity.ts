@@ -1373,6 +1373,10 @@ export default function Identity(
                     this.getUserIdentities().userIdentities,
                     mpInstance._APIClient.prepareForwardingStats
                 );
+                const fw = mpInstance._Forwarders as any;
+                if (fw._notifyManagedConsent) {
+                    fw._notifyManagedConsent(mpid, this.getConsentState());
+                }
                 mpInstance._CookieSyncManager.attemptCookieSync(this.getMPID());
             },
             isLoggedIn: function() {

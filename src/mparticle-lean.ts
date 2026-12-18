@@ -9,6 +9,10 @@ import { IStore } from './store';
 import { Dictionary } from '@mparticle/web-sdk';
 import { cleanUrl } from './pageUrl';
 import { registerSDKModule, resetSDKModules } from './sdkModules';
+import {
+    bindManagedRuntime,
+    resetManagedRuntimeForTests,
+} from './forwarders';
 
 function mParticleInstanceManager(
     this: IMParticleInstanceManager & ISDKModuleRegistry
@@ -406,8 +410,20 @@ function mParticleInstanceManager(
         self.getInstance().reset(self.getInstance());
     };
 
+    function bindMgr() {
+        Object.defineProperty(self, '_bindManagedRuntime', {
+            configurable: true,
+            writable: true,
+            value: function(e: unknown) {
+                delete (self as any)._bindManagedRuntime;
+                return bindManagedRuntime(e);
+            },
+        });
+    }
     this._resetForTests = function(MPConfig, keepPersistence) {
         resetSDKModules();
+        resetManagedRuntimeForTests();
+        bindMgr();
         if (typeof keepPersistence === 'boolean') {
             self.getInstance()._resetForTests(
                 MPConfig,
@@ -461,6 +477,7 @@ function mParticleInstanceManager(
     this._registerModule = function(name, module) {
         registerSDKModule(name, module, self._isTestEnv === true);
     };
+    bindMgr();
 }
 
 const mParticleManager = new mParticleInstanceManager();

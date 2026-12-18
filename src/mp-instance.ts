@@ -30,7 +30,10 @@ import Persistence from './persistence';
 import Events from './events';
 import Forwarders, {
     applyForwarderOptOut,
+    consumeManagedRuntime,
+    invalidateManagedRuntime,
     isForwarderEnabled,
+    recordManagedForwarder,
 } from './forwarders';
 import { ConfiguredKit, IForwarders } from './forwarders.interfaces';
 import ServerModel, { IServerModel } from './serverModel';
@@ -252,6 +255,7 @@ export default function mParticleInstance(this: IMParticleWebSDKInstance, instan
         }
     }
     this.init = function(apiKey, config) {
+        consumeManagedRuntime(this._instanceName);
         if (!config) {
             console.warn(
                 'You did not pass a config object to init(). mParticle will not initialize properly'
@@ -314,6 +318,7 @@ export default function mParticleInstance(this: IMParticleWebSDKInstance, instan
      */
     this.reset = function(instance) {
         try {
+            invalidateManagedRuntime(instance._instanceName);
             instance._APIClient?.cancelIntegrationDelayTimer();
             instance._Persistence.resetPersistence();
             // The Rokt manager keeps its own store reference, so stop button
@@ -330,6 +335,7 @@ export default function mParticleInstance(this: IMParticleWebSDKInstance, instan
     };
 
     this._resetForTests = function(config, keepPersistence, instance) {
+        invalidateManagedRuntime(instance._instanceName);
         instance._APIClient?.cancelIntegrationDelayTimer();
         if (instance._Store) {
             delete instance._Store;
@@ -1397,6 +1403,7 @@ export default function mParticleInstance(this: IMParticleWebSDKInstance, instan
     };
     // Used by our forwarders
     this.addForwarder = function(forwarder) {
+        recordManagedForwarder(forwarder);
         self._preInit.forwarderConstructors.push(forwarder);
     };
     this.configurePixel = function(settings) {
