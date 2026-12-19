@@ -12,7 +12,7 @@ import {
     SDKCCPAConsentState,
 } from './consent';
 import Types from './types';
-import { Dictionary, isEmpty } from './utils';
+import { Dictionary, hasOwnProp, isEmpty } from './utils';
 import { ISDKUserIdentity } from './identity-user-interfaces';
 import { SDKIdentityTypeEnum } from './identity.interfaces';
 import { IMParticleWebSDKInstance } from './mp-instance';
@@ -126,9 +126,10 @@ export function convertEvents(
         };
     }
     // https://go.mparticle.com/work/SQDSDKS-7639
-    if (isIntegrationCaptureEnabled(getFeatureFlag)) {
-        _IntegrationCapture?.capture();
-        const capturedPartnerIdentities: PartnerIdentities = _IntegrationCapture?.getClickIdsAsPartnerIdentities();
+    if (isIntegrationCaptureEnabled(getFeatureFlag) && _IntegrationCapture) {
+        _IntegrationCapture.capture();
+        const capturedPartnerIdentities: PartnerIdentities =
+            _IntegrationCapture.getClickIdsAsPartnerIdentities();
         if (!isEmpty(capturedPartnerIdentities)) {
             upload.partner_identities = capturedPartnerIdentities;
         }
@@ -358,24 +359,19 @@ export function convertProducts(
     if (!sdkProducts || !sdkProducts.length) {
         return null;
     }
-    const products: EventsApi.Product[] = [];
-    for (const sdkProduct of sdkProducts) {
-        const product: EventsApi.Product = {
-            id: sdkProduct.Sku,
-            name: sdkProduct.Name,
-            brand: sdkProduct.Brand,
-            category: sdkProduct.Category,
-            variant: sdkProduct.Variant,
-            total_product_amount: sdkProduct.TotalAmount,
-            position: sdkProduct.Position,
-            price: sdkProduct.Price,
-            quantity: sdkProduct.Quantity,
-            coupon_code: sdkProduct.CouponCode,
-            custom_attributes: sdkProduct.Attributes as Record<string, string>,
-        };
-        products.push(product);
-    }
-    return products;
+    return sdkProducts.map(sdkProduct => ({
+        id: sdkProduct.Sku,
+        name: sdkProduct.Name,
+        brand: sdkProduct.Brand,
+        category: sdkProduct.Category,
+        variant: sdkProduct.Variant,
+        total_product_amount: sdkProduct.TotalAmount,
+        position: sdkProduct.Position,
+        price: sdkProduct.Price,
+        quantity: sdkProduct.Quantity,
+        coupon_code: sdkProduct.CouponCode,
+        custom_attributes: sdkProduct.Attributes as Record<string, string>,
+    }));
 }
 
 export function convertPromotionAction(
@@ -384,12 +380,11 @@ export function convertPromotionAction(
     if (!sdkEvent.PromotionAction) {
         return null;
     }
-    const promotionAction: EventsApi.PromotionAction = {
+    return {
         action: sdkEvent.PromotionAction
             .PromotionActionType as EventsApi.PromotionActionActionEnum,
         promotions: convertPromotions(sdkEvent.PromotionAction.PromotionList),
     };
-    return promotionAction;
 }
 
 export function convertPromotions(
@@ -398,17 +393,12 @@ export function convertPromotions(
     if (!sdkPromotions || !sdkPromotions.length) {
         return null;
     }
-    const promotions: EventsApi.Promotion[] = [];
-    for (const sdkPromotion of sdkPromotions) {
-        const promotion: EventsApi.Promotion = {
-            id: sdkPromotion.Id,
-            name: sdkPromotion.Name,
-            creative: sdkPromotion.Creative,
-            position: sdkPromotion.Position,
-        };
-        promotions.push(promotion);
-    }
-    return promotions;
+    return sdkPromotions.map(sdkPromotion => ({
+        id: sdkPromotion.Id,
+        name: sdkPromotion.Name,
+        creative: sdkPromotion.Creative,
+        position: sdkPromotion.Position,
+    }));
 }
 
 export function convertImpressions(
@@ -417,159 +407,98 @@ export function convertImpressions(
     if (!sdkEvent.ProductImpressions) {
         return null;
     }
-    const impressions: EventsApi.ProductImpression[] = [];
-    for (const sdkImpression of sdkEvent.ProductImpressions) {
-        const impression: EventsApi.ProductImpression = {
-            product_impression_list: sdkImpression.ProductImpressionList,
-            products: convertProducts(sdkImpression.ProductList),
-        };
-        impressions.push(impression);
-    }
-    return impressions;
+    return sdkEvent.ProductImpressions.map(sdkImpression => ({
+        product_impression_list: sdkImpression.ProductImpressionList,
+        products: convertProducts(sdkImpression.ProductList),
+    }));
+}
+
+function buildEvent<T>(
+    event_type: EventsApi.EventTypeEnum,
+    sdkEvent: SDKEvent,
+    data: Dictionary
+): T {
+    return ({
+        event_type,
+        data: Object.assign(data, convertBaseEventData(sdkEvent)),
+    } as unknown) as T;
 }
 
 export function convertCommerceEvent(
     sdkEvent: SDKEvent
 ): EventsApi.CommerceEvent {
-    const commonEventData: EventsApi.CommonEventData = convertBaseEventData(
-        sdkEvent
-    );
-    let commerceEventData: EventsApi.CommerceEventData = {
+    return buildEvent(EventsApi.EventTypeEnum.commerceEvent, sdkEvent, {
         custom_flags: sdkEvent.CustomFlags,
         product_action: convertProductAction(sdkEvent),
         promotion_action: convertPromotionAction(sdkEvent),
         product_impressions: convertImpressions(sdkEvent),
         currency_code: sdkEvent.CurrencyCode,
-    };
-
-    commerceEventData = Object.assign(commerceEventData, commonEventData);
-    return {
-        event_type: EventsApi.EventTypeEnum.commerceEvent,
-        data: commerceEventData,
-    };
+    });
 }
 export function convertCrashReportEvent(
     sdkEvent: SDKEvent
 ): EventsApi.CrashReportEvent {
-    const commonEventData: EventsApi.CommonEventData = convertBaseEventData(
-        sdkEvent
-    );
-    let crashReportEventData: EventsApi.CrashReportEventData = {
+    return buildEvent(EventsApi.EventTypeEnum.crashReport, sdkEvent, {
         message: sdkEvent.EventName,
-    };
-    crashReportEventData = Object.assign(crashReportEventData, commonEventData);
-    return {
-        event_type: EventsApi.EventTypeEnum.crashReport,
-        data: crashReportEventData,
-    };
+    });
 }
 
 export function convertAST(
     sdkEvent: SDKEvent
 ): EventsApi.ApplicationStateTransitionEvent {
-    const commonEventData: EventsApi.CommonEventData = convertBaseEventData(
-        sdkEvent
+    const { applicationBackground, applicationInitialized } =
+        EventsApi.ApplicationStateTransitionEventDataApplicationTransitionTypeEnum;
+    return buildEvent(
+        EventsApi.EventTypeEnum.applicationStateTransition,
+        sdkEvent,
+        {
+            application_transition_type: sdkEvent.IsBackgroundAST
+                ? applicationBackground
+                : applicationInitialized,
+            is_first_run: sdkEvent.IsFirstRun,
+            is_upgrade: false,
+            launch_referral: sdkEvent.LaunchReferral,
+        }
     );
-
-    // Determine the transition type based on IsBackgroundAST flag
-    const { applicationBackground, applicationInitialized } = EventsApi.ApplicationStateTransitionEventDataApplicationTransitionTypeEnum;
-    const transitionType = sdkEvent.IsBackgroundAST ? applicationBackground : applicationInitialized;
-
-    let astEventData: EventsApi.ApplicationStateTransitionEventData = {
-        application_transition_type: transitionType,
-        is_first_run: sdkEvent.IsFirstRun,
-        is_upgrade: false,
-        launch_referral: sdkEvent.LaunchReferral,
-    };
-    astEventData = Object.assign(astEventData, commonEventData);
-    return {
-        event_type: EventsApi.EventTypeEnum.applicationStateTransition,
-        data: astEventData,
-    };
 }
 
 export function convertSessionEndEvent(
     sdkEvent: SDKEvent
 ): EventsApi.SessionEndEvent {
-    const commonEventData: EventsApi.CommonEventData = convertBaseEventData(
-        sdkEvent
-    );
-    let sessionEndEventData: EventsApi.SessionEndEventData = {
+    return buildEvent(EventsApi.EventTypeEnum.sessionEnd, sdkEvent, {
         session_duration_ms: sdkEvent.SessionLength,
-        //note: External Events DTO does not support the session mpids array as of this time.
-        //spanning_mpids: sdkEvent.SessionMpids
-    };
-    sessionEndEventData = Object.assign(sessionEndEventData, commonEventData);
-    return {
-        event_type: EventsApi.EventTypeEnum.sessionEnd,
-        data: sessionEndEventData,
-    };
+    });
 }
 
 export function convertSessionStartEvent(
     sdkEvent: SDKEvent
 ): EventsApi.SessionStartEvent {
-    const commonEventData: EventsApi.CommonEventData = convertBaseEventData(
-        sdkEvent
-    );
-    let sessionStartEventData: EventsApi.SessionStartEventData = {};
-    sessionStartEventData = Object.assign(
-        sessionStartEventData,
-        commonEventData
-    );
-    return {
-        event_type: EventsApi.EventTypeEnum.sessionStart,
-        data: sessionStartEventData,
-    };
+    return buildEvent(EventsApi.EventTypeEnum.sessionStart, sdkEvent, {});
 }
 
 export function convertPageViewEvent(
     sdkEvent: SDKEvent
 ): EventsApi.ScreenViewEvent {
-    const commonEventData: EventsApi.CommonEventData = convertBaseEventData(
-        sdkEvent
-    );
-    let screenViewEventData: EventsApi.ScreenViewEventData = {
+    return buildEvent(EventsApi.EventTypeEnum.screenView, sdkEvent, {
         custom_flags: sdkEvent.CustomFlags,
         screen_name: sdkEvent.EventName,
-    };
-    screenViewEventData = Object.assign(screenViewEventData, commonEventData);
-    return {
-        event_type: EventsApi.EventTypeEnum.screenView,
-        data: screenViewEventData,
-    };
+    });
 }
 
 export function convertOptOutEvent(sdkEvent: SDKEvent): EventsApi.OptOutEvent {
-    const commonEventData: EventsApi.CommonEventData = convertBaseEventData(
-        sdkEvent
-    );
-    let optOutEventData: EventsApi.OptOutEventData = {
+    return buildEvent(EventsApi.EventTypeEnum.optOut, sdkEvent, {
         is_opted_out: sdkEvent.OptOut,
-    };
-    optOutEventData = Object.assign(optOutEventData, commonEventData);
-    return {
-        event_type: EventsApi.EventTypeEnum.optOut,
-        data: optOutEventData,
-    };
+    });
 }
 
 export function convertCustomEvent(sdkEvent: SDKEvent): EventsApi.CustomEvent {
-    const commonEventData: EventsApi.CommonEventData = convertBaseEventData(
-        sdkEvent
-    );
-    let customEventData: EventsApi.CustomEventData = {
+    return buildEvent(EventsApi.EventTypeEnum.customEvent, sdkEvent, {
         custom_event_type: convertSdkEventType(
             sdkEvent.EventCategory
         ) as EventsApi.CustomEventDataCustomEventTypeEnum,
         custom_flags: sdkEvent.CustomFlags,
         event_name: sdkEvent.EventName,
-    };
-    customEventData = Object.assign(customEventData, commonEventData);
-    return {
-        event_type: EventsApi.EventTypeEnum.customEvent,
-        data: customEventData,
-    };
+    });
 }
 
 export function convertSdkEventType(
@@ -664,114 +593,46 @@ export function convertSDKLocation(
 export function convertUserAttributeChangeEvent(
     sdkEvent: SDKEvent
 ): EventsApi.UserAttributeChangeEvent | null {
-    const commonEventData: EventsApi.CommonEventData = convertBaseEventData(
-        sdkEvent
-    );
-    let userAttributeChangeEvent: EventsApi.UserAttributeChangeEventData = {
-        user_attribute_name: sdkEvent.UserAttributeChanges.UserAttributeName,
-        new: sdkEvent.UserAttributeChanges.New,
-        old: sdkEvent.UserAttributeChanges.Old,
-        deleted: sdkEvent.UserAttributeChanges.Deleted,
-        is_new_attribute: sdkEvent.UserAttributeChanges.IsNewAttribute,
-    };
-
-    userAttributeChangeEvent = {
-        ...userAttributeChangeEvent,
-        ...commonEventData,
-    };
-
-    return {
-        event_type: EventsApi.EventTypeEnum.userAttributeChange,
-        data: userAttributeChangeEvent,
-    };
+    const u = sdkEvent.UserAttributeChanges;
+    return buildEvent(EventsApi.EventTypeEnum.userAttributeChange, sdkEvent, {
+        user_attribute_name: u.UserAttributeName,
+        new: u.New,
+        old: u.Old,
+        deleted: u.Deleted,
+        is_new_attribute: u.IsNewAttribute,
+    });
 }
 
 export function convertUserIdentityChangeEvent(
     sdkEvent: SDKEvent
 ): EventsApi.UserIdentityChangeEvent | null {
-    const commonEventData: EventsApi.CommonEventData = convertBaseEventData(
-        sdkEvent
-    );
-
-    let userIdentityChangeEvent: EventsApi.UserIdentityChangeEventData = {
-        new: {
-            identity_type: convertUserIdentityTypeToServerIdentityType(
-                sdkEvent.UserIdentityChanges.New.IdentityType
-            ),
-            identity: sdkEvent.UserIdentityChanges.New.Identity || null,
-            timestamp_unixtime_ms: sdkEvent.Timestamp,
-            created_this_batch:
-                sdkEvent.UserIdentityChanges.New.CreatedThisBatch,
-        },
-        old: {
-            identity_type: convertUserIdentityTypeToServerIdentityType(
-                sdkEvent.UserIdentityChanges.Old.IdentityType
-            ),
-            identity: sdkEvent.UserIdentityChanges.Old.Identity || null,
-            timestamp_unixtime_ms: sdkEvent.Timestamp,
-            created_this_batch:
-                sdkEvent.UserIdentityChanges.Old.CreatedThisBatch,
-        },
-    };
-
-    userIdentityChangeEvent = Object.assign(
-        userIdentityChangeEvent,
-        commonEventData
-    );
-
-    return {
-        event_type: EventsApi.EventTypeEnum.userIdentityChange,
-        data: userIdentityChangeEvent,
-    };
+    const { New, Old } = sdkEvent.UserIdentityChanges;
+    const toIdentity = (
+        id: typeof New
+    ): EventsApi.UserIdentityChangeEventData['new'] => ({
+        identity_type: convertUserIdentityTypeToServerIdentityType(
+            id.IdentityType
+        ),
+        identity: id.Identity || null,
+        timestamp_unixtime_ms: sdkEvent.Timestamp,
+        created_this_batch: id.CreatedThisBatch,
+    });
+    return buildEvent(EventsApi.EventTypeEnum.userIdentityChange, sdkEvent, {
+        new: toIdentity(New),
+        old: toIdentity(Old),
+    });
 }
 
 export function convertUserIdentityTypeToServerIdentityType(
     identityType: SDKIdentityTypeEnum
 ): EventsApi.IdentityType {
-    switch (identityType) {
-        case SDKIdentityTypeEnum.other:
-            return EventsApi.IdentityTypeEnum.other;
-        case SDKIdentityTypeEnum.customerId:
-            return EventsApi.IdentityTypeEnum.customerId;
-        case SDKIdentityTypeEnum.facebook:
-            return EventsApi.IdentityTypeEnum.facebook;
-        case SDKIdentityTypeEnum.twitter:
-            return EventsApi.IdentityTypeEnum.twitter;
-        case SDKIdentityTypeEnum.google:
-            return EventsApi.IdentityTypeEnum.google;
-        case SDKIdentityTypeEnum.microsoft:
-            return EventsApi.IdentityTypeEnum.microsoft;
-        case SDKIdentityTypeEnum.yahoo:
-            return EventsApi.IdentityTypeEnum.yahoo;
-        case SDKIdentityTypeEnum.email:
-            return EventsApi.IdentityTypeEnum.email;
-        case SDKIdentityTypeEnum.alias:
-            return EventsApi.IdentityTypeEnum.alias;
-        case SDKIdentityTypeEnum.facebookCustomAudienceId:
-            return EventsApi.IdentityTypeEnum.facebookCustomAudienceId;
-        case SDKIdentityTypeEnum.otherId2:
-            return EventsApi.IdentityTypeEnum.otherId2;
-        case SDKIdentityTypeEnum.otherId3:
-            return EventsApi.IdentityTypeEnum.otherId3;
-        case SDKIdentityTypeEnum.otherId4:
-            return EventsApi.IdentityTypeEnum.otherId4;
-        case SDKIdentityTypeEnum.otherId5:
-            return EventsApi.IdentityTypeEnum.otherId5;
-        case SDKIdentityTypeEnum.otherId6:
-            return EventsApi.IdentityTypeEnum.otherId6;
-        case SDKIdentityTypeEnum.otherId7:
-            return EventsApi.IdentityTypeEnum.otherId7;
-        case SDKIdentityTypeEnum.otherId8:
-            return EventsApi.IdentityTypeEnum.otherId8;
-        case SDKIdentityTypeEnum.otherId9:
-            return EventsApi.IdentityTypeEnum.otherId9;
-        case SDKIdentityTypeEnum.otherId10:
-            return EventsApi.IdentityTypeEnum.otherId10;
-        case SDKIdentityTypeEnum.mobileNumber:
-            return EventsApi.IdentityTypeEnum.mobileNumber;
-        case SDKIdentityTypeEnum.phoneNumber2:
-            return EventsApi.IdentityTypeEnum.phoneNumber2;
-        case SDKIdentityTypeEnum.phoneNumber3:
-            return EventsApi.IdentityTypeEnum.phoneNumber3;
+    for (const key in SDKIdentityTypeEnum) {
+        if (
+            hasOwnProp(SDKIdentityTypeEnum, key) &&
+            SDKIdentityTypeEnum[key] === identityType
+        ) {
+            return EventsApi.IdentityTypeEnum[key];
+        }
     }
+    return undefined;
 }

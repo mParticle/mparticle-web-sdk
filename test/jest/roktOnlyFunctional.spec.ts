@@ -801,6 +801,449 @@ describe('noRoktFunctional', () => {
             expect(JSON.stringify(uploaded.slice(1))).not.toContain(ROKT_SESSION_ID);
         });
 
+        it('splits an already-built mixed batch when noRoktFunctional turns on while an earlier batch is uploading', async () => {
+            const first = init();
+            await settle();
+            setRoktSessionId();
+            failEventUploads = true;
+            sdk().logEvent('page 1 retry');
+            await first._APIClient.uploader.prepareAndUpload(false, false);
+            await settle();
+            failEventUploads = false;
+            sdk().logEvent('page 1 unsent');
+            const sessionId = first._Store.sessionId;
+            (global.fetch as jest.Mock).mockClear();
+            loadNewPage();
+
+            const second = init();
+            await settle();
+            expect(second._Store.sessionId).toBe(sessionId);
+            setRoktSessionId(PAGE_2_ROKT_SESSION_ID);
+            sdk().logEvent('page 2 tagged');
+
+            const fetchMock = global.fetch as jest.Mock;
+            const reply = fetchMock.getMockImplementation();
+            let release: () => void;
+            const held = new Promise<void>(resolve => (release = resolve));
+            fetchMock.mockImplementationOnce(async (url, options) => {
+                await held;
+                return reply(url, options);
+            });
+
+            const upload = second._APIClient.uploader.prepareAndUpload(
+                false,
+                false
+            );
+            await flush();
+            expect(uploadedBatches()).toHaveLength(1);
+            second._RoktManager.setPrivacyControl({ noRoktFunctional: true });
+            release();
+            await upload;
+            await settle();
+
+            const uploaded = uploadedBatches();
+            expect(uploaded).toHaveLength(3);
+            expect(JSON.stringify(uploaded[0].events)).toContain(
+                'page 1 retry'
+            );
+            expect(JSON.stringify(uploaded[1].events)).toContain(
+                'page 1 unsent'
+            );
+            expect(JSON.stringify(uploaded[1].events)).not.toContain(
+                'page 2 tagged'
+            );
+            expect(JSON.stringify(uploaded[2].events)).toContain(
+                'page 2 tagged'
+            );
+            expect(JSON.stringify(uploaded[2].events)).not.toContain(
+                'page 1 unsent'
+            );
+            expect(uploaded[1].integration_attributes).toEqual({});
+            expect(
+                uploaded[2].integration_attributes[ROKT_MODULE_ID]
+            ).toEqual({ roktSessionId: PAGE_2_ROKT_SESSION_ID });
+            expect(uploaded[1].source_request_id).not.toBe(
+                uploaded[2].source_request_id
+            );
+            expect(JSON.stringify(uploaded.slice(1))).not.toContain(
+                ROKT_SESSION_ID
+            );
+        });
+
+        it('splits an already-built mixed batch held in memory after storage refuses it when noRoktFunctional turns on', async () => {
+            const first = init();
+            await settle();
+            setRoktSessionId();
+            sdk().logEvent('page 1 unsent');
+            const sessionId = first._Store.sessionId;
+            (global.fetch as jest.Mock).mockClear();
+            loadNewPage();
+
+            const second = init();
+            await settle();
+            expect(second._Store.sessionId).toBe(sessionId);
+            setRoktSessionId(PAGE_2_ROKT_SESSION_ID);
+            sdk().logEvent('page 2 tagged');
+
+            const storeSpy = jest
+                .spyOn(LocalStorageVault.prototype, 'store')
+                .mockReturnValue(StorageResult.Unavailable);
+            failEventUploads = true;
+            try {
+                await second._APIClient.uploader.prepareAndUpload(false, false);
+                await settle();
+            } finally {
+                storeSpy.mockRestore();
+            }
+
+            const initialAttempts = uploadedBatches();
+            expect(initialAttempts).toHaveLength(1);
+            expect(JSON.stringify(initialAttempts[0].events)).toContain(
+                'page 1 unsent'
+            );
+            expect(JSON.stringify(initialAttempts[0].events)).toContain(
+                'page 2 tagged'
+            );
+
+            failEventUploads = false;
+            second._RoktManager.setPrivacyControl({ noRoktFunctional: true });
+            (global.fetch as jest.Mock).mockClear();
+            await second._APIClient.uploader.prepareAndUpload(false, false);
+            await settle();
+
+            const uploaded = uploadedBatches();
+            expect(uploaded).toHaveLength(2);
+            expect(JSON.stringify(uploaded[0].events)).toContain(
+                'page 1 unsent'
+            );
+            expect(JSON.stringify(uploaded[0].events)).not.toContain(
+                'page 2 tagged'
+            );
+            expect(JSON.stringify(uploaded[1].events)).toContain(
+                'page 2 tagged'
+            );
+            expect(JSON.stringify(uploaded[1].events)).not.toContain(
+                'page 1 unsent'
+            );
+            expect(uploaded[0].integration_attributes).toEqual({});
+            expect(
+                uploaded[1].integration_attributes[ROKT_MODULE_ID]
+            ).toEqual({ roktSessionId: PAGE_2_ROKT_SESSION_ID });
+            expect(uploaded[0].source_request_id).not.toBe(
+                initialAttempts[0].source_request_id
+            );
+            expect(uploaded[1].source_request_id).not.toBe(
+                initialAttempts[0].source_request_id
+            );
+            expect(uploaded[0].source_request_id).not.toBe(
+                uploaded[1].source_request_id
+            );
+            expect(JSON.stringify(uploaded)).not.toContain(ROKT_SESSION_ID);
+            const batchOrder = (second._APIClient.uploader as any)
+                .batchOrder as Map<string, number>;
+            expect(batchOrder.size).toBe(0);
+        });
+
+        it('tracks fragment 0 in batchOrder and drops the pre-split ID when fragment 0 retries after a 5xx', async () => {
+            const first = init();
+            await settle();
+            setRoktSessionId();
+            sdk().logEvent('page 1 unsent');
+            const sessionId = first._Store.sessionId;
+            (global.fetch as jest.Mock).mockClear();
+            loadNewPage();
+
+            const second = init();
+            await settle();
+            expect(second._Store.sessionId).toBe(sessionId);
+            setRoktSessionId(PAGE_2_ROKT_SESSION_ID);
+            sdk().logEvent('page 2 tagged');
+
+            const storeSpy = jest
+                .spyOn(LocalStorageVault.prototype, 'store')
+                .mockReturnValue(StorageResult.Unavailable);
+            failEventUploads = true;
+            try {
+                await second._APIClient.uploader.prepareAndUpload(false, false);
+                await settle();
+            } finally {
+                storeSpy.mockRestore();
+            }
+
+            const initialAttempts = uploadedBatches();
+            expect(initialAttempts).toHaveLength(1);
+            const originalBatchId = initialAttempts[0].source_request_id;
+
+            failEventUploads = false;
+            second._RoktManager.setPrivacyControl({ noRoktFunctional: true });
+            const fetchMock = global.fetch as jest.Mock;
+            fetchMock.mockClear();
+            fetchMock.mockImplementationOnce(async () => ({ status: 503 }));
+
+            await second._APIClient.uploader.prepareAndUpload(false, false);
+            await settle();
+
+            const failedSplitAttempt = uploadedBatches();
+            expect(failedSplitAttempt).toHaveLength(1);
+            const fragment0Id = failedSplitAttempt[0].source_request_id;
+            expect(fragment0Id).not.toBe(originalBatchId);
+
+            const batchOrder = (second._APIClient.uploader as any)
+                .batchOrder as Map<string, number>;
+            expect(batchOrder.has(originalBatchId)).toBe(false);
+            expect(batchOrder.has(fragment0Id)).toBe(true);
+            expect(batchOrder.size).toBe(2);
+
+            fetchMock.mockClear();
+            await second._APIClient.uploader.prepareAndUpload(false, false);
+            await settle();
+
+            const retried = uploadedBatches();
+            expect(retried).toHaveLength(2);
+            expect(retried[0].source_request_id).toBe(fragment0Id);
+            expect(retried[1].source_request_id).not.toBe(originalBatchId);
+            expect(retried[1].source_request_id).not.toBe(fragment0Id);
+            expect(batchOrder.size).toBe(0);
+        });
+
+        it('keeps each event page Rokt session ID when splitting a mixed batch with multiple page IDs', async () => {
+            const instance = init();
+            await settle();
+            setRoktSessionId(ROKT_SESSION_ID);
+            failEventUploads = true;
+            sdk().logEvent('earlier retry');
+            await instance._APIClient.uploader.prepareAndUpload(false, false);
+            await settle();
+            failEventUploads = false;
+            sdk().logEvent('page id A');
+            instance._Store.integrationAttributes = {
+                ...instance._Store.integrationAttributes,
+                [ROKT_MODULE_ID]: {
+                    ...instance._Store.integrationAttributes[ROKT_MODULE_ID],
+                },
+            };
+            setRoktSessionId(PAGE_2_ROKT_SESSION_ID);
+            sdk().logEvent('page id B');
+            (global.fetch as jest.Mock).mockClear();
+
+            const fetchMock = global.fetch as jest.Mock;
+            const reply = fetchMock.getMockImplementation();
+            let release: () => void;
+            const held = new Promise<void>(resolve => (release = resolve));
+            fetchMock.mockImplementationOnce(async (url, options) => {
+                await held;
+                return reply(url, options);
+            });
+
+            const upload = instance._APIClient.uploader.prepareAndUpload(
+                false,
+                false
+            );
+            await flush();
+            expect(uploadedBatches()).toHaveLength(1);
+            instance._RoktManager.setPrivacyControl({ noRoktFunctional: true });
+            release();
+            await upload;
+            await settle();
+
+            const uploaded = uploadedBatches();
+            expect(uploaded).toHaveLength(3);
+            expect(JSON.stringify(uploaded[0].events)).toContain(
+                'earlier retry'
+            );
+            expect(JSON.stringify(uploaded[1].events)).toContain('page id A');
+            expect(JSON.stringify(uploaded[1].events)).not.toContain(
+                'page id B'
+            );
+            expect(
+                uploaded[1].integration_attributes[ROKT_MODULE_ID]
+            ).toEqual({ roktSessionId: ROKT_SESSION_ID });
+            expect(JSON.stringify(uploaded[2].events)).toContain('page id B');
+            expect(JSON.stringify(uploaded[2].events)).not.toContain(
+                'page id A'
+            );
+            expect(
+                uploaded[2].integration_attributes[ROKT_MODULE_ID]
+            ).toEqual({ roktSessionId: PAGE_2_ROKT_SESSION_ID });
+            expect(uploaded[1].source_request_id).not.toBe(
+                uploaded[2].source_request_id
+            );
+        });
+
+        it('preserves onCreateBatch redaction of roktSessionId on a mixed batch when noRoktFunctional turns on', async () => {
+            const first = init();
+            await settle();
+            setRoktSessionId();
+            failEventUploads = true;
+            sdk().logEvent('page 1 retry');
+            await first._APIClient.uploader.prepareAndUpload(false, false);
+            await settle();
+            failEventUploads = false;
+            sdk().logEvent('page 1 unsent');
+            const sessionId = first._Store.sessionId;
+            (global.fetch as jest.Mock).mockClear();
+            loadNewPage();
+
+            mParticle.init(
+                apiKey,
+                {
+                    requestConfig: false,
+                    workspaceToken,
+                    flags: {
+                        offlineStorage: '100',
+                        eventBatchingIntervalMillis: '60000',
+                    },
+                    onCreateBatch: (batch: any) => {
+                        if (
+                            batch.integration_attributes &&
+                            batch.integration_attributes[ROKT_MODULE_ID]
+                        ) {
+                            delete batch.integration_attributes[ROKT_MODULE_ID]
+                                .roktSessionId;
+                        }
+                        return batch;
+                    },
+                } as any,
+                instanceName
+            );
+            const second = (sdk() as unknown) as IMParticleWebSDKInstance;
+            await settle();
+            expect(second._Store.sessionId).toBe(sessionId);
+            setRoktSessionId(PAGE_2_ROKT_SESSION_ID);
+            sdk().logEvent('page 2 tagged');
+
+            const fetchMock = global.fetch as jest.Mock;
+            const reply = fetchMock.getMockImplementation();
+            let release: () => void;
+            const held = new Promise<void>(resolve => (release = resolve));
+            fetchMock.mockImplementationOnce(async (url, options) => {
+                await held;
+                return reply(url, options);
+            });
+
+            const upload = second._APIClient.uploader.prepareAndUpload(
+                false,
+                false
+            );
+            await flush();
+            expect(uploadedBatches()).toHaveLength(1);
+            second._RoktManager.setPrivacyControl({ noRoktFunctional: true });
+            release();
+            await upload;
+            await settle();
+
+            const uploaded = uploadedBatches();
+            expect(uploaded).toHaveLength(2);
+            expect(JSON.stringify(uploaded[1].events)).toContain(
+                'page 1 unsent'
+            );
+            expect(JSON.stringify(uploaded[1].events)).toContain(
+                'page 2 tagged'
+            );
+            expect(
+                uploaded[1].integration_attributes[ROKT_MODULE_ID]
+            ).toEqual({});
+            expect(JSON.stringify(uploaded.slice(1))).not.toContain(
+                PAGE_2_ROKT_SESSION_ID
+            );
+            expect(JSON.stringify(uploaded.slice(1))).not.toContain(
+                ROKT_SESSION_ID
+            );
+        });
+
+        it('carries batchOrder across a retried split fragment and cleans it up on retry and quota trimming', async () => {
+            const first = init();
+            await settle();
+            setRoktSessionId();
+            failEventUploads = true;
+            sdk().logEvent('page 1 retry');
+            await first._APIClient.uploader.prepareAndUpload(false, false);
+            await settle();
+            failEventUploads = false;
+            sdk().logEvent('page 1 unsent');
+            const sessionId = first._Store.sessionId;
+            (global.fetch as jest.Mock).mockClear();
+            loadNewPage();
+
+            const second = init();
+            await settle();
+            expect(second._Store.sessionId).toBe(sessionId);
+            setRoktSessionId(PAGE_2_ROKT_SESSION_ID);
+            sdk().logEvent('page 2 tagged');
+
+            const fetchMock = global.fetch as jest.Mock;
+            const reply = fetchMock.getMockImplementation();
+            let release: () => void;
+            const held = new Promise<void>(resolve => (release = resolve));
+            fetchMock
+                .mockImplementationOnce(async (url, options) => {
+                    await held;
+                    return reply(url, options);
+                })
+                .mockImplementationOnce(reply)
+                .mockImplementationOnce(async () => ({ status: 503 }));
+
+            const upload = second._APIClient.uploader.prepareAndUpload(
+                false,
+                false
+            );
+            await flush();
+            expect(uploadedBatches()).toHaveLength(1);
+            second._RoktManager.setPrivacyControl({ noRoktFunctional: true });
+            release();
+            await upload;
+            await settle();
+
+            const uploader = second._APIClient.uploader as any;
+            const batchOrder = uploader.batchOrder as Map<string, number>;
+            const firstAttempt = uploadedBatches();
+            expect(firstAttempt).toHaveLength(3);
+            const splitFragmentId = firstAttempt[2].source_request_id;
+            expect(batchOrder.size).toBe(1);
+            expect(batchOrder.has(splitFragmentId)).toBe(true);
+            expect(batchOrder.has(firstAttempt[1].source_request_id)).toBe(
+                false
+            );
+
+            sdk().logEvent('page 2 newer');
+            const batchVault: LocalStorageVault<any[]> = uploader.batchVault;
+            const realStore = batchVault.store.bind(batchVault);
+            const storeSpy = jest
+                .spyOn(batchVault, 'store')
+                .mockImplementation((items: any[]) =>
+                    items.length > 1
+                        ? StorageResult.QuotaExceeded
+                        : realStore(items)
+                );
+            failEventUploads = true;
+            (global.fetch as jest.Mock).mockClear();
+            try {
+                await second._APIClient.uploader.prepareAndUpload(false, false);
+                await settle();
+            } finally {
+                storeSpy.mockRestore();
+            }
+
+            const failedRetry = uploadedBatches();
+            expect(failedRetry).toHaveLength(1);
+            expect(JSON.stringify(failedRetry[0].events)).toContain(
+                'page 2 tagged'
+            );
+            expect(batchOrder.has(splitFragmentId)).toBe(false);
+
+            failEventUploads = false;
+            (global.fetch as jest.Mock).mockClear();
+            await second._APIClient.uploader.prepareAndUpload(false, false);
+            await settle();
+
+            const finalUploaded = uploadedBatches();
+            expect(finalUploaded).toHaveLength(1);
+            expect(JSON.stringify(finalUploaded[0].events)).toContain(
+                'page 2 newer'
+            );
+            expect(batchOrder.size).toBe(0);
+        });
+
         it('removes a stored one from mprtcl-v4 and both queues as soon as the page sets the flag', async () => {
             const instance = init();
             await settle();

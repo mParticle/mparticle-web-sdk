@@ -26,13 +26,18 @@ import {
     STORED_EVENTS,
     batchSessionKey,
     isRoktSessionIdMemoryOnly,
-    keepPageRoktSessionId,
+    markMixedBatch,
+    markRestoredEvents,
+    splitMixedBatch,
     withoutStoredRoktSessionIds,
 } from './roktSessionIdStorage';
 
 // Retired uploaders whose failed batches wait, by SDK instance, for an
 // uploader of the same endpoint. Only privacy changes add to it.
 const retiredUploaders = new WeakMap<object, BatchUploader[]>();
+
+const asArray = <T>(items: T[] | null | undefined): T[] =>
+    Array.isArray(items) ? items : [];
 /**
  * BatchUploader contains all the logic to store/retrieve events and batches
  * to/from persistence, and upload batches to mParticle.
@@ -61,18 +66,18 @@ export class BatchUploader {
     batchingEnabled: boolean;
     private eventVault: SessionStorageVault<SDKEvent[]>;
     private batchVault: LocalStorageVault<Batch[]>;
-    private offlineStorageEnabled: boolean = false;
+    private offlineStorageEnabled: boolean;
     private uploader: AsyncUploader;
     private lastASTEventTime: number = 0;
-    private readonly AST_DEBOUNCE_MS: number = 1000; // 1 second debounce
+    private readonly AST_DEBOUNCE_MS: number = 1000;
     private uploadIntervalTimerId: ReturnType<typeof setTimeout> | null = null;
-    private exitHandler: (() => void) | null = null;
-    private visibilityChangeHandler: (() => void) | null = null;
+    private exitHandler: (() => void) | null;
+    private visibilityChangeHandler: (() => void) | null;
     private destroyed = false;
     /** @internal The storage key prefix this uploader was created with. */
     private storageName: string;
     /** @internal True while a page or derived flag withholds offline storage. */
-    private storageSwitchedOff = false;
+    private storageSwitchedOff: boolean;
     /** @internal The Store this uploader was created with. */
     private readonly creationStore: object;
     /** @internal Whether offline storage was available when this uploader was created. */
@@ -122,16 +127,11 @@ export class BatchUploader {
             !!noFunctional && isFunctionalStorageRevoked(mpInstance);
 
         if (this.offlineStorageEnabled && !noFunctional) {
-            this.eventVault = new SessionStorageVault<SDKEvent[]>(
-                `${this.storageName}-events`
-            );
+            this.initVaults();
 
-            this.batchVault = new LocalStorageVault<Batch[]>(
-                `${this.storageName}-batches`
-            );
-
-            this.eventsQueuedForProcessing.push(
-                ...(this.eventVault.retrieve() || [])
+            this.eventsQueuedForProcessing = markRestoredEvents(
+                this.mpInstance,
+                this.eventVault.retrieve()
             );
             this.rewriteStoredRoktSessionIds();
         } else if (
@@ -141,8 +141,11 @@ export class BatchUploader {
             this.mpInstance._Helpers.canLog()
         ) {
             const queues = readStoredQueues<SDKEvent, Batch>(this.storageName);
-            this.eventsQueuedForProcessing.push(...queues[0]);
-            this.batchesQueuedForProcessing.unshift(...queues[1]);
+            this.eventsQueuedForProcessing = markRestoredEvents(
+                this.mpInstance,
+                queues[0]
+            );
+            this.batchesQueuedForProcessing = queues[1];
             this.offlineStorageEnabled = false;
         }
 
@@ -203,14 +206,16 @@ export class BatchUploader {
             if (this.batchVault) {
                 // Failed batches are kept only in storage between attempts.
                 // Keep them in memory so this page can still retry them.
-                this.batchesQueuedForProcessing.unshift(
-                    ...(this.batchVault.retrieve() ?? [])
-                );
+                this.batchesQueuedForProcessing = asArray(
+                    this.batchVault.retrieve()
+                ).concat(this.batchesQueuedForProcessing);
                 this.batchVault.purge();
                 this.storageSwitchedOff = true;
             }
             // The event vault only mirrors eventsQueuedForProcessing.
-            this.eventVault?.purge();
+            if (this.eventVault) {
+                this.eventVault.purge();
+            }
             this.eventVault = null;
             this.batchVault = null;
             this.offlineStorageEnabled = false;
@@ -236,24 +241,12 @@ export class BatchUploader {
         this.storageSwitchedOff = false;
         this.offlineStorageEnabled = true;
         this.withheld = new WeakSet<object>();
-        const { storageName } = this;
-        this.eventVault = new SessionStorageVault<SDKEvent[]>(
-            `${storageName}-events`
-        );
-        this.batchVault = new LocalStorageVault<Batch[]>(
-            `${storageName}-batches`
-        );
+        this.initVaults();
         // Batches and events kept only in memory while storage was off go
         // back to storage, so a re-initialization before the next upload
         // still finds them, as it would had storage never been switched off.
         if (!isEmpty(this.eventsQueuedForProcessing)) {
-            this.eventVault.store(
-                withoutStoredRoktSessionIds(
-                    this.mpInstance,
-                    this.eventsQueuedForProcessing,
-                    STORED_EVENTS
-                )
-            );
+            this.storeEvents(this.eventsQueuedForProcessing);
         }
         if (!isEmpty(this.batchesQueuedForProcessing)) {
             this.storeBatchesQueuedForProcessing();
@@ -261,27 +254,15 @@ export class BatchUploader {
     }
 
     private isOfflineStorageAvailable(): boolean {
-        const {
-            _Helpers: { getFeatureFlag },
-            _Store: { deviceId },
-        } = this.mpInstance;
-
-        // https://go.mparticle.com/work/SQDSDKS-6317
-        const offlineStorageFeatureFlagValue: string = getFeatureFlag(
-            Constants.FeatureFlags.OfflineStorage
-        ) as string;
-
-        const offlineStoragePercentage: number = parseInt(
-            offlineStorageFeatureFlagValue,
-            10
+        const { _Helpers, _Store } = this.mpInstance;
+        return (
+            parseInt(
+                _Helpers.getFeatureFlag(
+                    Constants.FeatureFlags.OfflineStorage
+                ) as string,
+                10
+            ) >= getRampNumber(_Store.deviceId)
         );
-
-        const rampNumber = getRampNumber(deviceId);
-
-        // TODO: Handle cases where Local Storage is unavailable
-        //       Potentially shared between Vault and Persistence as well
-        //       https://go.mparticle.com/work/SQDSDKS-5022
-        return offlineStoragePercentage >= rampNumber;
     }
 
     // debounce AST just in case multiple events are fired in a short period of time due to browser differences
@@ -316,29 +297,36 @@ export class BatchUploader {
             SDKVersion: Constants.sdkVersion,
             CustomFlags: {},
             EventAttributes: {},
-            SessionStartDate: sessionStartDate?.getTime() || now,
+            SessionStartDate: (sessionStartDate && sessionStartDate.getTime()) || now,
             Debug: SDKConfig.isDevelopmentMode,
-            ActiveTimeOnSite: _timeOnSiteTimer?.getTimeInForeground() || 0,
-            TotalTimeOnSite: _Store.getTotalTimeOnSite?.() || 0,
+            ActiveTimeOnSite: (_timeOnSiteTimer && _timeOnSiteTimer.getTimeInForeground()) || 0,
+            TotalTimeOnSite: (_Store.getTotalTimeOnSite && _Store.getTotalTimeOnSite()) || 0,
             PageUrl: cleanPageHref() || null,
             IsBackgroundAST: true
         } as SDKEvent;
 
 
-        let customFlags: SDKEventCustomFlags = {...event.CustomFlags};
-        let integrationAttributes: IntegrationAttributes = _Store.integrationAttributes;
+        let customFlags: SDKEventCustomFlags = Object.assign(
+            {},
+            event.CustomFlags
+        );
+        let integrationAttributes: IntegrationAttributes =
+            _Store.integrationAttributes;
 
         // https://go.mparticle.com/work/SQDSDKS-5053
         if (isIntegrationCaptureEnabled(getFeatureFlag)) {
-
-            // Attempt to recapture click IDs in case a third party integration
-            // has added or updated  new click IDs since the last event was sent.
-            this.mpInstance._IntegrationCapture.capture();
-            const transformedClickIDs = this.mpInstance._IntegrationCapture.getClickIdsAsCustomFlags();
-            customFlags = {...transformedClickIDs, ...customFlags};
-
-            const transformedIntegrationAttributes = this.mpInstance._IntegrationCapture.getClickIdsAsIntegrationAttributes();
-            integrationAttributes = {...transformedIntegrationAttributes, ...integrationAttributes};
+            const ic = this.mpInstance._IntegrationCapture;
+            ic.capture();
+            customFlags = Object.assign(
+                {},
+                ic.getClickIdsAsCustomFlags(),
+                customFlags
+            );
+            integrationAttributes = Object.assign(
+                {},
+                ic.getClickIdsAsIntegrationAttributes(),
+                integrationAttributes
+            );
         }
 
         event.CustomFlags = customFlags;
@@ -387,11 +375,18 @@ export class BatchUploader {
         window.addEventListener('pagehide', handleExit);
     }
 
+    /** @internal */
+    private initVaults(): void {
+        this.eventVault = new SessionStorageVault<SDKEvent[]>(
+            `${this.storageName}-events`
+        );
+        this.batchVault = new LocalStorageVault<Batch[]>(
+            `${this.storageName}-batches`
+        );
+    }
+
     private isBeaconAvailable(): boolean {
-        if (navigator.sendBeacon) {
-            return true;
-        }
-        return false;
+        return !!navigator.sendBeacon;
     }
 
     // Triggers a setTimeout for prepareAndUpload
@@ -415,13 +410,7 @@ export class BatchUploader {
 
         this.eventsQueuedForProcessing.push(event);
         if (this.offlineStorageEnabled && this.eventVault) {
-            this.eventVault.store(
-                withoutStoredRoktSessionIds(
-                    this.mpInstance,
-                    this.storable(this.eventsQueuedForProcessing),
-                    STORED_EVENTS
-                )
-            );
+            this.storeEvents();
         }
 
         if (this.mpInstance.Logger.isVerbose()) {
@@ -436,14 +425,13 @@ export class BatchUploader {
     }
 
     // https://go.mparticle.com/work/SQDSDKS-3720
-    private shouldTriggerImmediateUpload (eventDataType: number): boolean {
-        const priorityEvents = [
-            MessageType.Commerce,
-            MessageType.UserIdentityChange,
-        ] as const;
-
-        return !this.batchingEnabled || priorityEvents.includes(eventDataType as typeof priorityEvents[number]);
-    };
+    private shouldTriggerImmediateUpload(eventDataType: number): boolean {
+        return (
+            !this.batchingEnabled ||
+            eventDataType === MessageType.Commerce ||
+            eventDataType === MessageType.UserIdentityChange
+        );
+    }
 
     /**
      * This implements crucial logic to:
@@ -465,38 +453,30 @@ export class BatchUploader {
 
         //bucket by MPID, and then by session, ordered by timestamp
         const newUploads: Batch[] = [];
+        const group = (
+            items: SDKEvent[],
+            keyOf: (item: SDKEvent) => string
+        ): Map<string, SDKEvent[]> => {
+            const map = new Map<string, SDKEvent[]>();
+            items.forEach(item => {
+                const key = keyOf(item);
+                const list = map.get(key) || [];
+                list.push(item);
+                map.set(key, list);
+            });
+            return map;
+        };
 
-        const eventsByUser = new Map<string, SDKEvent[]>();
-        for (const sdkEvent of sdkEvents) {
-            //on initial startup, there may be events logged without an mpid.
-            if (!sdkEvent.MPID) {
-                const mpid = defaultUser.getMPID();
-                sdkEvent.MPID = mpid;
-            }
-            let events = eventsByUser.get(sdkEvent.MPID);
-            if (!events) {
-                events = [];
-            }
-            events.push(sdkEvent);
-            eventsByUser.set(sdkEvent.MPID, events);
-        }
-        for (const entry of Array.from(eventsByUser.entries())) {
-            const mpid: string = entry[0];
-            const userEvents: SDKEvent[] = entry[1];
-            const eventsBySession = new Map<string, SDKEvent[]>();
-            for (const sdkEvent of userEvents) {
-                const key = batchSessionKey(mpInstance, sdkEvent);
-                let events = eventsBySession.get(key);
-                if (!events) {
-                    events = [];
-                }
-                events.push(sdkEvent);
-                eventsBySession.set(key, events);
-            }
-            for (const entry of Array.from(eventsBySession.entries())) {
+        group(
+            sdkEvents,
+            sdkEvent => sdkEvent.MPID || (sdkEvent.MPID = defaultUser.getMPID())
+        ).forEach((userEvents, mpid) => {
+            group(userEvents, sdkEvent =>
+                batchSessionKey(mpInstance, sdkEvent)
+            ).forEach(events => {
                 let uploadBatchObject = convertEvents(
                     mpid,
-                    entry[1],
+                    events,
                     mpInstance
                 );
 
@@ -516,10 +496,11 @@ export class BatchUploader {
                 }
 
                 if (uploadBatchObject) {
+                    markMixedBatch(uploadBatchObject, events);
                     newUploads.push(uploadBatchObject);
                 }
-            }
-        }
+            });
+        });
         return newUploads;
     }
 
@@ -547,13 +528,7 @@ export class BatchUploader {
                 this.eventsQueuedForProcessing = [];
             }
             if (this.offlineStorageEnabled && this.eventVault) {
-                this.eventVault.store(
-                    withoutStoredRoktSessionIds(
-                        this.mpInstance,
-                        this.storable(this.eventsQueuedForProcessing),
-                        STORED_EVENTS
-                    )
-                );
+                this.storeEvents();
             }
 
             let newBatches: Batch[] = [];
@@ -573,14 +548,14 @@ export class BatchUploader {
                         this.mpInstance
                     ) || [];
                 withheldBatches.forEach(batch => this.withheld.add(batch));
-                newBatches.unshift(...withheldBatches);
+                newBatches = withheldBatches.concat(newBatches);
             }
 
             // Top Load any older Batches from Offline Storage so they go out first
             if (this.offlineStorageEnabled && this.batchVault) {
-                this.batchesQueuedForProcessing.unshift(
-                    ...(this.batchVault.retrieve() ?? [])
-                );
+                this.batchesQueuedForProcessing = asArray(
+                    this.batchVault.retrieve()
+                ).concat(this.batchesQueuedForProcessing);
 
                 // Remove batches from local storage before transmit to
                 // prevent duplication
@@ -588,7 +563,10 @@ export class BatchUploader {
             }
 
             if (!isEmpty(newBatches)) {
-                this.batchesQueuedForProcessing.push(...newBatches);
+                Array.prototype.push.apply(
+                    this.batchesQueuedForProcessing,
+                    newBatches
+                );
             }
 
             // Clear out pending batches to avoid any potential duplication
@@ -602,24 +580,15 @@ export class BatchUploader {
 
             return this.uploadBatches(batchesToUpload, useBeacon).then(
                 batchesThatDidNotUpload => {
-                    // Only a batch that will be retried needs its place kept.
-                    const retriedIds = (batchesThatDidNotUpload || []).map(
-                        batch => batch.source_request_id
-                    );
-                    batchesToUpload.forEach(batch => {
-                        if (retriedIds.indexOf(batch.source_request_id) === -1) {
-                            this.batchOrder.delete(batch.source_request_id);
-                        }
-                    });
-
                     // Batches that do not successfully upload are added back to the process queue
                     // in the order they were created so that we can attempt re-transmission in
                     // the same sequence. This is to prevent any potential data corruption.
                     if (!isEmpty(batchesThatDidNotUpload)) {
                         // TODO: https://go.mparticle.com/work/SQDSDKS-5165
-                        this.batchesQueuedForProcessing.unshift(
-                            ...batchesThatDidNotUpload
-                        );
+                        this.batchesQueuedForProcessing =
+                            batchesThatDidNotUpload.concat(
+                                this.batchesQueuedForProcessing
+                            );
                     }
 
                     // Update Offline Storage with current state of batch queue. Storage was
@@ -632,7 +601,9 @@ export class BatchUploader {
                         // its batches. Hand them to the current uploader for the same
                         // endpoint, or keep them until one exists.
                         this.retire();
-                        const current = this.mpInstance._APIClient?.uploader;
+                        const current =
+                            this.mpInstance._APIClient &&
+                            this.mpInstance._APIClient.uploader;
                         if (current && current !== this) {
                             current.adoptRetiredBatches();
                         }
@@ -665,16 +636,26 @@ export class BatchUploader {
             (this.offlineStorageEnabled &&
                 !!this.batchVault &&
                 isFunctionalStorageRevoked(this.mpInstance)) ||
-            [
-                ...this.batchesQueuedForProcessing,
-                ...this.eventsQueuedForProcessing,
-            ].some(item => this.withheld.has(item))
+            (this.batchesQueuedForProcessing as object[])
+                .concat(this.eventsQueuedForProcessing)
+                .some(item => this.withheld.has(item))
         );
     }
 
     /** @internal The items that may be written to storage. */
     private storable<T extends object>(items: T[]): T[] {
         return items.filter(item => !this.withheld.has(item));
+    }
+
+    /** @internal */
+    private storeEvents(events?: SDKEvent[]): void {
+        this.eventVault.store(
+            withoutStoredRoktSessionIds(
+                this.mpInstance,
+                events || this.storable(this.eventsQueuedForProcessing),
+                STORED_EVENTS
+            )
+        );
     }
 
     /**
@@ -688,15 +669,9 @@ export class BatchUploader {
             return;
         }
         if (this.eventVault) {
-            this.eventVault.store(
-                withoutStoredRoktSessionIds(
-                    mpInstance,
-                    this.storable(this.eventsQueuedForProcessing),
-                    STORED_EVENTS
-                )
-            );
+            this.storeEvents();
         }
-        const stored = this.batchVault?.retrieve();
+        const stored = this.batchVault && this.batchVault.retrieve();
         if (!isEmpty(stored)) {
             this.batchVault.store(
                 withoutStoredRoktSessionIds(mpInstance, stored, STORED_BATCHES)
@@ -719,43 +694,55 @@ export class BatchUploader {
         if (!retiredList) {
             return;
         }
-        const adopted: Batch[] = [];
-        const adoptedEvents: SDKEvent[] = [];
-        const pending = retiredList.filter(retired => {
-            if (retired.uploadUrl !== this.uploadUrl) {
-                return true;
-            }
-            adopted.push(...retired.batchesQueuedForProcessing);
-            adoptedEvents.push(...retired.eventsQueuedForProcessing);
-            retired.batchesQueuedForProcessing = [];
-            retired.eventsQueuedForProcessing = [];
-            return false;
-        });
-        retiredUploaders.set(this.mpInstance, pending);
+        let adopted: Batch[] = [];
+        let adoptedEvents: SDKEvent[] = [];
+        retiredUploaders.set(
+            this.mpInstance,
+            retiredList.filter(retired => {
+                if (retired.uploadUrl !== this.uploadUrl) {
+                    return true;
+                }
+                adopted = adopted.concat(retired.batchesQueuedForProcessing);
+                adoptedEvents = adoptedEvents.concat(
+                    retired.eventsQueuedForProcessing
+                );
+                retired.batchesQueuedForProcessing = [];
+                retired.eventsQueuedForProcessing = [];
+                return false;
+            })
+        );
         // A retired uploader is listed only while a restriction withholds its
         // storage, so what it hands over stays out of storage here as well.
-        [...adopted, ...adoptedEvents].forEach(item => this.withheld.add(item));
-        this.batchesQueuedForProcessing.unshift(...adopted);
-        this.eventsQueuedForProcessing.unshift(...adoptedEvents);
+        (adopted as object[])
+            .concat(adoptedEvents)
+            .forEach(item => this.withheld.add(item));
+        this.batchesQueuedForProcessing = adopted.concat(
+            this.batchesQueuedForProcessing
+        );
+        this.eventsQueuedForProcessing = adoptedEvents.concat(
+            this.eventsQueuedForProcessing
+        );
     }
 
     private storeBatchesQueuedForProcessing(): void {
         // Another upload may have stored its failed batches while this one was
         // in flight. Merge them in creation order, whichever upload finished
         // first, so they are not overwritten and quota trimming drops the oldest.
-        const orderOf = (batch: Batch): number =>
-            this.batchOrder.get(batch.source_request_id) ?? -1;
+        const orderOf = (batch: Batch): number => {
+            const order = this.batchOrder.get(batch.source_request_id);
+            return order === undefined ? -1 : order;
+        };
         const withheldBatches = this.batchesQueuedForProcessing.filter(batch =>
             this.withheld.has(batch)
         );
-        const batches = [
-            ...this.storable(this.batchesQueuedForProcessing),
-            ...(this.batchVault.retrieve() ?? []),
-        ].sort(
-            (a, b) =>
-                orderOf(a) - orderOf(b) ||
-                (a.timestamp_unixtime_ms ?? 0) - (b.timestamp_unixtime_ms ?? 0)
-        );
+        const batches = this.storable(this.batchesQueuedForProcessing)
+            .concat(asArray(this.batchVault.retrieve()))
+            .sort(
+                (a, b) =>
+                    orderOf(a) - orderOf(b) ||
+                    (a.timestamp_unixtime_ms || 0) -
+                        (b.timestamp_unixtime_ms || 0)
+            );
 
         // Nothing to persist: reset offline storage to an empty state.
         if (isEmpty(batches)) {
@@ -778,6 +765,9 @@ export class BatchUploader {
             const result = this.batchVault.store(batchesToStore.slice(dropped));
 
             if (result === StorageResult.Success) {
+                for (let j = 0; j < dropped; j++) {
+                    this.batchOrder.delete(batches[j].source_request_id);
+                }
                 this.logDroppedOfflineBatches(dropped);
                 this.batchesQueuedForProcessing = withheldBatches;
                 return;
@@ -813,42 +803,70 @@ export class BatchUploader {
     ): Promise<Batch[] | null> {
         try {
             // Filter out any batches that don't have events
-            const uploads = batches.filter((batch) => !isEmpty(batch.events));
+            let uploads = batches.filter((batch) => {
+                if (isEmpty(batch.events)) {
+                    this.batchOrder.delete(batch.source_request_id);
+                    return false;
+                }
+                return true;
+            });
 
             if (isEmpty(uploads)) {
                 return Promise.resolve(null);
             }
 
-            if (this.mpInstance.Logger.isVerbose()) {
+            const { Logger } = this.mpInstance;
+            if (Logger.isVerbose()) {
                 const uploadsToLog = obfuscateDevData(
                     uploads,
                     this.mpInstance._Store.SDKConfig.isDevelopmentMode
                 );
-                this.mpInstance.Logger.verbose(
+                Logger.verbose(
                     `Uploading batches: ${JSON.stringify(uploadsToLog)}`
                 );
-                this.mpInstance.Logger.verbose(`Batch count: ${uploads.length}`);
+                Logger.verbose(`Batch count: ${uploads.length}`);
             }
 
+            const type = BatchUploader.CONTENT_TYPE;
             const refused: Batch[] = [];
             const step = (i: number): Promise<Batch[] | null> => {
                 while (i < uploads.length) {
                     // Checked here, as noRoktFunctional can change while a batch waits.
-                    keepPageRoktSessionId(this.mpInstance, uploads[i]);
+                    const orig = uploads[i];
+                    const splitBatches = splitMixedBatch(this.mpInstance, orig);
+                    if (splitBatches) {
+                        const order = this.batchOrder.get(
+                            orig.source_request_id
+                        );
+                        const isWithheld = this.withheld.has(orig);
+                        this.batchOrder.delete(orig.source_request_id);
+                        splitBatches.forEach(batch => {
+                            if (isWithheld) {
+                                this.withheld.add(batch);
+                            }
+                            if (order !== undefined) {
+                                this.batchOrder.set(
+                                    batch.source_request_id,
+                                    order
+                                );
+                            }
+                        });
+                        uploads = uploads
+                            .slice(0, i)
+                            .concat(splitBatches, uploads.slice(i + 1));
+                    }
                     const fetchPayload: IFetchPayload = {
                         method: 'POST',
                         headers: {
-                            Accept: BatchUploader.CONTENT_TYPE,
-                            'Content-Type': 'text/plain;charset=UTF-8',
+                            Accept: type,
+                            'Content-Type': type,
                         },
                         body: JSON.stringify(uploads[i]),
                     };
 
                     // beacon is only used on onbeforeunload onpagehide events
                     if (useBeacon && this.isBeaconAvailable()) {
-                        const blob = new Blob([fetchPayload.body], {
-                            type: 'text/plain;charset=UTF-8',
-                        });
+                        const blob = new Blob([fetchPayload.body], { type });
 
                         // The browser refuses a beacon it won't send, such as one over its
                         // size limit, which says nothing about the next batch. Keep it and
@@ -862,10 +880,10 @@ export class BatchUploader {
                     }
 
                     const onUploadError = (e: unknown): Batch[] => {
-                        this.mpInstance.Logger.error(
+                        Logger.error(
                             `Error sending event to mParticle servers. ${e}`
                         );
-                        return uploads.slice(i, uploads.length);
+                        return uploads.slice(i);
                     };
 
                     let uploadPromise: Promise<Response>;
@@ -879,38 +897,33 @@ export class BatchUploader {
 
                     return uploadPromise
                         .then((response): Batch[] | null | undefined => {
-                            if (
-                                response.status >= 200 &&
-                                response.status < 300
-                            ) {
-                                this.mpInstance.Logger.verbose(
+                            const { status } = response;
+                            if (status >= 200 && status < 300) {
+                                Logger.verbose(
                                     `Upload success for request ID: ${uploads[i].source_request_id}`
                                 );
                                 return undefined;
-                            } else if (
-                                response.status >= 500 ||
-                                response.status === 429
-                            ) {
-                                this.mpInstance.Logger.error(
-                                    `HTTP error status ${response.status} received`
+                            } else if (status >= 500 || status === 429) {
+                                Logger.error(
+                                    `HTTP error status ${status} received`
                                 );
                                 // Server error, add back current batches and try again later
-                                return uploads.slice(i, uploads.length);
-                            } else if (response.status >= 401) {
-                                this.mpInstance.Logger.error(
-                                    `HTTP error status ${response.status} while uploading - please verify your API key.`
+                                return uploads.slice(i);
+                            } else if (status >= 401) {
+                                Logger.error(
+                                    `HTTP error status ${status} while uploading - please verify your API key.`
                                 );
                                 //if we're getting a 401, assume we'll keep getting a 401 and clear the uploads.
                                 return null;
                             } else {
                                 // In case there is an HTTP error we did not anticipate.
                                 console.error(
-                                    `HTTP error status ${response.status} while uploading events.`,
+                                    `HTTP error status ${status} while uploading events.`,
                                     response
                                 );
 
                                 throw new Error(
-                                    `Uncaught HTTP Error ${response.status}.  Batch upload will be re-attempted.`
+                                    `Uncaught HTTP Error ${status}.  Batch upload will be re-attempted.`
                                 );
                             }
                         })
@@ -921,7 +934,7 @@ export class BatchUploader {
                 }
 
                 if (!isEmpty(refused)) {
-                    this.mpInstance.Logger.warning(
+                    Logger.warning(
                         `The browser refused the exit upload of ${refused.length} batch(es). Keeping them for the next upload.`
                     );
                     return Promise.resolve(refused);
@@ -929,7 +942,14 @@ export class BatchUploader {
                 return Promise.resolve(null);
             };
 
-            return step(0);
+            return step(0).then(unsent => {
+                uploads.forEach(batch => {
+                    if (!unsent || unsent.indexOf(batch) === -1) {
+                        this.batchOrder.delete(batch.source_request_id);
+                    }
+                });
+                return unsent;
+            });
         } catch (e) {
             return Promise.reject(e);
         }

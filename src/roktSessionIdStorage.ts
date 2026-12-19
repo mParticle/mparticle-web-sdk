@@ -1,4 +1,4 @@
-import { Batch } from '@mparticle/event-models';
+import { BaseEvent, Batch } from '@mparticle/event-models';
 import { IMParticleWebSDKInstance } from './mp-instance';
 import { SDKEvent } from './sdkRuntimeModels';
 import { IntegrationAttributes } from './store';
@@ -14,8 +14,9 @@ export const STORED_EVENTS = 'IntegrationAttributes';
 /** @internal The integration attributes field of a stored batch. */
 export const STORED_BATCHES = 'integration_attributes';
 
-// Each SDK instance's Rokt session IDs set on this page, newest last.
 const pageRoktSessionIds = new WeakMap<IMParticleWebSDKInstance, string[]>();
+const restoredEvents = new WeakSet<SDKEvent>();
+const mixedBatches = new WeakMap<Batch, Dictionary<string>>();
 
 /**
  * @internal The Rokt session IDs this SDK instance set on this page, newest
@@ -26,25 +27,22 @@ const pageRoktSessionIds = new WeakMap<IMParticleWebSDKInstance, string[]>();
 export function roktSessionIdsOf(
     mpInstance: IMParticleWebSDKInstance
 ): string[] {
-    if (!pageRoktSessionIds.has(mpInstance)) {
-        pageRoktSessionIds.set(mpInstance, []);
+    let ids = pageRoktSessionIds.get(mpInstance);
+    if (!ids) {
+        ids = [];
+        pageRoktSessionIds.set(mpInstance, ids);
     }
-    return pageRoktSessionIds.get(mpInstance);
+    return ids;
 }
 
-/** @internal Forgets the Rokt session IDs this SDK instance set. */
+/** @internal */
 export function forgetRoktSessionIds(
     mpInstance: IMParticleWebSDKInstance
 ): void {
     pageRoktSessionIds.delete(mpInstance);
 }
 
-/**
- * True while noRoktFunctional keeps the Rokt session ID in page memory: the
- * current page's event batches still carry it, but no copy the SDK stores on
- * the device does, and a stored one is not read back. Under noFunctional,
- * storage behaves exactly as it does without noRoktFunctional.
- */
+/** @internal */
 export function isRoktSessionIdMemoryOnly(
     mpInstance: IMParticleWebSDKInstance
 ): boolean {
@@ -66,22 +64,15 @@ function getRoktSessionId(
         : undefined;
 }
 
-// A copy without the Rokt session ID, or the same object when it has none.
-function withoutRoktSessionId(
-    integrationAttributes: IntegrationAttributes
-): IntegrationAttributes {
-    return getRoktSessionId(integrationAttributes) === undefined
-        ? integrationAttributes
-        : withRoktSessionId(integrationAttributes);
-}
-
-// A copy with the Rokt session ID set, or removed when it is undefined.
 function withRoktSessionId(
     integrationAttributes: IntegrationAttributes,
     roktSessionId?: string
 ): IntegrationAttributes {
-    const copy = { ...integrationAttributes };
-    const rokt = { ...copy[ROKT_MODULE_ID] };
+    if (getRoktSessionId(integrationAttributes) === roktSessionId) {
+        return integrationAttributes;
+    }
+    const copy = Object.assign({}, integrationAttributes);
+    const rokt = Object.assign({}, copy[ROKT_MODULE_ID]);
     if (roktSessionId === undefined) {
         delete rokt[ROKT_SESSION_ID];
     } else {
@@ -95,10 +86,7 @@ function withRoktSessionId(
     return copy;
 }
 
-/**
- * @internal Global settings for storage. While memory-only they leave out the
- * Rokt session ID and the Rokt kit's local session attributes (lsa).
- */
+/** @internal */
 export function storedGlobalSettings<
     T extends { ia?: IntegrationAttributes }
 >(
@@ -108,69 +96,63 @@ export function storedGlobalSettings<
     if (!isRoktSessionIdMemoryOnly(mpInstance)) {
         return gs;
     }
-    const stored: Dictionary = { ...gs, ia: withoutRoktSessionId(gs.ia) };
+    const stored: Dictionary = Object.assign({}, gs, {
+        ia: withRoktSessionId(gs.ia),
+    });
     delete stored.lsa;
     return stored as T;
 }
 
-/** @internal Copies of events or batches for storage, without a memory-only Rokt session ID. */
+/** @internal */
 export function withoutStoredRoktSessionIds<T extends object>(
     mpInstance: IMParticleWebSDKInstance,
     items: T[],
     field: string
 ): T[] {
     return isRoktSessionIdMemoryOnly(mpInstance)
-        ? items.map(item => ({
-              ...item,
-              [field]: withoutRoktSessionId(item[field]),
-          }))
+        ? items.map(item => {
+              const copy = Object.assign({}, item);
+              copy[field] = withRoktSessionId(item[field]);
+              return copy;
+          })
         : items;
 }
 
-/**
- * @internal Records a Rokt session ID the page sets on the Rokt module. Setting
- * the module to null or an empty map removes it and forgets them all.
- */
+/** @internal */
 export function recordRoktSessionId(
     mpInstance: IMParticleWebSDKInstance,
     integrationId: number,
     attrs: Dictionary<string> | null
 ): void {
-    if (integrationId === ROKT_MODULE_ID) {
-        const roktSessionId = attrs && attrs[ROKT_SESSION_ID];
-        if (!attrs || !Object.keys(attrs).length) {
-            forgetRoktSessionIds(mpInstance);
-        } else if (typeof roktSessionId === 'string') {
-            const ids = roktSessionIdsOf(mpInstance);
-            // Each ID once, the newest last.
-            const index = ids.indexOf(roktSessionId);
-            if (index > -1) {
-                ids.splice(index, 1);
-            }
-            ids.push(roktSessionId);
+    if (integrationId !== ROKT_MODULE_ID) {
+        return;
+    }
+    const roktSessionId = attrs && attrs[ROKT_SESSION_ID];
+    if (!attrs || !Object.keys(attrs).length) {
+        forgetRoktSessionIds(mpInstance);
+    } else if (typeof roktSessionId === 'string') {
+        const ids = roktSessionIdsOf(mpInstance);
+        const index = ids.indexOf(roktSessionId);
+        if (index > -1) {
+            ids.splice(index, 1);
         }
+        ids.push(roktSessionId);
     }
 }
 
-/**
- * @internal Integration attributes read from storage into the Store. While
- * memory-only, a stored Rokt session ID is dropped, and the newest one this
- * page set stays on the Store.
- */
+/** @internal */
 export function withPageRoktSessionId(
     mpInstance: IMParticleWebSDKInstance,
     stored: IntegrationAttributes
 ): IntegrationAttributes {
-    return isRoktSessionIdMemoryOnly(mpInstance)
-        ? withRoktSessionId(stored, roktSessionIdsOf(mpInstance).slice(-1)[0])
-        : stored;
+    if (!isRoktSessionIdMemoryOnly(mpInstance)) {
+        return stored;
+    }
+    const ids = roktSessionIdsOf(mpInstance);
+    return withRoktSessionId(stored, ids[ids.length - 1]);
 }
 
-/**
- * @internal What createNewBatches groups events into one batch by. While
- * memory-only it adds each event's own Rokt session ID, so a batch, which takes
- * its last event's integration attributes, never mixes Rokt session IDs.
- */
+/** @internal */
 export function batchSessionKey(
     mpInstance: IMParticleWebSDKInstance,
     event: SDKEvent
@@ -183,20 +165,96 @@ export function batchSessionKey(
         : event.SessionId;
 }
 
-/**
- * @internal Just before a batch is sent: while memory-only, it keeps its Rokt
- * session ID only if this SDK instance set that ID on this page.
- */
-export function keepPageRoktSessionId(
+function liveEventId(event: SDKEvent): string | undefined {
+    return restoredEvents.has(event)
+        ? undefined
+        : getRoktSessionId(event[STORED_EVENTS]);
+}
+
+/** @internal */
+export function markRestoredEvents(
+    mpInstance: IMParticleWebSDKInstance,
+    events: SDKEvent[]
+): SDKEvent[] {
+    if (!Array.isArray(events)) {
+        return [];
+    }
+    const pageIds = roktSessionIdsOf(mpInstance);
+    events.forEach(event => {
+        if (
+            isObject(event) &&
+            pageIds.indexOf(getRoktSessionId(event[STORED_EVENTS])) === -1
+        ) {
+            restoredEvents.add(event);
+        }
+    });
+    return events;
+}
+
+/** @internal */
+export function markMixedBatch(batch: Batch, events: SDKEvent[]): void {
+    const live = events.filter(Boolean);
+    const first = live[0] && liveEventId(live[0]);
+    if (live.some(event => liveEventId(event) !== first)) {
+        const byMsg: Dictionary<string> = {};
+        live.forEach(event => {
+            const id = liveEventId(event);
+            if (id !== undefined && event.SourceMessageId) {
+                byMsg[event.SourceMessageId] = id;
+            }
+        });
+        mixedBatches.set(batch, byMsg);
+    }
+}
+
+/** @internal */
+export function splitMixedBatch(
     mpInstance: IMParticleWebSDKInstance,
     batch: Batch
-): void {
-    if (
-        isRoktSessionIdMemoryOnly(mpInstance) &&
-        roktSessionIdsOf(mpInstance).indexOf(
-            getRoktSessionId(batch[STORED_BATCHES])
-        ) === -1
-    ) {
-        batch[STORED_BATCHES] = withoutRoktSessionId(batch[STORED_BATCHES]);
+): Batch[] | null {
+    if (!isRoktSessionIdMemoryOnly(mpInstance)) {
+        return null;
     }
+    const ia = batch[STORED_BATCHES];
+    const batchId = getRoktSessionId(ia);
+    if (batchId === undefined) {
+        return null;
+    }
+    const pageIds = roktSessionIdsOf(mpInstance);
+    const batchIdOnPage = pageIds.indexOf(batchId) !== -1;
+    const byMsg = mixedBatches.get(batch);
+    if (
+        !byMsg ||
+        (batch.modified && !batchIdOnPage) ||
+        !batch.events ||
+        !batch.events.length
+    ) {
+        if (!batchIdOnPage) {
+            batch[STORED_BATCHES] = withRoktSessionId(ia);
+        }
+        return null;
+    }
+    const runs: Array<[string | undefined, BaseEvent[]]> = [];
+    batch.events.forEach(event => {
+        const msgId = event && event.data && event.data.source_message_id;
+        const eventId = msgId && hasOwnProp(byMsg, msgId) ? byMsg[msgId] : undefined;
+        const id = pageIds.indexOf(eventId) !== -1 ? eventId : undefined;
+        const last = runs[runs.length - 1];
+        if (last && last[0] === id) {
+            last[1].push(event);
+        } else {
+            runs.push([id, [event]]);
+        }
+    });
+    if (runs.length < 2) {
+        batch[STORED_BATCHES] = withRoktSessionId(ia, runs[0][0]);
+        return null;
+    }
+    return runs.map(run =>
+        Object.assign({}, batch, {
+            source_request_id: mpInstance._Helpers.generateUniqueId(),
+            events: run[1],
+            integration_attributes: withRoktSessionId(ia, run[0]),
+        })
+    );
 }
