@@ -111,11 +111,70 @@ describe('Rokt Ads page privacy control', () => {
         expect(listener).toHaveBeenCalledTimes(1);
         expect(listener).toHaveBeenCalledWith({
             noFunctional: false,
+            noRoktFunctional: false,
             noTargeting: false,
             doNotShareOrSell: false,
         });
         manager.setPrivacyControl({ noTargeting: true });
         expect(listener).toHaveBeenCalledTimes(1);
+    });
+
+    describe('noRoktFunctional', () => {
+        it('updates the Rokt-only flag live, clears it with false and never sets noFunctional', () => {
+            const manager = new RoktManager();
+            const consent = noFlags();
+            const listener = jest.fn();
+            consent.setChangeListener(listener);
+            manager._bindCookieConsentManager(consent);
+
+            manager.setPrivacyControl({ noRoktFunctional: true });
+            expect(consent.getNoRoktFunctional()).toBe(true);
+            expect(consent.getNoFunctional()).toBe(false);
+            expect(listener).toHaveBeenCalledTimes(1);
+            expect(listener).toHaveBeenLastCalledWith(
+                expect.objectContaining({ noRoktFunctional: false })
+            );
+
+            // Other flags are left as they were.
+            manager.setPrivacyControl({ noTargeting: true });
+            expect(consent.getNoRoktFunctional()).toBe(true);
+
+            manager.setPrivacyControl({ noRoktFunctional: false });
+            expect(consent.getNoRoktFunctional()).toBe(false);
+            expect(consent.getNoTargeting()).toBe(true);
+            expect(consent.getNoFunctional()).toBe(false);
+        });
+
+        it('applies a call queued before load', () => {
+            const manager = new RoktManager();
+            const consent = noFlags();
+            const queued = jest.fn();
+            const readyQueue: any[] = [['Rokt.setPrivacyControl', { noRoktFunctional: true }], queued];
+            manager._bindCookieConsentManager(consent, readyQueue);
+            expect(consent.getNoRoktFunctional()).toBe(true);
+            expect(consent.getNoFunctional()).toBe(false);
+            expect(readyQueue).toEqual([queued]);
+        });
+
+        it('cannot clear an initialization noRoktFunctional', () => {
+            const manager = new RoktManager();
+            const consent = new CookieConsentManager({
+                noFunctional: false,
+                noRoktFunctional: true,
+                noTargeting: false,
+            });
+            manager._bindCookieConsentManager(consent);
+            manager.setPrivacyControl({ noRoktFunctional: false });
+            expect(consent.getNoRoktFunctional()).toBe(true);
+        });
+
+        it('ignores a non-boolean value', () => {
+            const manager = new RoktManager();
+            const consent = noFlags();
+            manager._bindCookieConsentManager(consent);
+            manager.setPrivacyControl({ noRoktFunctional: 'true' } as any);
+            expect(consent.getNoRoktFunctional()).toBe(false);
+        });
     });
 
     it('applies calls queued before load when core privacy is bound', () => {

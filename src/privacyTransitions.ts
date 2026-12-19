@@ -3,6 +3,7 @@ import Constants, { NO_TARGETING_ATTRIBUTE } from './constants';
 import { UserAttributes } from './identity-user-interfaces';
 import { isNoFunctionalWithoutId } from './identity-utils';
 import { IMParticleWebSDKInstance } from './mp-instance';
+import { storedGlobalSettings } from './roktSessionIdStorage';
 import { Dictionary, hasOwnProp, isObject } from './utils';
 import { DisabledVault, LocalStorageVault, SessionStorageVault } from './vault';
 
@@ -150,6 +151,19 @@ export function applyPrivacyFlagChange(
         } else {
             switchUploader(mpInstance, true);
         }
+    }
+
+    // noRoktFunctional alone changes only where the Rokt session ID is stored.
+    if (
+        !noFunctional &&
+        !previous.noFunctional &&
+        manager.getNoRoktFunctional() !== previous.noRoktFunctional &&
+        store.configurationLoaded
+    ) {
+        attempt(() => mpInstance._Persistence.update());
+        attempt(() =>
+            mpInstance._APIClient.uploader?.rewriteStoredRoktSessionIds()
+        );
     }
 
     if (manager.getNoTargeting() !== previous.noTargeting) {
@@ -399,8 +413,10 @@ function isFullRecordStored(mpInstance: IMParticleWebSDKInstance): boolean {
         return false;
     }
     const mpid = mpInstance._Store.mpid;
+    // savePersistence leaves what noRoktFunctional keeps in memory out of gs.
+    const expectedGlobal = memory.gs && storedGlobalSettings(mpInstance, memory.gs);
     return (
-        holdsFields(stored.gs, memory.gs) &&
+        holdsFields(stored.gs, expectedGlobal) &&
         (!mpid || holdsFields(stored[mpid], memory[mpid]))
     );
 }

@@ -70,6 +70,7 @@ import { LoggingDispatcher } from './reporting/loggingDispatcher';
 import { ErrorCodes, IErrorReportingService, ILoggingService, WSDKErrorSeverity } from './reporting/types';
 import { logDeprecatedMethodUsage } from './reporting/deprecatedMethodLogger';
 import { normalizeRoktLauncherOptions } from './roktLauncherOptions';
+import { forgetRoktSessionIds, recordRoktSessionId } from './roktSessionIdStorage';
 import {
     hasInitialPageViewFired,
     markInitialPageViewFired,
@@ -321,6 +322,7 @@ export default function mParticleInstance(this: IMParticleWebSDKInstance, instan
             invalidateManagedRuntime(instance._instanceName);
             instance._APIClient?.cancelIntegrationDelayTimer();
             instance._Persistence.resetPersistence();
+            forgetRoktSessionIds(instance);
             // The Rokt manager keeps its own store reference, so stop button
             // tracking here rather than relying on the deleted store.
             clearButtonTrackingInitOwner(instance);
@@ -1386,6 +1388,7 @@ export default function mParticleInstance(this: IMParticleWebSDKInstance, instan
             );
             return;
         }
+        recordRoktSessionId(self, integrationId, attrs);
         self._Persistence.update();
     };
     /**
@@ -1972,7 +1975,14 @@ function runPreConfigFetchInitialization(mpInstance, apiKey, config) {
     mpInstance._ErrorReportingDispatcher.logger = mpInstance.Logger;
     mpInstance._LoggingDispatcher.logger = mpInstance.Logger;
     takeSDKModuleWarnings().forEach(warning => mpInstance.Logger.warning(warning));
+    const previousApiKey = mpInstance._Store?.devToken;
     mpInstance._Store = new Store(config, mpInstance, apiKey);
+    if (
+        previousApiKey !== undefined &&
+        previousApiKey !== mpInstance._Store.devToken
+    ) {
+        forgetRoktSessionIds(mpInstance);
+    }
     window.mParticle.Store = mpInstance._Store;
     recordButtonTrackingInitOwner(mpInstance);
     // Button tracking stops until this init's config decides whether it runs.
@@ -1982,10 +1992,9 @@ function runPreConfigFetchInitialization(mpInstance, apiKey, config) {
     mpInstance.Logger.verbose(StartingInitialization);
 
     // Initialize CookieConsentManager with privacy flags from launcherOptions
-    const { noFunctional, noTargeting, doNotShareOrSell } = normalizeRoktLauncherOptions(
-        config?.launcherOptions
+    mpInstance._CookieConsentManager = new CookieConsentManager(
+        normalizeRoktLauncherOptions(config?.launcherOptions)
     );
-    mpInstance._CookieConsentManager = new CookieConsentManager({ noFunctional, noTargeting, doNotShareOrSell });
     // Page and derived flag changes after initialization reach storage and identity.
     mpInstance._CookieConsentManager.setChangeListener(previous =>
         applyPrivacyFlagChange(mpInstance, previous)

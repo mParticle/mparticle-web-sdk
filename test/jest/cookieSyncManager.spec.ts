@@ -452,6 +452,7 @@ describe('CookieSyncManager', () => {
                         getNoFunctional: jest.fn().mockReturnValue(false),
                         getNoTargeting: jest.fn().mockReturnValue(false),
                         getDoNotShareOrSell: jest.fn().mockReturnValue(false),
+                        getNoRoktFunctional: jest.fn().mockReturnValue(false),
                     },
                     Identity: {
                         getCurrentUser: jest.fn().mockReturnValue({ getMPID: () => testMPID }),
@@ -669,6 +670,62 @@ describe('CookieSyncManager', () => {
                 );
 
                 expect(performCookieSync).not.toHaveBeenCalled();
+            });
+
+            describe('noRoktFunctional', () => {
+                it('blocks the Rokt pixel but still syncs the others at initialization', () => {
+                    const cookieConsentManager = new CookieConsentManager({
+                        noFunctional: false,
+                        noRoktFunctional: true,
+                        noTargeting: false,
+                    });
+
+                    const performCookieSync = attemptCookieSync(
+                        createMockMPInstance([roktPixelSettings, pixelSettings], cookieConsentManager)
+                    );
+
+                    expect(cookieConsentManager.getNoFunctional()).toBe(false);
+                    expect(performCookieSync).toHaveBeenCalledTimes(1);
+                    expect(performCookieSync).toHaveBeenCalledWith(
+                        pixelUrlAndRedirectUrl,
+                        '5',
+                        testMPID,
+                        {},
+                    );
+                });
+
+                it('blocks the Rokt pixel while set from the page and syncs it once cleared', () => {
+                    const cookieConsentManager = noFlags();
+                    const cookieSyncManager = new CookieSyncManager(
+                        createMockMPInstance([roktPixelSettings], cookieConsentManager)
+                    );
+                    cookieSyncManager.performCookieSync = jest.fn();
+
+                    cookieConsentManager.setPageFlags({ noRoktFunctional: true });
+                    cookieSyncManager.attemptCookieSync(testMPID, true);
+                    expect(cookieSyncManager.performCookieSync).not.toHaveBeenCalled();
+
+                    cookieConsentManager.setPageFlags({ noRoktFunctional: false });
+                    cookieSyncManager.attemptCookieSync(testMPID, true);
+                    expect(cookieSyncManager.performCookieSync).toHaveBeenCalledTimes(1);
+                    expect((cookieSyncManager.performCookieSync as jest.Mock).mock.calls[0][1]).toBe(
+                        PARTNER_MODULE_IDS.Rokt.toString()
+                    );
+                });
+
+                it('blocks every pixel when noFunctional is also set', () => {
+                    const cookieConsentManager = new CookieConsentManager({
+                        noFunctional: true,
+                        noRoktFunctional: true,
+                        noTargeting: false,
+                    });
+
+                    const performCookieSync = attemptCookieSync(
+                        createMockMPInstance([roktPixelSettings, pixelSettings], cookieConsentManager)
+                    );
+
+                    expect(performCookieSync).not.toHaveBeenCalled();
+                });
             });
         });
 

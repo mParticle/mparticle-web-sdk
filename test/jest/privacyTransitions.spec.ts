@@ -169,6 +169,7 @@ describe('combined privacy flags', () => {
         expect(listener).toHaveBeenCalledTimes(1);
         expect(listener).toHaveBeenLastCalledWith({
             noFunctional: true,
+            noRoktFunctional: false,
             noTargeting: false,
             doNotShareOrSell: false,
         });

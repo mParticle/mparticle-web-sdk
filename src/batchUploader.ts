@@ -21,6 +21,14 @@ import {
     isFunctionalStorageRevoked,
     readStoredQueues,
 } from './privacyTransitions';
+import {
+    STORED_BATCHES,
+    STORED_EVENTS,
+    batchSessionKey,
+    isRoktSessionIdMemoryOnly,
+    keepPageRoktSessionId,
+    withoutStoredRoktSessionIds,
+} from './roktSessionIdStorage';
 
 // Retired uploaders whose failed batches wait, by SDK instance, for an
 // uploader of the same endpoint. Only privacy changes add to it.
@@ -125,6 +133,7 @@ export class BatchUploader {
             this.eventsQueuedForProcessing.push(
                 ...(this.eventVault.retrieve() || [])
             );
+            this.rewriteStoredRoktSessionIds();
         } else if (
             this.offlineStorageEnabled &&
             this.storageSwitchedOff &&
@@ -238,7 +247,13 @@ export class BatchUploader {
         // back to storage, so a re-initialization before the next upload
         // still finds them, as it would had storage never been switched off.
         if (!isEmpty(this.eventsQueuedForProcessing)) {
-            this.eventVault.store(this.eventsQueuedForProcessing);
+            this.eventVault.store(
+                withoutStoredRoktSessionIds(
+                    this.mpInstance,
+                    this.eventsQueuedForProcessing,
+                    STORED_EVENTS
+                )
+            );
         }
         if (!isEmpty(this.batchesQueuedForProcessing)) {
             this.storeBatchesQueuedForProcessing();
@@ -400,7 +415,13 @@ export class BatchUploader {
 
         this.eventsQueuedForProcessing.push(event);
         if (this.offlineStorageEnabled && this.eventVault) {
-            this.eventVault.store(this.storable(this.eventsQueuedForProcessing));
+            this.eventVault.store(
+                withoutStoredRoktSessionIds(
+                    this.mpInstance,
+                    this.storable(this.eventsQueuedForProcessing),
+                    STORED_EVENTS
+                )
+            );
         }
 
         if (this.mpInstance.Logger.isVerbose()) {
@@ -464,12 +485,13 @@ export class BatchUploader {
             const userEvents: SDKEvent[] = entry[1];
             const eventsBySession = new Map<string, SDKEvent[]>();
             for (const sdkEvent of userEvents) {
-                let events = eventsBySession.get(sdkEvent.SessionId);
+                const key = batchSessionKey(mpInstance, sdkEvent);
+                let events = eventsBySession.get(key);
                 if (!events) {
                     events = [];
                 }
                 events.push(sdkEvent);
-                eventsBySession.set(sdkEvent.SessionId, events);
+                eventsBySession.set(key, events);
             }
             for (const entry of Array.from(eventsBySession.entries())) {
                 let uploadBatchObject = convertEvents(
@@ -526,7 +548,11 @@ export class BatchUploader {
             }
             if (this.offlineStorageEnabled && this.eventVault) {
                 this.eventVault.store(
-                    this.storable(this.eventsQueuedForProcessing)
+                    withoutStoredRoktSessionIds(
+                        this.mpInstance,
+                        this.storable(this.eventsQueuedForProcessing),
+                        STORED_EVENTS
+                    )
                 );
             }
 
@@ -651,6 +677,33 @@ export class BatchUploader {
         return items.filter(item => !this.withheld.has(item));
     }
 
+    /**
+     * @internal While noRoktFunctional keeps the Rokt session ID in memory,
+     * removes it from both stored queues. Queued items keep theirs in memory;
+     * each batch is checked as it is sent.
+     */
+    public rewriteStoredRoktSessionIds(): void {
+        const { mpInstance } = this;
+        if (!isRoktSessionIdMemoryOnly(mpInstance)) {
+            return;
+        }
+        if (this.eventVault) {
+            this.eventVault.store(
+                withoutStoredRoktSessionIds(
+                    mpInstance,
+                    this.storable(this.eventsQueuedForProcessing),
+                    STORED_EVENTS
+                )
+            );
+        }
+        const stored = this.batchVault?.retrieve();
+        if (!isEmpty(stored)) {
+            this.batchVault.store(
+                withoutStoredRoktSessionIds(mpInstance, stored, STORED_BATCHES)
+            );
+        }
+    }
+
     /** @internal Lists this uploader for the next uploader of its endpoint to adopt. */
     private retire(): void {
         const pending = retiredUploaders.get(this.mpInstance) || [];
@@ -711,11 +764,18 @@ export class BatchUploader {
             return;
         }
 
+        // noRoktFunctional keeps the Rokt session ID out of stored batches.
+        const batchesToStore = withoutStoredRoktSessionIds(
+            this.mpInstance,
+            batches,
+            STORED_BATCHES
+        );
+
         // Drop oldest batches until storage accepts the payload. Only quota
         // failures are recoverable by trimming; if storage is unavailable,
         // dropping batches won't help, so retain them in memory.
         for (let dropped = 0; dropped < batches.length; dropped++) {
-            const result = this.batchVault.store(batches.slice(dropped));
+            const result = this.batchVault.store(batchesToStore.slice(dropped));
 
             if (result === StorageResult.Success) {
                 this.logDroppedOfflineBatches(dropped);
@@ -773,6 +833,8 @@ export class BatchUploader {
             const refused: Batch[] = [];
             const step = (i: number): Promise<Batch[] | null> => {
                 while (i < uploads.length) {
+                    // Checked here, as noRoktFunctional can change while a batch waits.
+                    keepPageRoktSessionId(this.mpInstance, uploads[i]);
                     const fetchPayload: IFetchPayload = {
                         method: 'POST',
                         headers: {

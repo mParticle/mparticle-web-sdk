@@ -19,9 +19,9 @@ function createMemoryStorage(): StorageBackend {
   };
 }
 
-// Under noFunctional (which core also sets for noDeviceId) nothing may be written to the
-// shopper's device, so both backends resolve to page memory: the kit keeps working for the
-// current page and nothing it stores outlives it.
+// Under noFunctional (which core also sets for noDeviceId, and the kit applies for
+// noRoktFunctional) nothing may be written to the shopper's device, so both backends resolve to
+// page memory: the kit keeps working for the current page and nothing it stores outlives it.
 const disabledOwners = new Map<string, (() => boolean) | null>();
 let memoryStorages: { local: StorageBackend; session: StorageBackend } | null = null;
 

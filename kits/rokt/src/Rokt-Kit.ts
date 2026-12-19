@@ -319,6 +319,8 @@ interface MParticleInstance {
     syncNoTargetingAttribute?(user: IMParticleUser | null): void;
     getNoTargeting(): boolean;
     getNoFunctional(): boolean;
+    // Absent in a core older than noRoktFunctional.
+    getNoRoktFunctional?(): boolean;
     getDoNotShareOrSell(): boolean;
   };
   _Store?: {
@@ -516,6 +518,7 @@ const PAGE_EVENTS_KEY = 'page_events';
 const PAGE_VIEW_ATTRIBUTES_KEY = 'page_view_attributes';
 const MPARTICLE_SESSION_ID_KEY = 'mparticle_session_id';
 const MPARTICLE_DEVICE_ID_KEY = 'mparticle_device_id';
+const MPID_KEY = 'mpid';
 const EXIT_INTENT_EXTENSION_NAME = 'exit-intent';
 const EXIT_INTENT_ACCOUNT_ID_OVERRIDES = [
   '3479519924056514560',
@@ -1527,6 +1530,23 @@ class RoktKit implements KitInterface {
     return readSessionId.call(sessionManager) || undefined;
   }
 
+  // Under noRoktFunctional, Rokt does not receive an anonymous shopper's MPID or device ID: one with no identity the
+  // connection passes on. A copy goes to Rokt, so the selectPlacements event logged to mParticle keeps both. The keys
+  // are removed last, so a partner, user or session attribute of the same name cannot put them back.
+  private withoutAnonymousMparticleIds(
+    attributes: Record<string, unknown>,
+    userIdentities: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const isAnonymous = !Object.values(userIdentities || {}).some((value) => isString(value) && value !== '');
+    if (!isAnonymous || !this.isRoktOnlyFunctionalOptOut()) {
+      return attributes;
+    }
+    const roktAttributes = { ...attributes };
+    delete roktAttributes[MPID_KEY];
+    delete roktAttributes[MPARTICLE_DEVICE_ID_KEY];
+    return roktAttributes;
+  }
+
   private readMpDeviceId(): string | undefined {
     // The device application stamp (`das`) outlives the session id: core clears the session on
     // timeout, cross-tab rotation and endSession(), but never the device id, which lives in
@@ -2140,12 +2160,13 @@ class RoktKit implements KitInterface {
   }
 
   // What init launcherOptions already restrict today, with noDeviceId implying noTargeting and noFunctional.
+  // noRoktFunctional is noFunctional for the kit and the launcher only; core keeps mParticle's storage on.
   private getInitPrivacyFlags(): PrivacyFlags {
     const options = (this.getOwningRoktManager()?.launcherOptions || {}) as Record<string, unknown>;
     const isDeviceIdDisabled = this.isDeviceIdDisabled();
     return {
       noTargeting: options.noTargeting === true || isDeviceIdDisabled,
-      noFunctional: options.noFunctional === true || isDeviceIdDisabled,
+      noFunctional: options.noFunctional === true || options.noRoktFunctional === true || isDeviceIdDisabled,
       doNotShareOrSell: options.doNotShareOrSell === true,
     };
   }
@@ -2162,6 +2183,9 @@ class RoktKit implements KitInterface {
         delete target[key];
       }
     }
+    // The launcher knows an init noRoktFunctional only as noFunctional.
+    if (initOptions.noRoktFunctional === true) target.noFunctional = true;
+    delete target.noRoktFunctional;
   }
 
   // Values match the flag names in any letter case; an unknown value is reported rather than dropped silently.
@@ -2219,7 +2243,11 @@ class RoktKit implements KitInterface {
     const initFlags = this.getInitPrivacyFlags();
     const flags: PrivacyFlags = {
       noTargeting: initFlags.noTargeting || derived.noTargeting || manager?.getNoTargeting?.() === true,
-      noFunctional: initFlags.noFunctional || derived.noFunctional || manager?.getNoFunctional?.() === true,
+      noFunctional:
+        initFlags.noFunctional ||
+        derived.noFunctional ||
+        manager?.getNoFunctional?.() === true ||
+        manager?.getNoRoktFunctional?.() === true,
       doNotShareOrSell:
         initFlags.doNotShareOrSell || derived.doNotShareOrSell || manager?.getDoNotShareOrSell?.() === true,
     };
@@ -2319,6 +2347,15 @@ class RoktKit implements KitInterface {
       (this.getOwningRoktManager()?.launcherOptions as Record<string, unknown> | undefined)?.noTargeting === true ||
       this.isDeviceIdDisabled()
     );
+  }
+
+  // noRoktFunctional from the owning instance's init launcherOptions or the page, as getInitPrivacyFlags and
+  // applyConsentPrivacy read them for the launcher. It holds whether or not noFunctional is also set, so a stricter
+  // opt-out, such as noFunctional from consent mid-page, never turns the strip off.
+  private isRoktOnlyFunctionalOptOut(): boolean {
+    const options = (this.getOwningRoktManager()?.launcherOptions || {}) as Record<string, unknown>;
+    const manager = this.getOwningInstance()?._CookieConsentManager;
+    return options.noRoktFunctional === true || manager?.getNoRoktFunctional?.() === true;
   }
 
   // Core's normalizeRoktLauncherOptions turns noDeviceId or noDeviceID into noDeviceId, noFunctional and
@@ -2572,12 +2609,10 @@ class RoktKit implements KitInterface {
       );
     }
     this.refreshConsentPrivacy(true);
-    // noFunctional, which noDeviceId implies, forbids storing anything on the shopper's device.
-    // Applied before anything else, so nothing later in init can fail open.
+    // noFunctional, which noDeviceId and noRoktFunctional imply here, forbids storing anything on the
+    // shopper's device. Applied before anything else, so nothing later in init can fail open.
     const isFunctionalStorageDisabled =
-      this._effectivePrivacyFlags?.noFunctional === true ||
-      (this.getOwningRoktManager()?.launcherOptions as Record<string, unknown> | undefined)?.noFunctional === true ||
-      this.isDeviceIdDisabled();
+      this._effectivePrivacyFlags?.noFunctional === true || this.getInitPrivacyFlags().noFunctional;
     this.setOwnerDevicePersistenceDisabled(isFunctionalStorageDisabled);
     if (isFunctionalStorageDisabled || this.isTargetingDisabled()) {
       removeKitStorageFromDevice();
@@ -4038,7 +4073,7 @@ class RoktKit implements KitInterface {
         : undefined;
     const selectPlacementsOptions: Record<string, unknown> = {
       ...options,
-      attributes: selectPlacementsAttributes,
+      attributes: this.withoutAnonymousMparticleIds(selectPlacementsAttributes, filteredUserIdentities),
       ...(cacheConfigEntry ? { cacheMatchKeys: getPreselectCacheMatchKeys(cacheConfigEntry) } : {}),
       ...(cacheIdentityKeys ? { cacheIdentityKeys } : {}),
       ...(cacheMatchValues ? { cacheMatchValues } : {}),

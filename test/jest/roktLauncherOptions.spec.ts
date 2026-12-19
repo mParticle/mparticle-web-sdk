@@ -17,6 +17,14 @@ describe('normalizeRoktLauncherOptions', () => {
         );
     });
 
+    it('should pass noRoktFunctional through without turning on noFunctional', () => {
+        const launcherOptions = normalizeRoktLauncherOptions({
+            noRoktFunctional: true,
+        });
+
+        expect(launcherOptions).toEqual({ noRoktFunctional: true });
+    });
+
     it('should expand noDeviceId to noFunctional and noTargeting', () => {
         const launcherOptions = normalizeRoktLauncherOptions({
             integrationName: 'customIntegration',

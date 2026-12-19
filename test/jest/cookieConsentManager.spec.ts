@@ -57,6 +57,78 @@ describe('CookieConsentManager', () => {
         });
     });
 
+    describe('#getNoRoktFunctional', () => {
+        const noFlags = { noFunctional: false, noTargeting: false, doNotShareOrSell: false };
+
+        it('defaults to false and accepts only boolean true', () => {
+            expect(new CookieConsentManager(noFlags).getNoRoktFunctional()).toBe(false);
+            expect(
+                new CookieConsentManager({
+                    ...noFlags,
+                    noRoktFunctional: 'true' as unknown as boolean,
+                }).getNoRoktFunctional()
+            ).toBe(false);
+        });
+
+        it('reads the initialization flag without ever turning on noFunctional', () => {
+            const manager = new CookieConsentManager({ ...noFlags, noRoktFunctional: true });
+
+            expect(manager.getNoRoktFunctional()).toBe(true);
+            expect(manager.getNoFunctional()).toBe(false);
+            expect(manager.getNoTargeting()).toBe(false);
+            expect(manager.getDoNotShareOrSell()).toBe(false);
+        });
+
+        it('reads the page flag, which a page grant clears but an init opt-out outlives', () => {
+            const manager = new CookieConsentManager(noFlags);
+            manager.setPageFlags({ noRoktFunctional: true });
+            expect(manager.getNoRoktFunctional()).toBe(true);
+            expect(manager.getNoFunctional()).toBe(false);
+
+            manager.setPageFlags({ noRoktFunctional: false });
+            expect(manager.getNoRoktFunctional()).toBe(false);
+
+            const initManager = new CookieConsentManager({ ...noFlags, noRoktFunctional: true });
+            initManager.setPageFlags({ noRoktFunctional: false });
+            expect(initManager.getNoRoktFunctional()).toBe(true);
+        });
+
+        it('is independent of noFunctional in either direction', () => {
+            const manager = new CookieConsentManager({ ...noFlags, noFunctional: true });
+            expect(manager.getNoRoktFunctional()).toBe(false);
+
+            manager.setPageFlags({ noRoktFunctional: true });
+            manager.replaceDerivedFlags({ noFunctional: true });
+            manager.setPageFlags({ noRoktFunctional: false });
+            expect(manager.getNoFunctional()).toBe(true);
+            expect(manager.getNoRoktFunctional()).toBe(false);
+        });
+
+        it('is not taken from consent-derived flags', () => {
+            const manager = new CookieConsentManager(noFlags);
+            manager.replaceDerivedFlags({ noRoktFunctional: true } as any);
+            expect(manager.getNoRoktFunctional()).toBe(false);
+        });
+
+        it('notifies the change listener with the previous value, leaving noFunctional unchanged', () => {
+            const manager = new CookieConsentManager(noFlags);
+            const listener = jest.fn();
+            manager.setChangeListener(listener);
+
+            manager.setPageFlags({ noRoktFunctional: true });
+            expect(listener).toHaveBeenCalledTimes(1);
+            expect(listener).toHaveBeenLastCalledWith({ ...noFlags, noRoktFunctional: false });
+            expect(manager.getNoFunctional()).toBe(false);
+
+            manager.setPageFlags({ noRoktFunctional: false });
+            expect(listener).toHaveBeenCalledTimes(2);
+            expect(listener).toHaveBeenLastCalledWith({ ...noFlags, noRoktFunctional: true });
+
+            manager.setPageFlags({ noRoktFunctional: false });
+            expect(listener).toHaveBeenCalledTimes(2);
+        });
+    });
+
     describe('source-separated flags', () => {
         const allFlags = { noFunctional: true, noTargeting: true, doNotShareOrSell: true };
         const noFlags = { noFunctional: false, noTargeting: false, doNotShareOrSell: false };

@@ -4,6 +4,9 @@ export interface IRoktLauncherOptions extends Dictionary<any> {
     noDeviceId?: boolean;
     noDeviceID?: boolean;
     noFunctional?: boolean;
+    // Rokt-only: the Rokt kit and launcher treat it as noFunctional, while
+    // mParticle's own storage, identity and events are unaffected.
+    noRoktFunctional?: boolean;
     noTargeting?: boolean;
     doNotShareOrSell?: boolean;
     sessionId?: string;

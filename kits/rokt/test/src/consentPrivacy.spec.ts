@@ -31,6 +31,8 @@ function createManager(initFlags: Flags) {
     },
     getNoTargeting: () => manager.get('noTargeting'),
     getNoFunctional: () => manager.get('noFunctional'),
+    // Init or page only, and never part of getNoFunctional, as in core.
+    getNoRoktFunctional: () => initFlags.noRoktFunctional === true || manager.pageFlags.noRoktFunctional === true,
     getDoNotShareOrSell: () => manager.get('doNotShareOrSell'),
     syncNoTargetingAttribute: vi.fn((user: any) => {
       if (!user) return;
@@ -829,6 +831,374 @@ describe('Rokt consent privacy mapping', () => {
     } finally {
       (window as any).Rokt = originalRoktGlobal;
     }
+  });
+  describe('noRoktFunctional', () => {
+    const KIT_STORAGE_KEY = 'mp-rokt-kit';
+    const event = { EventDataType: 4, EventName: 'event', EventAttributes: {} };
+    let originalWindowRokt: unknown;
+    let createLauncher: ReturnType<typeof vi.fn>;
+
+    beforeEach(() => {
+      originalWindowRokt = (window as any).Rokt;
+      createLauncher = vi.fn(() => Promise.resolve({ selectPlacements: vi.fn() }));
+      (window as any).Rokt = { createLauncher, createLocalLauncher: vi.fn() };
+      localStorage.setItem(KIT_STORAGE_KEY, JSON.stringify({ pageViews: [] }));
+      sessionStorage.setItem(KIT_STORAGE_KEY, JSON.stringify({}));
+    });
+
+    afterEach(() => {
+      (window as any).Rokt = originalWindowRokt;
+    });
+
+    // Runs the real attachLauncher with the options init handed to the mocked one.
+    const createRealLauncher = async (): Promise<Record<string, unknown>> => {
+      const [accountId, initOptions] = kit.attachLauncher.mock.calls[0];
+      kit.isPartnerInLocalLauncherTestGroup = () => false;
+      kit.initRoktLauncher = vi.fn();
+      createLauncher.mockClear();
+      await mp.forwarder.constructor.prototype.attachLauncher.call(kit, accountId, initOptions);
+      return (createLauncher.mock.calls[0] as any[])[0];
+    };
+
+    it('is noFunctional for the launcher at creation and for kit storage when set in launcherOptions', async () => {
+      mp.Rokt.launcherOptions = { noRoktFunctional: true, sandbox: true };
+      useManager();
+      initKit();
+
+      expect(isDevicePersistenceDisabled()).toBe(true);
+      expect(localStorage.getItem(KIT_STORAGE_KEY)).toBeNull();
+      expect(sessionStorage.getItem(KIT_STORAGE_KEY)).toBeNull();
+      expect(await createRealLauncher()).toEqual({
+        accountId: '000000',
+        noFunctional: true,
+        sandbox: true,
+        integrationName: kit.integrationName,
+      });
+
+      // Nothing beyond init restricts, so the launcher is not sent the flags again.
+      kit.launcher = launcher;
+      kit.process(event);
+      expect(launcher.setPrivacyControl).not.toHaveBeenCalled();
+      // A launcher recreated later is created with it too.
+      expect(await createRealLauncher()).toEqual(expect.objectContaining({ noFunctional: true }));
+    });
+
+    it('applies an init noRoktFunctional with a core that does not know the flag', async () => {
+      mp.Rokt.launcherOptions = { noRoktFunctional: true };
+      useManager();
+      delete (manager as any).getNoRoktFunctional;
+      initKit();
+
+      expect(isDevicePersistenceDisabled()).toBe(true);
+      expect(await createRealLauncher()).toEqual(expect.objectContaining({ noFunctional: true }));
+    });
+
+    it('sends the launcher noFunctional when the page sets it, and clears it when the page sets false', () => {
+      initKit();
+      expect(isDevicePersistenceDisabled()).toBe(false);
+      expect(localStorage.getItem(KIT_STORAGE_KEY)).not.toBeNull();
+      kit.launcher = launcher;
+      kit._launcherAttachState.context = { accountId: '000000', launcherOptions: {}, legacyRoktExtensions: [] };
+
+      manager.pageFlags.noRoktFunctional = true;
+      kit.process(event);
+      expect(launcher.setPrivacyControl).toHaveBeenCalledTimes(1);
+      expect(launcher.setPrivacyControl).toHaveBeenLastCalledWith({
+        noTargeting: false,
+        noFunctional: true,
+        doNotShareOrSell: false,
+      });
+      expect(isDevicePersistenceDisabled()).toBe(true);
+      expect(localStorage.getItem(KIT_STORAGE_KEY)).toBeNull();
+      expect(sessionStorage.getItem(KIT_STORAGE_KEY)).toBeNull();
+      expect(kit._launcherAttachState.context.launcherOptions).toEqual({ noFunctional: true });
+      // It never feeds core's noFunctional or consent-derived flags.
+      expect(manager.getNoFunctional()).toBe(false);
+      expect(manager.replaceDerivedFlags).not.toHaveBeenCalled();
+      expect(manager.syncNoTargetingAttribute).not.toHaveBeenCalled();
+
+      manager.pageFlags.noRoktFunctional = false;
+      kit.process(event);
+      expect(launcher.setPrivacyControl).toHaveBeenCalledTimes(2);
+      expect(launcher.setPrivacyControl).toHaveBeenLastCalledWith({
+        noTargeting: false,
+        noFunctional: false,
+        doNotShareOrSell: false,
+      });
+      expect(isDevicePersistenceDisabled()).toBe(false);
+      expect(kit._launcherAttachState.context.launcherOptions).toEqual({});
+    });
+
+    it('creates the launcher with noFunctional when the page set noRoktFunctional before it loaded', async () => {
+      manager.pageFlags.noRoktFunctional = true;
+      initKit();
+      expect(isDevicePersistenceDisabled()).toBe(true);
+      expect(await createRealLauncher()).toEqual(expect.objectContaining({ noFunctional: true }));
+    });
+
+    it('keeps init, page and consent contributions separate', () => {
+      mp.Rokt.launcherOptions = { noRoktFunctional: true };
+      useManager();
+      initKit({ consentMappingSDK: mappingSetting });
+      kit.launcher = launcher;
+
+      // Clearing a page noFunctional or noRoktFunctional cannot undo the init noRoktFunctional.
+      manager.pageFlags.noFunctional = true;
+      manager.pageFlags.noRoktFunctional = false;
+      kit.refreshConsentPrivacy();
+      manager.pageFlags.noFunctional = false;
+      kit.refreshConsentPrivacy();
+      expect(launcher.setPrivacyControl.mock.calls.every((call: any[]) => call[0].noFunctional === true)).toBe(true);
+      expect(isDevicePersistenceDisabled()).toBe(true);
+
+      // Without init: a consent decline and the page flag each hold noFunctional on their own.
+      mp.Rokt.launcherOptions = {};
+      useManager();
+      initKit({ consentMappingSDK: mappingSetting });
+      kit.launcher = launcher;
+      launcher.setPrivacyControl.mockClear();
+      consent.functional = { Consented: false };
+      manager.pageFlags.noRoktFunctional = true;
+      kit.refreshConsentPrivacy();
+      manager.pageFlags.noRoktFunctional = false;
+      kit.refreshConsentPrivacy();
+      expect(launcher.setPrivacyControl).toHaveBeenLastCalledWith(expect.objectContaining({ noFunctional: true }));
+      expect(manager.derived.noFunctional).toBe(true);
+
+      manager.pageFlags.noRoktFunctional = true;
+      consent.functional = { Consented: true };
+      kit.refreshConsentPrivacy();
+      expect(launcher.setPrivacyControl).toHaveBeenLastCalledWith(expect.objectContaining({ noFunctional: true }));
+      expect(manager.derived.noFunctional).toBe(false);
+
+      manager.pageFlags.noRoktFunctional = false;
+      kit.refreshConsentPrivacy();
+      expect(launcher.setPrivacyControl).toHaveBeenLastCalledWith(expect.objectContaining({ noFunctional: false }));
+    });
+
+    it('keeps noFunctional for the launcher across a user switch', () => {
+      initKit();
+      kit.launcher = launcher;
+      manager.pageFlags.noRoktFunctional = true;
+      kit.process(event);
+
+      mpid = '456';
+      kit.onUserIdentified(currentUser());
+      kit.process(event);
+
+      expect(launcher.setPrivacyControl).toHaveBeenCalledTimes(1);
+      expect(launcher.setPrivacyControl).toHaveBeenLastCalledWith(expect.objectContaining({ noFunctional: true }));
+      expect(isDevicePersistenceDisabled()).toBe(true);
+    });
+
+    it('leaves noFunctional behaviour unchanged when both are set', async () => {
+      const run = async (options: Record<string, boolean>) => {
+        localStorage.setItem(KIT_STORAGE_KEY, JSON.stringify({ pageViews: [] }));
+        mp.Rokt.launcherOptions = { ...options };
+        useManager();
+        kit = new mp.forwarder.constructor();
+        kit.attachLauncher = vi.fn(() => Promise.resolve());
+        initKit();
+        const created = await createRealLauncher();
+        delete created.integrationName;
+        kit.launcher = launcher;
+        kit.process(event);
+        return {
+          created,
+          devicePersistenceDisabled: isDevicePersistenceDisabled(),
+          kitStorage: localStorage.getItem(KIT_STORAGE_KEY),
+          setPrivacyControlCalls: launcher.setPrivacyControl.mock.calls.length,
+        };
+      };
+
+      const noFunctional = await run({ noFunctional: true });
+      const both = await run({ noFunctional: true, noRoktFunctional: true });
+
+      expect(both).toEqual(noFunctional);
+      expect(both.created.noFunctional).toBe(true);
+    });
+
+    describe("an anonymous shopper's mParticle IDs", () => {
+      const originalGetDeviceId = mp.getDeviceId;
+      const originalLogEvent = mp.logEvent;
+      let identities: Record<string, string>;
+
+      beforeEach(() => {
+        identities = {};
+        mp.getDeviceId = () => 'device-1';
+        mp.logEvent = vi.fn();
+      });
+
+      afterEach(() => {
+        mp.getDeviceId = originalGetDeviceId;
+        mp.logEvent = originalLogEvent;
+      });
+
+      // The kit's filtered user, holding the identities the connection passes on.
+      const shopper = () => ({ ...currentUser(), getUserIdentities: () => ({ userIdentities: { ...identities } }) });
+
+      const setUp = (launcherOptions: Record<string, boolean> = {}, settings: Record<string, unknown> = {}) => {
+        mp.Rokt.launcherOptions = { ...launcherOptions };
+        useManager();
+        initKit(settings);
+        kit.launcher = launcher;
+        kit.filters = { filteredUser: shopper(), filterUserAttributes: (a: any) => a, userAttributeFilters: [] };
+      };
+
+      const sentAttributes = async (attributes: Record<string, unknown> = {}) => {
+        await kit.selectPlacements({ identifier: 'checkout', attributes });
+        return launcher.selectPlacements.mock.calls[launcher.selectPlacements.mock.calls.length - 1][0].attributes;
+      };
+
+      it('leaves the MPID and device ID out of the offers call, while the mParticle event keeps them', async () => {
+        setUp({ noRoktFunctional: true });
+        const sent = await sentAttributes({ shoe_size: '9' });
+
+        expect(sent).not.toHaveProperty('mpid');
+        expect(sent).not.toHaveProperty('mparticle_device_id');
+        expect(sent.shoe_size).toBe('9');
+
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(mp.logEvent).toHaveBeenCalledWith(
+          'selectPlacements',
+          expect.anything(),
+          expect.objectContaining({ mpid: '123', mparticle_device_id: 'device-1' }),
+        );
+      });
+
+      it('leaves them out when the page sets noRoktFunctional', async () => {
+        setUp();
+        manager.pageFlags.noRoktFunctional = true;
+        const sent = await sentAttributes();
+        expect(sent).not.toHaveProperty('mpid');
+        expect(sent).not.toHaveProperty('mparticle_device_id');
+      });
+
+      it.each([
+        ['an email', { email: 'shopper@example.com' }, {}],
+        ['a customer ID', { customerid: 'c-1' }, {}],
+        ['a hashed email in the mapped identity type', { other: 'a1b2c3' }, { hashedEmailUserIdentityType: 'Other' }],
+      ])('keeps both for a shopper with %s', async (_label, held, settings) => {
+        identities = held as Record<string, string>;
+        setUp({ noRoktFunctional: true }, settings);
+        const sent = await sentAttributes();
+        expect(sent.mpid).toBe('123');
+        expect(sent.mparticle_device_id).toBe('device-1');
+      });
+
+      it.each([
+        ['no flag', {}],
+        ['noFunctional alone', { noFunctional: true }],
+      ])('sends both as today under %s', async (_label, launcherOptions) => {
+        setUp(launcherOptions as Record<string, boolean>);
+        const sent = await sentAttributes();
+        expect(sent.mpid).toBe('123');
+        expect(sent.mparticle_device_id).toBe('device-1');
+      });
+
+      it('still leaves them out when noFunctional is set alongside noRoktFunctional', async () => {
+        setUp({ noFunctional: true, noRoktFunctional: true });
+        const sent = await sentAttributes();
+        expect(sent).not.toHaveProperty('mpid');
+        expect(sent).not.toHaveProperty('mparticle_device_id');
+      });
+
+      it('still leaves them out when consent derives noFunctional alongside noRoktFunctional', async () => {
+        consent.functional = { Consented: false };
+        setUp({ noRoktFunctional: true }, { consentMappingSDK: mappingSetting });
+        const sent = await sentAttributes();
+        expect(sent).not.toHaveProperty('mpid');
+        expect(sent).not.toHaveProperty('mparticle_device_id');
+      });
+
+      it('keeps leaving them out after consent turns on noFunctional mid-page', async () => {
+        setUp({ noRoktFunctional: true }, { consentMappingSDK: mappingSetting });
+        expect(await sentAttributes()).not.toHaveProperty('mpid');
+
+        consent.functional = { Consented: false };
+        kit.refreshConsentPrivacy();
+        expect(manager.getNoFunctional()).toBe(true);
+
+        const sent = await sentAttributes();
+        expect(sent).not.toHaveProperty('mpid');
+        expect(sent).not.toHaveProperty('mparticle_device_id');
+      });
+
+      it.each([
+        ['partner', 'partner'],
+        ['user', 'user'],
+        ['session', 'session'],
+      ])('cannot be put back by %s attributes of the same name', async (_label, source) => {
+        setUp({ noRoktFunctional: true });
+        const leaked = { mpid: 'leaked', mparticle_device_id: 'leaked' };
+        if (source === 'user') kit.userAttributes = { ...leaked };
+        if (source === 'session') mp.Rokt.getLocalSessionAttributes = () => ({ ...leaked });
+        const sent = await sentAttributes(source === 'partner' ? { ...leaked } : {});
+        expect(sent).not.toHaveProperty('mpid');
+        expect(sent).not.toHaveProperty('mparticle_device_id');
+      });
+
+      describe('with a named instance and the default instance set differently', () => {
+        // Each instance has its own Rokt manager and consent manager, as in core.
+        const instance = (isOptedOut: boolean) => ({
+          _CookieConsentManager: createManager({ noRoktFunctional: isOptedOut }),
+          _RoktManager: { launcherOptions: { noRoktFunctional: isOptedOut } },
+          _Store: { isEnabled: true },
+          Identity: { getCurrentUser: currentUser },
+          getDeviceId: () => 'device-1',
+          setIntegrationAttribute: () => {},
+        });
+
+        it.each([
+          ['named', 'named', true],
+          ['named', 'default', false],
+          ['default', 'default', true],
+          ['default', 'named', false],
+        ])(
+          'on a kit owned by the %s instance, with the %s instance opted out, strips them: %s',
+          async (owner, optedOut, strips) => {
+            const named = instance(optedOut === 'named');
+            const defaultInstance = instance(optedOut === 'default');
+            mp.getInstance = (name?: string) => (name === 'named_instance' ? named : defaultInstance);
+            mp.Rokt = defaultInstance._RoktManager;
+            if (owner === 'named') kit._mpInstanceName = 'named_instance';
+            initKit();
+            kit.launcher = launcher;
+            kit.filters = { filteredUser: shopper(), filterUserAttributes: (a: any) => a, userAttributeFilters: [] };
+
+            const sent = await sentAttributes();
+
+            // The launcher's noFunctional comes from the same instance's flags.
+            expect(kit.getInitPrivacyFlags().noFunctional).toBe(strips);
+            if (strips) {
+              expect(sent).not.toHaveProperty('mpid');
+              expect(sent).not.toHaveProperty('mparticle_device_id');
+            } else {
+              expect(sent.mpid).toBe('123');
+              expect(sent.mparticle_device_id).toBe('device-1');
+            }
+          },
+        );
+      });
+
+      it('sends both on the next call once the shopper is identified mid-page', async () => {
+        setUp({ noRoktFunctional: true });
+        expect(await sentAttributes()).not.toHaveProperty('mpid');
+
+        identities = { email: 'shopper@example.com' };
+        mpid = '456';
+        kit.filters.filteredUser = shopper();
+        kit.onUserIdentified(shopper());
+        const sent = await sentAttributes();
+        expect(sent.mpid).toBe('456');
+        expect(sent.mparticle_device_id).toBe('device-1');
+      });
+    });
+
+    it('is not accepted as a consent mapping value', () => {
+      initKit({ consentMappingSDK: JSON.stringify([{ map: 'functional', value: 'noRoktFunctional' }]) });
+      expect(kit._consentMappings).toEqual([]);
+    });
   });
 
   describe('consent and opt-out gates on selectPlacements', () => {

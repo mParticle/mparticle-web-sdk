@@ -518,6 +518,7 @@ const WIN_DEFAULT_PRIVACY_KEY = '__mpRoktDefaultPrivacy__';
 const DEFAULT_INSTANCE = Constants.DefaultInstance;
 const PRIVACY_KEYS: ReadonlyArray<keyof IRoktPrivacyControl> = [
     'noFunctional',
+    'noRoktFunctional',
     'noTargeting',
     'doNotShareOrSell',
 ];
@@ -773,6 +774,7 @@ export default class RoktManager {
      * Omitted and non-boolean flags are unchanged; initialization opt-outs still win.
      * Works without a Rokt kit; a loaded kit uses the combined flags on its
      * next call. Pass the same flags in launcherOptions on the next page load.
+     * noRoktFunctional applies to Rokt only and leaves mParticle's storage on.
      */
     public setPrivacyControl(control: IRoktPrivacyControl): void {
         const pageFlags = writePagePrivacyFlags(this.instanceName, control);

@@ -12,6 +12,11 @@ import {
     syncReducedUsers,
 } from './privacyTransitions';
 import { Dictionary, isObject, generateUniqueId } from './utils';
+import {
+    isRoktSessionIdMemoryOnly,
+    storedGlobalSettings,
+    withPageRoktSessionId,
+} from './roktSessionIdStorage';
 import { IMParticleInstanceManager } from './sdkRuntimeModels';
 
 const Base64 = Polyfill.Base64,
@@ -213,8 +218,10 @@ export default function _Persistence(
                 : mpInstance._Store.isEnabled;
         mpInstance._Store.sessionAttributes =
             obj.gs.sa || mpInstance._Store.sessionAttributes;
+        // Under noRoktFunctional the Rokt kit's stored lsa is not read back.
         mpInstance._Store.localSessionAttributes =
-            obj.gs.lsa || mpInstance._Store.localSessionAttributes;
+            (!isRoktSessionIdMemoryOnly(mpInstance) && obj.gs.lsa) ||
+            mpInstance._Store.localSessionAttributes;
         mpInstance._Store.serverSettings =
             obj.gs.ss || mpInstance._Store.serverSettings;
         // gs.dt is written for older readers but never read back: the API key comes only from init.
@@ -236,7 +243,12 @@ export default function _Persistence(
             obj.gs.das ||
             generateUniqueId();
 
-        mpInstance._Store.integrationAttributes = obj.gs.ia || {};
+        // Under noRoktFunctional a stored Rokt session ID is not read back,
+        // and the newest one this page set stays on the Store.
+        mpInstance._Store.integrationAttributes = withPageRoktSessionId(
+            mpInstance,
+            obj.gs.ia || {}
+        );
         mpInstance._Store.context = obj.gs.c || mpInstance._Store.context;
         mpInstance._Store.currentSessionMPIDs =
             obj.gs.csm || mpInstance._Store.currentSessionMPIDs;
@@ -934,6 +946,10 @@ export default function _Persistence(
         const persistence = JSON.parse(
             persistenceString
         ) as IPersistenceMinified;
+        // Every stored copy goes through here, so noRoktFunctional strips it once.
+        if (persistence.gs) {
+            persistence.gs = storedGlobalSettings(mpInstance, persistence.gs);
+        }
         encodeGlobalSettings(persistence.gs);
         encodeMpidRecords(persistence);
         return Utils.createCookieString(JSON.stringify(persistence));

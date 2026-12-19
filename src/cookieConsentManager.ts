@@ -14,6 +14,15 @@ export interface ICookieConsentFlags {
     noFunctional: boolean;
 
     /**
+     * When true, indicates the user has opted out of functional cookies/tracking
+     * for Rokt only. The Rokt kit and launcher treat it as noFunctional. It never
+     * feeds getNoFunctional, so mParticle's storage, identity, events and other
+     * partners' cookie syncs are unaffected.
+     * Default: false
+     */
+    noRoktFunctional?: boolean;
+
+    /**
      * When true, indicates the user has opted out of targeting cookies/tracking.
      * This flag is used to block cookie syncs and other targeting-related features.
      * Default: false (targeting is allowed)
@@ -48,6 +57,11 @@ export interface ICookieConsentManager {
     getNoFunctional: () => boolean;
 
     /**
+     * @internal Rokt functional tracking is allowed when noRoktFunctional is false (default)
+     */
+    getNoRoktFunctional: () => boolean;
+
+    /**
      * Sharing is allowed when doNotShareOrSell is false (default)
      */
     getDoNotShareOrSell: () => boolean;
@@ -60,6 +74,17 @@ export interface ICookieConsentManager {
 
     /** @internal */
     setChangeListener?: (listener: CookieConsentChangeListener | null) => void;
+}
+
+function normalizeFlags(
+    flags: Partial<ICookieConsentFlags>
+): ICookieConsentFlags {
+    return {
+        noFunctional: flags.noFunctional === true,
+        noRoktFunctional: flags.noRoktFunctional === true,
+        noTargeting: flags.noTargeting === true,
+        doNotShareOrSell: flags.doNotShareOrSell === true,
+    };
 }
 
 /**
@@ -79,12 +104,10 @@ export default class CookieConsentManager implements ICookieConsentManager {
     /** @internal */
     private changeListener: CookieConsentChangeListener | null = null;
 
-    constructor(private flags: ICookieConsentFlags) {
-        this.flags = {
-            noFunctional: flags.noFunctional === true,
-            noTargeting: flags.noTargeting === true,
-            doNotShareOrSell: flags.doNotShareOrSell === true,
-        };
+    private flags: ICookieConsentFlags;
+
+    constructor(flags: Partial<ICookieConsentFlags>) {
+        this.flags = normalizeFlags(flags);
     }
 
     /** @internal */
@@ -95,22 +118,14 @@ export default class CookieConsentManager implements ICookieConsentManager {
     /** @internal */
     setPageFlags(flags: Partial<ICookieConsentFlags>): void {
         const previous = this.getCombinedFlags();
-        this.pageFlags = {
-            noFunctional: flags.noFunctional === true,
-            noTargeting: flags.noTargeting === true,
-            doNotShareOrSell: flags.doNotShareOrSell === true,
-        };
+        this.pageFlags = normalizeFlags(flags);
         this.notifyIfChanged(previous);
     }
 
     /** @internal */
     replaceDerivedFlags(flags: Partial<ICookieConsentFlags>): void {
         const previous = this.getCombinedFlags();
-        this.derivedFlags = {
-            noFunctional: flags.noFunctional === true,
-            noTargeting: flags.noTargeting === true,
-            doNotShareOrSell: flags.doNotShareOrSell === true,
-        };
+        this.derivedFlags = normalizeFlags(flags);
         this.notifyIfChanged(previous);
     }
 
@@ -118,6 +133,7 @@ export default class CookieConsentManager implements ICookieConsentManager {
     private getCombinedFlags(): ICookieConsentFlags {
         return {
             noFunctional: this.getNoFunctional(),
+            noRoktFunctional: this.getNoRoktFunctional(),
             noTargeting: this.getNoTargeting(),
             doNotShareOrSell: this.getDoNotShareOrSell(),
         };
@@ -129,11 +145,7 @@ export default class CookieConsentManager implements ICookieConsentManager {
             return;
         }
         const current = this.getCombinedFlags();
-        if (
-            current.noFunctional !== previous.noFunctional ||
-            current.noTargeting !== previous.noTargeting ||
-            current.doNotShareOrSell !== previous.doNotShareOrSell
-        ) {
+        if (Object.keys(current).some(flag => current[flag] !== previous[flag])) {
             this.changeListener(previous);
         }
     }
@@ -156,6 +168,16 @@ export default class CookieConsentManager implements ICookieConsentManager {
         return this.flags.noFunctional ||
             this.pageFlags.noFunctional === true ||
             this.derivedFlags.noFunctional === true;
+    }
+
+    /**
+     * @internal Returns true if functional tracking is disabled for Rokt only,
+     * from launcherOptions or the page setter. The Rokt kit treats it as
+     * noFunctional; getNoFunctional never includes it.
+     */
+    getNoRoktFunctional(): boolean {
+        return this.flags.noRoktFunctional ||
+            this.pageFlags.noRoktFunctional === true;
     }
 
     /**
