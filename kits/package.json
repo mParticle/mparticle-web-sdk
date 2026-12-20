@@ -39,10 +39,14 @@
   "overrides": {
     "@microsoft/api-extractor@7.43.0": {
       "lodash": "4.18.1",
-      "minimatch": "3.1.5"
+      "minimatch": "3.1.5",
+      "semver": "7.8.6"
     },
     "@microsoft/tsdoc-config@0.16.2": {
       "ajv": "6.14.0"
+    },
+    "@rushstack/node-core-library@4.0.2": {
+      "semver": "7.8.6"
     },
     "@vue/language-core": {
       "minimatch": "11.0.10"
