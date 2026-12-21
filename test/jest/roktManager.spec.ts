@@ -3175,6 +3175,1549 @@ describe('RoktManager', () => {
             });
         });
 
+        describe('for a user with an MPID while an identity request is in flight', () => {
+            let kit: Partial<IRoktKit>;
+            let hadIsEnabled: boolean;
+            let prevIsEnabled: boolean | undefined;
+
+            beforeEach(() => {
+                kit = {
+                    launcher: {
+                        selectPlacements: jest.fn(),
+                        hashAttributes: jest.fn(),
+                        use: jest.fn(),
+                    },
+                    selectPlacements: jest.fn().mockResolvedValue({}),
+                    hashAttributes: jest.fn(),
+                    setExtensionData: jest.fn(),
+                };
+                roktManager.kit = kit as IRoktKit;
+                roktManager['placementAttributesMapping'] = [];
+                roktManager['store'].identityCallInFlight = true;
+                hadIsEnabled = Object.prototype.hasOwnProperty.call(
+                    roktManager['store'],
+                    'isEnabled'
+                );
+                prevIsEnabled = roktManager['store'].isEnabled;
+            });
+
+            afterEach(() => {
+                if (roktManager._qt !== undefined) {
+                    clearTimeout(roktManager._qt);
+                    roktManager._qt = undefined;
+                }
+                roktManager._q = undefined;
+                roktManager['store'].identityCallInFlight = false;
+                if (hadIsEnabled) {
+                    roktManager['store'].isEnabled = prevIsEnabled;
+                } else {
+                    delete (roktManager['store'] as { isEnabled?: boolean }).isEnabled;
+                }
+            });
+
+            it('should defer identify and user attribute writes until onIdentityComplete and processMessageQueue when the user stays the same', async () => {
+                const userAttrs: Record<string, unknown> = {
+                    email: 'old@example.com',
+                    tier: 'silver',
+                };
+                const setUserAttributes = jest.fn((attrs: Record<string, unknown>) => {
+                    Object.assign(userAttrs, attrs);
+                });
+                const activeUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({
+                        userIdentities: { email: 'old@example.com' } as Record<string, string>,
+                    }),
+                    getAllUserAttributes: () => ({ ...userAttrs }),
+                    setUserAttributes,
+                };
+                const identifiedUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({
+                        userIdentities: { email: 'new@example.com' } as Record<string, string>,
+                    }),
+                    getAllUserAttributes: () => ({ ...userAttrs }),
+                    setUserAttributes,
+                };
+                const identify = jest.fn((_req, cb) => {
+                    cb?.({ httpCode: 200, getUser: () => identifiedUser });
+                });
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn().mockReturnValue(activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                await roktManager.selectPlacements({
+                    attributes: {
+                        email: 'new@example.com',
+                        tier: 'gold',
+                        customAttr: 'val',
+                    },
+                });
+
+                expect(kit.selectPlacements).toHaveBeenCalledTimes(1);
+                expect(identify).not.toHaveBeenCalled();
+                expect(setUserAttributes).not.toHaveBeenCalled();
+
+                roktManager['store'].identityCallInFlight = false;
+                roktManager._onIdentityComplete(true, false);
+                expect(identify).not.toHaveBeenCalled();
+
+                roktManager.processMessageQueue();
+                expect(identify).not.toHaveBeenCalled();
+                await resolvePromise();
+
+                expect(identify).toHaveBeenCalledTimes(1);
+                expect(identify).toHaveBeenCalledWith(
+                    { userIdentities: { email: 'new@example.com' } },
+                    expect.any(Function)
+                );
+                expect(setUserAttributes).toHaveBeenCalledTimes(1);
+                expect(setUserAttributes).toHaveBeenCalledWith({
+                    email: 'new@example.com',
+                    tier: 'gold',
+                    customAttr: 'val',
+                });
+                expect(userAttrs).toEqual({
+                    email: 'new@example.com',
+                    tier: 'gold',
+                    customAttr: 'val',
+                });
+            });
+
+            it('should discard deferred identify and attributes when the in-flight identity call changes the user MPID', async () => {
+                const warnSpy = jest.spyOn(roktManager['logger'], 'warning');
+                const oldSetUserAttributes = jest.fn();
+                const newSetUserAttributes = jest.fn();
+                let activeUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({ userIdentities: {} as Record<string, string> }),
+                    setUserAttributes: oldSetUserAttributes,
+                };
+                const identify = jest.fn();
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn().mockImplementation(() => activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                await roktManager.selectPlacements({
+                    attributes: { email: 'deferred@example.com', customAttr: 'old-user' },
+                });
+
+                activeUser = {
+                    getMPID: () => 'different-mpid',
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({
+                        userIdentities: { email: 'other@example.com' },
+                    }),
+                    setUserAttributes: newSetUserAttributes,
+                };
+                roktManager['store'].identityCallInFlight = false;
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+                await resolvePromise();
+
+                expect(identify).not.toHaveBeenCalled();
+                expect(oldSetUserAttributes).not.toHaveBeenCalled();
+                expect(newSetUserAttributes).not.toHaveBeenCalled();
+                expect(warnSpy).toHaveBeenCalledWith(
+                    expect.stringContaining('selectPlacements attributes were not set because the user changed.')
+                );
+                warnSpy.mockRestore();
+            });
+
+            it('should discard deferred identify and attributes when logout completes', async () => {
+                const warnSpy = jest.spyOn(roktManager['logger'], 'warning');
+                const setUserAttributes = jest.fn();
+                const activeUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => true,
+                    getUserIdentities: () => ({ userIdentities: {} as Record<string, string> }),
+                    setUserAttributes,
+                };
+                const identify = jest.fn();
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn().mockReturnValue(activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                await roktManager.selectPlacements({
+                    attributes: { email: 'deferred@example.com', customAttr: 'val' },
+                });
+
+                roktManager['store'].identityCallInFlight = false;
+                roktManager._onIdentityComplete(true, true);
+                roktManager.processMessageQueue();
+                await resolvePromise();
+
+                expect(identify).not.toHaveBeenCalled();
+                expect(setUserAttributes).not.toHaveBeenCalled();
+                expect(warnSpy).toHaveBeenCalledWith(
+                    expect.stringContaining('selectPlacements attributes were not set because the user changed.')
+                );
+                warnSpy.mockRestore();
+            });
+
+            it('should discard deferred identify and attributes when the user opts out while identity is in flight', async () => {
+                const setUserAttributes = jest.fn();
+                const activeUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({ userIdentities: {} as Record<string, string> }),
+                    setUserAttributes,
+                };
+                const identify = jest.fn();
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn().mockReturnValue(activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                await roktManager.selectPlacements({
+                    attributes: { email: 'deferred@example.com', customAttr: 'val' },
+                });
+
+                roktManager['store'].isEnabled = false;
+                roktManager['store'].identityCallInFlight = false;
+                roktManager.onIdentityComplete();
+                await resolvePromise();
+
+                expect(identify).not.toHaveBeenCalled();
+                expect(setUserAttributes).not.toHaveBeenCalled();
+            });
+
+            it('should replay multiple deferred selectPlacements calls on direct onIdentityComplete', async () => {
+                const setUserAttributes = jest.fn();
+                let activeUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({ userIdentities: {} as Record<string, string> }),
+                    setUserAttributes,
+                };
+                const identifiedUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({
+                        userIdentities: { email: 'same@example.com' } as Record<string, string>,
+                    }),
+                    setUserAttributes,
+                };
+                const identify = jest.fn((_req, cb) => {
+                    activeUser = identifiedUser;
+                    cb?.({ httpCode: 200, getUser: () => identifiedUser });
+                });
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn().mockImplementation(() => activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                await roktManager.selectPlacements({
+                    attributes: { email: 'same@example.com', attr1: 'v1' },
+                });
+                await roktManager.selectPlacements({
+                    attributes: { email: 'same@example.com', attr2: 'v2' },
+                });
+
+                expect(kit.selectPlacements).toHaveBeenCalledTimes(2);
+                expect(identify).not.toHaveBeenCalled();
+
+                roktManager['store'].identityCallInFlight = false;
+                roktManager.onIdentityComplete();
+                await resolvePromise();
+                await resolvePromise();
+
+                expect(identify).toHaveBeenCalledTimes(1);
+                expect(identify).toHaveBeenCalledWith(
+                    { userIdentities: { email: 'same@example.com' } },
+                    expect.any(Function)
+                );
+                expect(setUserAttributes).toHaveBeenCalledWith({
+                    email: 'same@example.com',
+                    attr1: 'v1',
+                });
+                expect(setUserAttributes).toHaveBeenCalledWith({
+                    email: 'same@example.com',
+                    attr2: 'v2',
+                });
+            });
+
+            it('should still write user attributes immediately when no new identity is passed while identity is in flight', async () => {
+                const setUserAttributes = jest.fn();
+                const activeUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({
+                        userIdentities: { email: 'cur@example.com' } as Record<string, string>,
+                    }),
+                    setUserAttributes,
+                };
+                const identify = jest.fn();
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn().mockReturnValue(activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                await roktManager.selectPlacements({
+                    attributes: { customAttr: 'immediate' },
+                });
+
+                expect(identify).not.toHaveBeenCalled();
+                expect(setUserAttributes).toHaveBeenCalledTimes(1);
+                expect(setUserAttributes).toHaveBeenCalledWith({ customAttr: 'immediate' });
+            });
+
+            it('should preserve a newer attribute-only write when an earlier email-bearing selection replays', async () => {
+                const userAttrs: Record<string, unknown> = {
+                    email: 'old@example.com',
+                    tier: 'initial',
+                };
+                const setUserAttributes = jest.fn((attrs: Record<string, unknown>) => {
+                    Object.assign(userAttrs, attrs);
+                });
+                const activeUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({
+                        userIdentities: { email: 'old@example.com' } as Record<string, string>,
+                    }),
+                    getAllUserAttributes: () => ({ ...userAttrs }),
+                    setUserAttributes,
+                };
+                const identifiedUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({
+                        userIdentities: { email: 'new@example.com' } as Record<string, string>,
+                    }),
+                    getAllUserAttributes: () => ({ ...userAttrs }),
+                    setUserAttributes,
+                };
+                const identify = jest.fn((_req, cb) => {
+                    cb?.({ httpCode: 200, getUser: () => identifiedUser });
+                });
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn().mockReturnValue(activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                await roktManager.selectPlacements({
+                    attributes: { email: 'new@example.com', tier: 'older', kept: 'from-email' },
+                });
+                await roktManager.selectPlacements({
+                    attributes: { tier: 'newer' },
+                });
+
+                roktManager['store'].identityCallInFlight = false;
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+                await resolvePromise();
+
+                expect(identify).toHaveBeenCalledTimes(1);
+                expect(userAttrs.tier).toBe('newer');
+                expect(userAttrs.kept).toBe('from-email');
+                expect(userAttrs.email).toBe('new@example.com');
+            });
+
+            it('should discard deferred email identify when a same-MPID in-flight modify already changed email', async () => {
+                const warnSpy = jest.spyOn(roktManager['logger'], 'warning');
+                const setUserAttributes = jest.fn();
+                let currentEmail = 'initial@example.com';
+                const activeUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({
+                        userIdentities: { email: currentEmail } as Record<string, string>,
+                    }),
+                    setUserAttributes,
+                };
+                const identify = jest.fn();
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn().mockReturnValue(activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                await roktManager.selectPlacements({
+                    attributes: { email: 'queued@example.com', customAttr: 'stale' },
+                });
+
+                currentEmail = 'modified@example.com';
+                roktManager['store'].identityCallInFlight = false;
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+                await resolvePromise();
+
+                expect(identify).not.toHaveBeenCalled();
+                expect(setUserAttributes).not.toHaveBeenCalled();
+                expect(warnSpy).toHaveBeenCalledWith(
+                    expect.stringContaining('selectPlacements attributes were not set because the user changed.')
+                );
+                warnSpy.mockRestore();
+            });
+
+            it('should drop a queued replacement email when a later selection explicitly reaffirms the current email', async () => {
+                const userAttrs: Record<string, unknown> = {
+                    email: 'current@example.com',
+                    tier: 'initial',
+                };
+                const setUserAttributes = jest.fn((attrs: Record<string, unknown>) => {
+                    Object.assign(userAttrs, attrs);
+                });
+                const activeUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({
+                        userIdentities: { email: 'current@example.com' } as Record<string, string>,
+                    }),
+                    getAllUserAttributes: () => ({ ...userAttrs }),
+                    setUserAttributes,
+                };
+                const identify = jest.fn();
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn().mockReturnValue(activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                await roktManager.selectPlacements({
+                    attributes: { email: 'replacement@example.com', tier: 'older' },
+                });
+                await roktManager.selectPlacements({
+                    attributes: { email: 'current@example.com', tier: 'newer' },
+                });
+
+                roktManager['store'].identityCallInFlight = false;
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+                await resolvePromise();
+
+                expect(identify).not.toHaveBeenCalled();
+                expect(userAttrs.email).toBe('current@example.com');
+                expect(userAttrs.tier).toBe('newer');
+            });
+
+            it('should replay unrelated deferred selections separately without merging their identities', async () => {
+                let currentIds: Record<string, string> = {};
+                const setUserAttributes = jest.fn();
+                const activeUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({
+                        userIdentities: { ...currentIds },
+                    }),
+                    setUserAttributes,
+                };
+                const identify = jest.fn((req, cb) => {
+                    currentIds = { ...req.userIdentities };
+                    cb?.({ httpCode: 200, getUser: () => activeUser });
+                });
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn().mockReturnValue(activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                await roktManager.selectPlacements({
+                    attributes: { email: 'first@example.com', attr1: 'v1' },
+                });
+                await roktManager.selectPlacements({
+                    attributes: { email: 'second@example.com', attr2: 'v2' },
+                });
+
+                roktManager['store'].identityCallInFlight = false;
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+                await resolvePromise();
+                await resolvePromise();
+
+                expect(identify).toHaveBeenCalledTimes(2);
+                expect(identify).toHaveBeenNthCalledWith(
+                    1,
+                    { userIdentities: { email: 'first@example.com' } },
+                    expect.any(Function)
+                );
+                expect(identify).toHaveBeenNthCalledWith(
+                    2,
+                    { userIdentities: { email: 'second@example.com' } },
+                    expect.any(Function)
+                );
+                expect(currentIds.email).toBe('second@example.com');
+            });
+
+            it('should defer replay past synchronous readyQueue callbacks so partner identity calls keep the in-flight slot', async () => {
+                const userAttrs: Record<string, unknown> = { email: 'old@example.com' };
+                const setUserAttributes = jest.fn((attrs: Record<string, unknown>) => {
+                    Object.assign(userAttrs, attrs);
+                });
+                const activeUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({
+                        userIdentities: { email: 'old@example.com' } as Record<string, string>,
+                    }),
+                    getAllUserAttributes: () => ({ ...userAttrs }),
+                    setUserAttributes,
+                };
+                const identify = jest.fn((_req, cb) => {
+                    roktManager['store'].identityCallInFlight = true;
+                    cb?.({ httpCode: 200, getUser: () => activeUser });
+                    roktManager['store'].identityCallInFlight = false;
+                });
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn().mockReturnValue(activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                await roktManager.selectPlacements({
+                    attributes: { email: 'queued@example.com', tier: 'gold' },
+                });
+
+                roktManager['store'].identityCallInFlight = false;
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+
+                // Synchronously after processMessageQueue (where processReadyQueue runs),
+                // the identity slot must still be free for a partner's ready-queue login/identify.
+                expect(roktManager['store'].identityCallInFlight).toBe(false);
+                expect(identify).not.toHaveBeenCalled();
+
+                // Partner's ready-queue callback claims the identity slot synchronously.
+                roktManager['store'].identityCallInFlight = true;
+                await resolvePromise();
+                expect(identify).not.toHaveBeenCalled();
+
+                // Once the partner's identity call finishes on the same user, replay proceeds.
+                roktManager['store'].identityCallInFlight = false;
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+                await resolvePromise();
+
+                expect(identify).toHaveBeenCalledTimes(1);
+                expect(identify).toHaveBeenCalledWith(
+                    { userIdentities: { email: 'queued@example.com' } },
+                    expect.any(Function)
+                );
+            });
+
+            it('should advance attribute baselines across queued replays so a later queued value overwrites an earlier queued value', async () => {
+                let currentIds: Record<string, string> = { email: 'a@example.com' };
+                const userAttrs: Record<string, unknown> = {
+                    email: 'a@example.com',
+                    tier: 'blue',
+                };
+                const setUserAttributes = jest.fn((attrs: Record<string, unknown>) => {
+                    Object.assign(userAttrs, attrs);
+                });
+                const activeUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({ userIdentities: { ...currentIds } }),
+                    getAllUserAttributes: () => ({ ...userAttrs }),
+                    setUserAttributes,
+                };
+                const identify = jest.fn((req, cb) => {
+                    currentIds = { ...req.userIdentities };
+                    cb?.({ httpCode: 200, getUser: () => activeUser });
+                });
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn().mockReturnValue(activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                await roktManager.selectPlacements({
+                    attributes: { email: 'b@example.com', tier: 'red' },
+                });
+                await roktManager.selectPlacements({
+                    attributes: { email: 'b@example.com', tier: 'green' },
+                });
+                await roktManager.selectPlacements({
+                    attributes: { email: 'c@example.com', tier: 'yellow' },
+                });
+
+                roktManager['store'].identityCallInFlight = false;
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+                await resolvePromise();
+                await resolvePromise();
+                await resolvePromise();
+
+                expect(setUserAttributes).toHaveBeenNthCalledWith(1, {
+                    email: 'b@example.com',
+                    tier: 'red',
+                });
+                expect(setUserAttributes).toHaveBeenNthCalledWith(2, {
+                    email: 'b@example.com',
+                    tier: 'green',
+                });
+                expect(setUserAttributes).toHaveBeenNthCalledWith(3, {
+                    email: 'c@example.com',
+                    tier: 'yellow',
+                });
+                expect(currentIds.email).toBe('c@example.com');
+                expect(userAttrs.tier).toBe('yellow');
+            });
+
+            it('should overwrite an unchanged list attribute on replay and skip it if modified externally', async () => {
+                let currentIds: Record<string, string> = { email: 'a@example.com' };
+                const userAttrs: Record<string, unknown> = {
+                    email: 'a@example.com',
+                    tags: ['a', 'b'],
+                    otherList: ['x', 'y'],
+                };
+                const setUserAttributes = jest.fn((attrs: Record<string, unknown>) => {
+                    Object.assign(userAttrs, attrs);
+                });
+                const activeUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({ userIdentities: { ...currentIds } }),
+                    getAllUserAttributes: () => ({
+                        ...userAttrs,
+                        tags: Array.isArray(userAttrs.tags) ? userAttrs.tags.slice() : userAttrs.tags,
+                        otherList: Array.isArray(userAttrs.otherList)
+                            ? userAttrs.otherList.slice()
+                            : userAttrs.otherList,
+                    }),
+                    setUserAttributes,
+                };
+                const identify = jest.fn((req, cb) => {
+                    currentIds = { ...req.userIdentities };
+                    cb?.({ httpCode: 200, getUser: () => activeUser });
+                });
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn().mockReturnValue(activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                await roktManager.selectPlacements({
+                    attributes: { email: 'b@example.com', tags: 'c', otherList: 'z' },
+                });
+
+                // External caller modifies otherList while identity is in flight, leaving tags untouched.
+                userAttrs.otherList = ['x', 'changed'];
+
+                roktManager['store'].identityCallInFlight = false;
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+                await resolvePromise();
+
+                expect(userAttrs.tags).toBe('c');
+                expect(userAttrs.otherList).toEqual(['x', 'changed']);
+            });
+
+            it('should advance queued baselines when an immediate selectPlacements identify completes before a back-to-back queued selection replays', async () => {
+                let currentIds: Record<string, string> = { email: 'a@example.com' };
+                const userAttrs: Record<string, unknown> = {
+                    email: 'a@example.com',
+                    tier: 'blue',
+                };
+                const setUserAttributes = jest.fn((attrs: Record<string, unknown>) => {
+                    Object.assign(userAttrs, attrs);
+                });
+                const activeUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({ userIdentities: { ...currentIds } }),
+                    getAllUserAttributes: () => ({ ...userAttrs }),
+                    setUserAttributes,
+                };
+                let pendingCb: ((res: unknown) => void) | undefined;
+                const identify = jest.fn((req, cb) => {
+                    roktManager['store'].identityCallInFlight = true;
+                    pendingCb = () => {
+                        currentIds = { ...req.userIdentities };
+                        roktManager['store'].identityCallInFlight = false;
+                        cb?.({ httpCode: 200, getUser: () => activeUser });
+                    };
+                });
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn().mockReturnValue(activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                roktManager['store'].identityCallInFlight = false;
+                await roktManager.selectPlacements({
+                    attributes: { email: 'b@example.com', tier: 'red' },
+                });
+                expect(identify).toHaveBeenCalledTimes(1);
+                expect(roktManager['store'].identityCallInFlight).toBe(true);
+
+                // Second call arrives while first immediate identify is in flight.
+                await roktManager.selectPlacements({
+                    attributes: { email: 'c@example.com', tier: 'green' },
+                });
+                expect(identify).toHaveBeenCalledTimes(1);
+
+                // Complete first identify, then drain the queue.
+                pendingCb?.(undefined);
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+                await resolvePromise();
+
+                expect(identify).toHaveBeenCalledTimes(2);
+                expect(identify).toHaveBeenNthCalledWith(
+                    2,
+                    { userIdentities: { email: 'c@example.com' } },
+                    expect.any(Function)
+                );
+
+                // Complete second identify.
+                pendingCb?.(undefined);
+                expect(currentIds.email).toBe('c@example.com');
+                expect(userAttrs.tier).toBe('green');
+            });
+
+            it('should not rebase entries queued before a newer immediate selectPlacements identify started', async () => {
+                let currentIds: Record<string, string> = { email: 'a@example.com' };
+                const userAttrs: Record<string, unknown> = {
+                    email: 'a@example.com',
+                    tier: 'blue',
+                };
+                const setUserAttributes = jest.fn((attrs: Record<string, unknown>) => {
+                    Object.assign(userAttrs, attrs);
+                });
+                const activeUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({ userIdentities: { ...currentIds } }),
+                    getAllUserAttributes: () => ({ ...userAttrs }),
+                    setUserAttributes,
+                };
+                const identify = jest.fn((req, cb) => {
+                    currentIds = { ...req.userIdentities };
+                    cb?.({ httpCode: 200, getUser: () => activeUser });
+                });
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn().mockReturnValue(activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                // Older selection queues while an earlier identity call is in flight.
+                await roktManager.selectPlacements({
+                    attributes: { email: 'older@example.com', tier: 'old' },
+                });
+
+                // In-flight identity finishes and schedules drainQ on setTimeout(0).
+                roktManager['store'].identityCallInFlight = false;
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+
+                // Before the timer fires, a newer selection runs immediately on the same MPID.
+                await roktManager.selectPlacements({
+                    attributes: { email: 'newer@example.com', tier: 'new' },
+                });
+                expect(currentIds.email).toBe('newer@example.com');
+                expect(userAttrs.tier).toBe('new');
+
+                // When the scheduled drain runs, the older queued entry must be skipped as stale.
+                await resolvePromise();
+                expect(identify).toHaveBeenCalledTimes(1);
+                expect(currentIds.email).toBe('newer@example.com');
+                expect(userAttrs.tier).toBe('new');
+            });
+
+            it('should not let an older queued entry overwrite a stored attribute reaffirmed by a newer immediate identify', async () => {
+                let currentIds: Record<string, string> = { email: 'initial@example.com' };
+                const userAttrs: Record<string, unknown> = {
+                    email: 'initial@example.com',
+                    tier: 'initial',
+                };
+                const setUserAttributes = jest.fn((attrs: Record<string, unknown>) => {
+                    Object.assign(userAttrs, attrs);
+                });
+                const activeUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({ userIdentities: { ...currentIds } }),
+                    getAllUserAttributes: () => ({ ...userAttrs }),
+                    setUserAttributes,
+                };
+                const identify = jest.fn((req: any, cb?: (res: any) => void) => {
+                    currentIds = { ...currentIds, ...req.userIdentities };
+                    cb?.({ httpCode: 200, getUser: () => activeUser });
+                });
+                roktManager['store'] = {
+                    identityCallInFlight: true,
+                    isEnabled: true,
+                } as unknown as IStore;
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn().mockReturnValue(activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                await roktManager.selectPlacements({
+                    attributes: { email: 'shared@example.com', tier: 'old' },
+                });
+
+                roktManager['store'].identityCallInFlight = false;
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+
+                await roktManager.selectPlacements({
+                    attributes: { email: 'shared@example.com', tier: 'initial' },
+                });
+                expect(currentIds.email).toBe('shared@example.com');
+                expect(userAttrs.tier).toBe('initial');
+
+                await resolvePromise();
+                expect(identify).toHaveBeenCalledTimes(1);
+                expect(userAttrs.tier).toBe('initial');
+            });
+
+            it('should drop a queued email when a later queued selection reaffirms the current email with a new hash', async () => {
+                roktManager['mappedEmailShaIdentityType'] = 'other5';
+                let currentIds: Record<string, string> = { email: 'a@example.com' };
+                const userAttrs: Record<string, unknown> = {
+                    email: 'a@example.com',
+                    tier: 'initial',
+                };
+                const setUserAttributes = jest.fn((attrs: Record<string, unknown>) => {
+                    Object.assign(userAttrs, attrs);
+                });
+                const activeUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({ userIdentities: { ...currentIds } }),
+                    getAllUserAttributes: () => ({ ...userAttrs }),
+                    setUserAttributes,
+                };
+                const identify = jest.fn((req, cb) => {
+                    currentIds = { ...req.userIdentities };
+                    cb?.({ httpCode: 200, getUser: () => activeUser });
+                });
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn().mockReturnValue(activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                await roktManager.selectPlacements({
+                    attributes: { email: 'b@example.com', tier: 'old' },
+                });
+                await roktManager.selectPlacements({
+                    attributes: {
+                        email: 'a@example.com',
+                        emailsha256: 'hash-a',
+                        tier: 'new',
+                    },
+                });
+
+                roktManager['store'].identityCallInFlight = false;
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+                await resolvePromise();
+                await resolvePromise();
+
+                expect(identify).toHaveBeenCalledTimes(1);
+                expect(identify).toHaveBeenCalledWith(
+                    { userIdentities: { email: 'a@example.com', other5: 'hash-a' } },
+                    expect.any(Function)
+                );
+                expect(currentIds.email).toBe('a@example.com');
+                expect(currentIds.other5).toBe('hash-a');
+                expect(userAttrs.tier).toBe('new');
+            });
+
+            it('should drop a queued email when an immediate selection reaffirms the current email with a new hash', async () => {
+                roktManager['mappedEmailShaIdentityType'] = 'other5';
+                let currentIds: Record<string, string> = { email: 'a@example.com' };
+                const userAttrs: Record<string, unknown> = {
+                    email: 'a@example.com',
+                    tier: 'initial',
+                };
+                const setUserAttributes = jest.fn((attrs: Record<string, unknown>) => {
+                    Object.assign(userAttrs, attrs);
+                });
+                const activeUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({ userIdentities: { ...currentIds } }),
+                    getAllUserAttributes: () => ({ ...userAttrs }),
+                    setUserAttributes,
+                };
+                const identify = jest.fn((req, cb) => {
+                    currentIds = { ...req.userIdentities };
+                    cb?.({ httpCode: 200, getUser: () => activeUser });
+                });
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn().mockReturnValue(activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                await roktManager.selectPlacements({
+                    attributes: { email: 'b@example.com', tier: 'old' },
+                });
+
+                roktManager['store'].identityCallInFlight = false;
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+
+                await roktManager.selectPlacements({
+                    attributes: {
+                        email: 'a@example.com',
+                        emailsha256: 'hash-a',
+                        tier: 'new',
+                    },
+                });
+                await resolvePromise();
+
+                expect(identify).toHaveBeenCalledTimes(1);
+                expect(identify).toHaveBeenCalledWith(
+                    { userIdentities: { email: 'a@example.com', other5: 'hash-a' } },
+                    expect.any(Function)
+                );
+                expect(currentIds.email).toBe('a@example.com');
+                expect(currentIds.other5).toBe('hash-a');
+                expect(userAttrs.tier).toBe('new');
+            });
+
+            it('should skip replaying a new hash when an in-flight modify changed the reaffirmed email', async () => {
+                roktManager['mappedEmailShaIdentityType'] = 'other5';
+                const warnSpy = jest.spyOn(roktManager['logger'], 'warning');
+                let currentIds: Record<string, string> = { email: 'a@example.com' };
+                const setUserAttributes = jest.fn();
+                const activeUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({ userIdentities: { ...currentIds } }),
+                    setUserAttributes,
+                };
+                const identify = jest.fn();
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn().mockReturnValue(activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                await roktManager.selectPlacements({
+                    attributes: {
+                        email: 'a@example.com',
+                        emailsha256: 'hash-a',
+                        tier: 'new',
+                    },
+                });
+
+                currentIds = { email: 'modified@example.com' };
+                roktManager['store'].identityCallInFlight = false;
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+                await resolvePromise();
+
+                expect(identify).not.toHaveBeenCalled();
+                expect(setUserAttributes).not.toHaveBeenCalled();
+                expect(warnSpy).toHaveBeenCalledWith(
+                    expect.stringContaining('selectPlacements attributes were not set because the user changed.')
+                );
+                warnSpy.mockRestore();
+            });
+
+            it('should queue and replay an attribute-only email reaffirmation that arrives while a queued replacement email is mid-replay', async () => {
+                let currentIds: Record<string, string> = { email: 'a@example.com' };
+                const userAttrs: Record<string, unknown> = {
+                    email: 'a@example.com',
+                    tier: 'blue',
+                };
+                const setUserAttributes = jest.fn((attrs: Record<string, unknown>) => {
+                    Object.assign(userAttrs, attrs);
+                });
+                const activeUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({ userIdentities: { ...currentIds } }),
+                    getAllUserAttributes: () => ({ ...userAttrs }),
+                    setUserAttributes,
+                };
+                let pendingCb: (() => void) | undefined;
+                const identify = jest.fn((req, cb) => {
+                    roktManager['store'].identityCallInFlight = true;
+                    pendingCb = () => {
+                        currentIds = { ...req.userIdentities };
+                        roktManager['store'].identityCallInFlight = false;
+                        cb?.({ httpCode: 200, getUser: () => activeUser });
+                    };
+                });
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn().mockReturnValue(activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                // Start-up identify is in flight; selection 1 queues replacement email B.
+                await roktManager.selectPlacements({
+                    attributes: { email: 'b@example.com', tier: 'red' },
+                });
+
+                // Start-up identify finishes and drainInFlight starts replaying email B.
+                roktManager['store'].identityCallInFlight = false;
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+                await resolvePromise();
+
+                expect(identify).toHaveBeenCalledTimes(1);
+                expect(roktManager['store'].identityCallInFlight).toBe(true);
+
+                // While email B is mid-replay, selection 2 reaffirms current email A.
+                await roktManager.selectPlacements({
+                    attributes: { email: 'a@example.com', tier: 'green' },
+                });
+
+                // Email B's identify completes and schedules the queued reaffirmation of email A.
+                pendingCb?.();
+                await resolvePromise();
+
+                expect(identify).toHaveBeenCalledTimes(2);
+                expect(identify).toHaveBeenNthCalledWith(
+                    2,
+                    { userIdentities: { email: 'a@example.com' } },
+                    expect.any(Function)
+                );
+
+                // Email A's reaffirmation completes and wins over email B.
+                pendingCb?.();
+                expect(currentIds.email).toBe('a@example.com');
+                expect(userAttrs.tier).toBe('green');
+            });
+
+            it('should write attributes immediately on email reaffirmation even if the in-flight identify switches MPID', async () => {
+                const userAttrsM: Record<string, unknown> = { email: 'a@example.com', tier: 'blue' };
+                const setUserAttributesM = jest.fn((attrs: Record<string, unknown>) => {
+                    Object.assign(userAttrsM, attrs);
+                });
+                const userM = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({ userIdentities: { email: 'a@example.com' } }),
+                    getAllUserAttributes: () => ({ ...userAttrsM }),
+                    setUserAttributes: setUserAttributesM,
+                };
+                const userN = {
+                    getMPID: () => 'other-mpid',
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({ userIdentities: { email: 'b@example.com' } }),
+                    getAllUserAttributes: () => ({ email: 'b@example.com' }),
+                    setUserAttributes: jest.fn(),
+                };
+                let activeUser = userM;
+                let pendingCb: (() => void) | undefined;
+                const identify = jest.fn((_req, cb) => {
+                    roktManager['store'].identityCallInFlight = true;
+                    pendingCb = () => {
+                        activeUser = userN;
+                        roktManager['store'].identityCallInFlight = false;
+                        cb?.({ httpCode: 200, getUser: () => userN });
+                    };
+                });
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn().mockImplementation(() => activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                roktManager['store'].identityCallInFlight = false;
+                await roktManager.selectPlacements({
+                    attributes: { email: 'b@example.com', tier: 'red' },
+                });
+                expect(identify).toHaveBeenCalledTimes(1);
+
+                // Reaffirm email A with tier 'green' while B's identify is in flight.
+                await roktManager.selectPlacements({
+                    attributes: { email: 'a@example.com', tier: 'green' },
+                });
+                // Written immediately to user M before the MPID switch.
+                expect(userAttrsM.tier).toBe('green');
+
+                // B's identify completes on a different MPID; queued reaffirmation is discarded,
+                // but user M kept tier 'green'.
+                pendingCb?.();
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+                await resolvePromise();
+
+                expect(identify).toHaveBeenCalledTimes(1);
+                expect(userAttrsM.tier).toBe('green');
+            });
+
+            it('should restore companion hashed email when reaffirming only email during an in-flight email-plus-hash identify', async () => {
+                roktManager['mappedEmailShaIdentityType'] = 'other5';
+                let currentIds: Record<string, string> = {
+                    email: 'a@example.com',
+                    other5: 'hash-a',
+                };
+                const userAttrs: Record<string, unknown> = { email: 'a@example.com' };
+                const setUserAttributes = jest.fn((attrs: Record<string, unknown>) => {
+                    Object.assign(userAttrs, attrs);
+                });
+                const activeUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({ userIdentities: { ...currentIds } }),
+                    getAllUserAttributes: () => ({ ...userAttrs }),
+                    setUserAttributes,
+                };
+                let pendingCb: (() => void) | undefined;
+                const identify = jest.fn((req, cb) => {
+                    roktManager['store'].identityCallInFlight = true;
+                    pendingCb = () => {
+                        currentIds = { ...req.userIdentities };
+                        roktManager['store'].identityCallInFlight = false;
+                        cb?.({ httpCode: 200, getUser: () => activeUser });
+                    };
+                });
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn().mockReturnValue(activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                roktManager['store'].identityCallInFlight = false;
+                await roktManager.selectPlacements({
+                    attributes: { email: 'b@example.com', emailsha256: 'hash-b' },
+                });
+                expect(identify).toHaveBeenCalledTimes(1);
+
+                // Reaffirm only email A while B + hash-b identify is in flight.
+                await roktManager.selectPlacements({
+                    attributes: { email: 'a@example.com' },
+                });
+
+                // Complete B + hash-b identify on the same MPID, then drain.
+                pendingCb?.();
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+                await resolvePromise();
+
+                expect(identify).toHaveBeenCalledTimes(2);
+                expect(identify).toHaveBeenNthCalledWith(
+                    2,
+                    { userIdentities: { email: 'a@example.com', other5: 'hash-a' } },
+                    expect.any(Function)
+                );
+
+                pendingCb?.();
+                expect(currentIds.email).toBe('a@example.com');
+                expect(currentIds.other5).toBe('hash-a');
+            });
+
+            it('should warn and keep landing replay attributes when reaffirming email with no stored companion hash', async () => {
+                roktManager['mappedEmailShaIdentityType'] = 'other5';
+                let currentIds: Record<string, string> = {
+                    email: 'a@example.com',
+                };
+                const userAttrs: Record<string, unknown> = {
+                    email: 'a@example.com',
+                    keptSame: 'gold',
+                };
+                const setUserAttributes = jest.fn((attrs: Record<string, unknown>) => {
+                    Object.assign(userAttrs, attrs);
+                });
+                const activeUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({ userIdentities: { ...currentIds } }),
+                    getAllUserAttributes: () => ({ ...userAttrs }),
+                    setUserAttributes,
+                };
+                let pendingCb: (() => void) | undefined;
+                const identify = jest.fn((req, cb) => {
+                    roktManager['store'].identityCallInFlight = true;
+                    pendingCb = () => {
+                        currentIds = { ...currentIds, ...req.userIdentities };
+                        roktManager['store'].identityCallInFlight = false;
+                        cb?.({ httpCode: 200, getUser: () => activeUser });
+                    };
+                });
+                const warnSpy = jest.spyOn(roktManager['logger'], 'warning');
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn().mockReturnValue(activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                // Start-up identify is in flight; queue B + hash-b with attributes.
+                roktManager['store'].identityCallInFlight = true;
+                await roktManager.selectPlacements({
+                    attributes: {
+                        email: 'b@example.com',
+                        emailsha256: 'hash-b',
+                        tier: 'from-b',
+                        shared: 'from-b',
+                        keptSame: 'silver',
+                    },
+                });
+                expect(identify).not.toHaveBeenCalled();
+
+                // Start-up completes and drainQ starts replaying B + hash-b.
+                roktManager['store'].identityCallInFlight = false;
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+                await resolvePromise();
+                expect(identify).toHaveBeenCalledTimes(1);
+
+                // Reaffirm email A while B + hash-b replay is in flight (user has no stored hash),
+                // including a key reaffirmed to its existing value ('gold').
+                await roktManager.selectPlacements({
+                    attributes: {
+                        email: 'a@example.com',
+                        freshAttr: 'from-a',
+                        shared: 'from-a',
+                        keptSame: 'gold',
+                    },
+                });
+
+                expect(warnSpy).toHaveBeenCalledWith(
+                    'selectPlacements could not reaffirm identity while an in-flight identify sets a companion identity.'
+                );
+                expect(userAttrs.freshAttr).toBe('from-a');
+                expect(userAttrs.shared).toBe('from-a');
+                expect(userAttrs.keptSame).toBe('gold');
+
+                // Complete B + hash-b replay; B lands with its non-overwritten attributes and preserves newer writes.
+                pendingCb?.();
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+                await resolvePromise();
+
+                expect(identify).toHaveBeenCalledTimes(1);
+                expect(currentIds.email).toBe('b@example.com');
+                expect(currentIds.other5).toBe('hash-b');
+                expect(userAttrs.tier).toBe('from-b');
+                expect(userAttrs.freshAttr).toBe('from-a');
+                expect(userAttrs.shared).toBe('from-a');
+                expect(userAttrs.keptSame).toBe('gold');
+                warnSpy.mockRestore();
+            });
+
+            it('should warn and keep immediate identify attributes when reaffirming email with no stored companion hash', async () => {
+                roktManager['mappedEmailShaIdentityType'] = 'other5';
+                let currentIds: Record<string, string> = {
+                    email: 'a@example.com',
+                };
+                const userAttrs: Record<string, unknown> = { email: 'a@example.com' };
+                const setUserAttributes = jest.fn((attrs: Record<string, unknown>) => {
+                    Object.assign(userAttrs, attrs);
+                });
+                const activeUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({ userIdentities: { ...currentIds } }),
+                    getAllUserAttributes: () => ({ ...userAttrs }),
+                    setUserAttributes,
+                };
+                let pendingCb: (() => void) | undefined;
+                const identify = jest.fn((req, cb) => {
+                    roktManager['store'].identityCallInFlight = true;
+                    pendingCb = () => {
+                        currentIds = { ...currentIds, ...req.userIdentities };
+                        roktManager['store'].identityCallInFlight = false;
+                        cb?.({ httpCode: 200, getUser: () => activeUser });
+                    };
+                });
+                const warnSpy = jest.spyOn(roktManager['logger'], 'warning');
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn().mockReturnValue(activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                // Nothing is in flight; B + hash-b takes the immediate idSet path.
+                roktManager['store'].identityCallInFlight = false;
+                await roktManager.selectPlacements({
+                    attributes: {
+                        email: 'b@example.com',
+                        emailsha256: 'hash-b',
+                        tier: 'x',
+                        shared: 'from-b',
+                    },
+                });
+                expect(identify).toHaveBeenCalledTimes(1);
+
+                // Reaffirm email A while immediate B + hash-b identify is in flight (user has no stored hash).
+                await roktManager.selectPlacements({
+                    attributes: {
+                        email: 'a@example.com',
+                        freshAttr: 'from-a',
+                        shared: 'from-a',
+                    },
+                });
+
+                expect(warnSpy).toHaveBeenCalledWith(
+                    'selectPlacements could not reaffirm identity while an in-flight identify sets a companion identity.'
+                );
+                expect(userAttrs.freshAttr).toBe('from-a');
+                expect(userAttrs.shared).toBe('from-a');
+
+                // Complete B + hash-b identify; B's identity and non-overwritten attributes land while newer writes stay.
+                pendingCb?.();
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+                await resolvePromise();
+
+                expect(identify).toHaveBeenCalledTimes(1);
+                expect(currentIds.email).toBe('b@example.com');
+                expect(currentIds.other5).toBe('hash-b');
+                expect(userAttrs.tier).toBe('x');
+                expect(userAttrs.freshAttr).toBe('from-a');
+                expect(userAttrs.shared).toBe('from-a');
+                warnSpy.mockRestore();
+            });
+
+            it('should not drop in-flight or queued attributes when a later attribute-only selection passes invalid values', async () => {
+                let currentIds: Record<string, string> = {
+                    email: 'a@example.com',
+                };
+                const userAttrs: Record<string, unknown> = { email: 'a@example.com' };
+                const setUserAttributes = jest.fn((attrs: Record<string, unknown>) => {
+                    for (const k in attrs) {
+                        if (
+                            Object.prototype.hasOwnProperty.call(attrs, k) &&
+                            k &&
+                            attrs[k] !== undefined &&
+                            (typeof attrs[k] !== 'object' || attrs[k] === null)
+                        ) {
+                            userAttrs[k] = attrs[k];
+                        }
+                    }
+                });
+                const activeUser = {
+                    getMPID: () => testMPID,
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({ userIdentities: { ...currentIds } }),
+                    getAllUserAttributes: () => ({ ...userAttrs }),
+                    setUserAttributes,
+                };
+                const pendingCbs: Array<() => void> = [];
+                const identify = jest.fn((req, cb) => {
+                    roktManager['store'].identityCallInFlight = true;
+                    pendingCbs.push(() => {
+                        currentIds = { ...currentIds, ...req.userIdentities };
+                        roktManager['store'].identityCallInFlight = false;
+                        cb?.({ httpCode: 200, getUser: () => activeUser });
+                    });
+                });
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn().mockReturnValue(activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                // 1. Immediate new-email identify in flight (exercises _qw).
+                roktManager['store'].identityCallInFlight = false;
+                await roktManager.selectPlacements({
+                    attributes: {
+                        email: 'b@example.com',
+                        firstname: 'Jane',
+                        note: 'from-b',
+                        shared: 'from-b',
+                    },
+                });
+                expect(identify).toHaveBeenCalledTimes(1);
+
+                // 2. Queued new-email selection behind the in-flight identify (exercises _q pruning).
+                await roktManager.selectPlacements({
+                    attributes: {
+                        email: 'c@example.com',
+                        queuedName: 'Alex',
+                        queuedNote: 'from-c',
+                        queuedShared: 'from-c',
+                    },
+                });
+
+                // 3. Attribute-only selection with undefined and plain-object values core skips,
+                //    alongside valid attribute updates.
+                await roktManager.selectPlacements({
+                    attributes: {
+                        firstname: undefined,
+                        note: { nested: true } as unknown as string,
+                        shared: 'newer',
+                        queuedName: undefined,
+                        queuedNote: { nested: true } as unknown as string,
+                        queuedShared: 'newer-q',
+                    },
+                });
+
+                expect(userAttrs.firstname).toBeUndefined();
+                expect(userAttrs.note).toBeUndefined();
+                expect(userAttrs.shared).toBe('newer');
+                expect(userAttrs.queuedShared).toBe('newer-q');
+
+                // Complete identify for B; invalid writes must not have blocked firstname/note,
+                // while the valid newer write to shared is preserved.
+                pendingCbs.shift()?.();
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+                await resolvePromise();
+
+                expect(userAttrs.firstname).toBe('Jane');
+                expect(userAttrs.note).toBe('from-b');
+                expect(userAttrs.shared).toBe('newer');
+
+                // Complete replayed identify for C; invalid writes must not have pruned queuedName/queuedNote,
+                // while the valid newer write to queuedShared is preserved.
+                expect(identify).toHaveBeenCalledTimes(2);
+                pendingCbs.shift()?.();
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+                await resolvePromise();
+
+                expect(userAttrs.queuedName).toBe('Alex');
+                expect(userAttrs.queuedNote).toBe('from-c');
+                expect(userAttrs.queuedShared).toBe('newer-q');
+            });
+
+            it('should keep original queued attributes when replay resolves to a different profile after an attribute-only selection', async () => {
+                let currentIdsA: Record<string, string> = { email: 'a@example.com' };
+                const attrsA: Record<string, unknown> = { email: 'a@example.com' };
+                const attrsB: Record<string, unknown> = {};
+                const userA = {
+                    getMPID: () => 'mpid-a',
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({ userIdentities: { ...currentIdsA } }),
+                    getAllUserAttributes: () => ({ ...attrsA }),
+                    setUserAttributes: jest.fn((attrs: Record<string, unknown>) => {
+                        Object.assign(attrsA, attrs);
+                    }),
+                };
+                const userB = {
+                    getMPID: () => 'mpid-b',
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({ userIdentities: { email: 'b@example.com' } }),
+                    getAllUserAttributes: () => ({ ...attrsB }),
+                    setUserAttributes: jest.fn((attrs: Record<string, unknown>) => {
+                        Object.assign(attrsB, attrs);
+                    }),
+                };
+                let activeUser: typeof userA | typeof userB = userA;
+                const identify = jest.fn((_req, cb) => {
+                    activeUser = userB;
+                    cb?.({ httpCode: 200, getUser: () => userB });
+                });
+                roktManager['store'].identityCallInFlight = true;
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn(() => activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                // 1. Queue an email change with tier=gold on profile A.
+                await roktManager.selectPlacements({
+                    attributes: { email: 'b@example.com', tier: 'gold' },
+                });
+
+                // 2. Write tier=silver through an attribute-only selection on profile A before replay.
+                await roktManager.selectPlacements({
+                    attributes: { tier: 'silver' },
+                });
+                expect(attrsA.tier).toBe('silver');
+
+                // 3. In-flight identify finishes; replay resolves to profile B.
+                roktManager['store'].identityCallInFlight = false;
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+                await resolvePromise();
+
+                expect(identify).toHaveBeenCalledTimes(1);
+                expect(attrsB.tier).toBe('gold');
+                expect(attrsA.tier).toBe('silver');
+            });
+
+            it('should keep original queued attributes for a different profile after a newer immediate hash-only identify on the source profile', async () => {
+                roktManager['mappedEmailShaIdentityType'] = 'other5';
+                let currentIdsA: Record<string, string> = { email: 'a@example.com' };
+                const attrsA: Record<string, unknown> = { email: 'a@example.com' };
+                const attrsB: Record<string, unknown> = {};
+                const userA = {
+                    getMPID: () => 'mpid-a',
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({ userIdentities: { ...currentIdsA } }),
+                    getAllUserAttributes: () => ({ ...attrsA }),
+                    setUserAttributes: jest.fn((attrs: Record<string, unknown>) => {
+                        Object.assign(attrsA, attrs);
+                    }),
+                };
+                const userB = {
+                    getMPID: () => 'mpid-b',
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({ userIdentities: { email: 'b@example.com' } }),
+                    getAllUserAttributes: () => ({ ...attrsB }),
+                    setUserAttributes: jest.fn((attrs: Record<string, unknown>) => {
+                        Object.assign(attrsB, attrs);
+                    }),
+                };
+                let activeUser: typeof userA | typeof userB = userA;
+                const identify = jest.fn((req, cb) => {
+                    if (req.userIdentities.email === 'b@example.com') {
+                        activeUser = userB;
+                        cb?.({ httpCode: 200, getUser: () => userB });
+                    } else {
+                        currentIdsA = { ...currentIdsA, ...req.userIdentities };
+                        cb?.({ httpCode: 200, getUser: () => userA });
+                    }
+                });
+                roktManager['store'].identityCallInFlight = true;
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn(() => activeUser),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                // 1. Queue an email change with tier=gold while start-up identify is in flight.
+                await roktManager.selectPlacements({
+                    attributes: { email: 'b@example.com', tier: 'gold' },
+                });
+
+                // 2. Start-up identify completes and schedules drainQ on setTimeout(0).
+                roktManager['store'].identityCallInFlight = false;
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+
+                // 3. Before the drain timer runs, complete a newer immediate hash-only identify on profile A with tier=silver.
+                await roktManager.selectPlacements({
+                    attributes: { emailsha256: 'hash-a2', tier: 'silver' },
+                });
+                expect(attrsA.tier).toBe('silver');
+                expect(currentIdsA.other5).toBe('hash-a2');
+
+                // 4. Drain timer fires and replays the queued email change, resolving to profile B.
+                await resolvePromise();
+
+                expect(identify).toHaveBeenCalledTimes(2);
+                expect(attrsB.tier).toBe('gold');
+                expect(attrsA.tier).toBe('silver');
+            });
+
+            it('should still suppress superseded queued attributes when replay resolves to the same source profile after an immediate hash-only identify', async () => {
+                roktManager['mappedEmailShaIdentityType'] = 'other5';
+                let currentIdsA: Record<string, string> = { email: 'a@example.com' };
+                const attrsA: Record<string, unknown> = { email: 'a@example.com' };
+                const userA = {
+                    getMPID: () => 'mpid-a',
+                    isLoggedIn: () => false,
+                    getUserIdentities: () => ({ userIdentities: { ...currentIdsA } }),
+                    getAllUserAttributes: () => ({ ...attrsA }),
+                    setUserAttributes: jest.fn((attrs: Record<string, unknown>) => {
+                        Object.assign(attrsA, attrs);
+                    }),
+                };
+                const identify = jest.fn((req, cb) => {
+                    currentIdsA = { ...currentIdsA, ...req.userIdentities };
+                    cb?.({ httpCode: 200, getUser: () => userA });
+                });
+                roktManager['store'].identityCallInFlight = true;
+                roktManager['identityService'] = {
+                    getCurrentUser: jest.fn(() => userA),
+                    identify,
+                } as unknown as SDKIdentityApi;
+
+                await roktManager.selectPlacements({
+                    attributes: { email: 'b@example.com', tier: 'gold', plan: 'pro' },
+                });
+
+                roktManager['store'].identityCallInFlight = false;
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+
+                await roktManager.selectPlacements({
+                    attributes: { emailsha256: 'hash-a2', tier: 'silver' },
+                });
+                expect(attrsA.tier).toBe('silver');
+
+                await resolvePromise();
+
+                expect(identify).toHaveBeenCalledTimes(2);
+                expect(attrsA.tier).toBe('silver');
+                expect(attrsA.plan).toBe('pro');
+            });
+        });
+
         it('should notify kit.onIdentityComplete when onIdentityComplete fires and keep draining if it throws', () => {
             const onIdentityComplete = jest.fn(() => {
                 throw new Error('kit hook error');
@@ -5067,8 +6610,16 @@ describe('RoktManager', () => {
                 roktManager['store'].identityCallInFlight = true;
 
                 const selection = roktManager.selectPlacements({ attributes: passedAttributes });
-                completeIdentify(identifyResult(-2, currentUser));
                 await selection;
+                expect(identify).not.toHaveBeenCalled();
+
+                roktManager['store'].identityCallInFlight = false;
+                roktManager._onIdentityComplete(true, false);
+                roktManager.processMessageQueue();
+                await new Promise(resolve => setTimeout(resolve, 0));
+
+                expect(identify).toHaveBeenCalledTimes(1);
+                completeIdentify(identifyResult(-2, currentUser));
 
                 expect(writesByMPID(currentUser)).toEqual({});
                 expect(mockMPInstance.Logger.warning).toHaveBeenCalledWith(unresolvedIdentityWarning);

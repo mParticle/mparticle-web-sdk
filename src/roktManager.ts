@@ -16,6 +16,7 @@ import {
     hasOwnProp,
     findKeyInObject,
     isObject,
+    isValidAttributeValue,
 } from "./utils";
 import { SDKIdentityApi } from "./identity.interfaces";
 import { SDKLoggerApi } from "./sdkRuntimeModels";
@@ -33,98 +34,35 @@ import { isRoktPerCallAttribute, normalizeRoktAttributeKey } from "./roktPerCall
 import type { CheckoutIntentKind, CheckoutIntentSource, ICheckoutIntentSelectors, PaymentFrameFamily } from "./buttonTracking/checkoutIntent";
 export type { ICheckoutIntentSelectors } from "./buttonTracking/checkoutIntent";
 
-const PASSBACK_CONVERSION_TRACKING_ID = 'passbackconversiontrackingid';
-
-// selectPlacements attributes that go to Rokt but are never saved to the user's profile, so they
-// never reach the account's other outputs. Matched in any letter case.
-const ROKT_ONLY_ATTRIBUTES = ['sandbox'];
-
 // Kits from this release on name the attributes they read back from the profile themselves.
 // Kept off IRoktKit, so the public types stay the same; an older kit has no such method.
 interface IRoktKitProfileKeys {
     isProfileKeptAttribute?: (key: string) => boolean;
 }
 
-// Kits that read areAutoLinkClicksForwarded() keep dispatchDelayMs on page
-// views while link clicks are withheld. Newer kits set
-// supportsLinkIntentWithholding; already-released kits (3.43.2+) expose
-// isLinkIntentWithheld() on their prototype. Kept off IRoktKit and
-// RoktManager, so the public types stay the same; an older kit has neither.
-function kitSupportsLinkIntentWithholding(kit: IRoktKit | null): boolean {
-    const candidate = kit as
-        | (IRoktKit & {
-              supportsLinkIntentWithholding?: boolean;
-              isLinkIntentWithheld?: unknown;
-          })
-        | null;
-    return (
-        !!candidate &&
-        (candidate.supportsLinkIntentWithholding === true ||
-            isFunction(candidate.isLinkIntentWithheld))
-    );
-}
-
 // The listed name a page passes its cart under, once normalized (cartItems, cart_items).
 const CART_SOURCE_KEY = 'cartitems';
-
-function isNeverSavedToProfile(key: string): boolean {
-    return ROKT_ONLY_ATTRIBUTES.indexOf(key.toLowerCase()) !== -1 || isRoktPerCallAttribute(key);
-}
 
 // An older kit cannot name the one key it reads back from the profile, its pre-selection cart attribute, so core
 // reads that name, in lower case, from the kit setting the older kit takes it from. Kept per manager here, not in
 // a field, so RoktManager's generated declarations stay the same.
 const olderKitCartAttributes = new WeakMap<object, string>();
 
-function isListOf(value: unknown, isItem: (item: string) => boolean, canBeEmpty?: boolean): boolean {
+function isListOf(
+    value: unknown,
+    isItem?: ((item: string) => boolean) | unknown[],
+    canBeEmpty?: boolean
+): boolean {
     return (
         Array.isArray(value) &&
-        (!!canBeEmpty || value.length > 0) &&
-        value.every(item => typeof item === 'string' && isItem(item))
-    );
-}
-
-const isAnyString = (): boolean => true;
-const isNotEmpty = (value: string): boolean => value !== '';
-const isPath = (value: string): boolean => value.charAt(0) === '/';
-const isBoolean = (value: unknown): boolean => typeof value === 'boolean';
-const isAttributeKeyOf = (entry: Dictionary<unknown>) => (key: string): boolean =>
-    Array.isArray(entry.attributeKeys) && entry.attributeKeys.indexOf(key) !== -1;
-
-// The entry fields of the preselectionConfig setting that core checks by the older kit's own rules. That kit
-// rejects the whole setting, and then reads no cart attribute, when any entry breaks a rule. It has more fields
-// and rules than these; core does not repeat them, so an entry with any field not listed here gets no exception.
-const OLDER_KIT_ENTRY_RULES: Dictionary<(value: unknown, entry: Dictionary<unknown>, accountId: string) => boolean> = {
-    accountId: (value, _entry, accountId) => value === accountId,
-    pathname: value => typeof value === 'string' && isPath(value),
-    pathnames: value => isListOf(value, isPath),
-    targetPageIdentifier: value => typeof value === 'string' && isNotEmpty(value),
-    attributeKeys: value => isListOf(value, isAnyString),
-    optionalAttributeKeys: (value, entry) => isListOf(value, isAttributeKeyOf(entry), true),
-    identityKeys: (value, entry) => isListOf(value, isAttributeKeyOf(entry)),
-    dispatchDelayMs: value =>
-        typeof value === 'number' && isFinite(value) && Math.floor(value) === value && value >= 0 && value <= 60000,
-    triggerEventNames: value => isListOf(value, isNotEmpty),
-    releaseHoldOnRouteChange: isBoolean,
-    checkoutStepIntent: isBoolean,
-    cartIntent: isBoolean,
-    hosts: value => isListOf(value, host => isNotEmpty(host) && host === host.toLowerCase()),
-    // The older kit drops a value it cannot use here, and does not reject the entry for it.
-    cartUserAttribute: isAnyString,
-};
-const OLDER_KIT_REQUIRED_ENTRY_FIELDS = ['pathname', 'targetPageIdentifier', 'attributeKeys'];
-
-function isEntryTheOlderKitAccepts(entry: Dictionary<unknown>, accountId: string): boolean {
-    if (!isObject(entry)) {
-        return false;
-    }
-    const fields = Object.keys(entry);
-    return (
-        OLDER_KIT_REQUIRED_ENTRY_FIELDS.every(field => fields.indexOf(field) !== -1) &&
-        fields.every(
-            field =>
-                hasOwnProp(OLDER_KIT_ENTRY_RULES, field) &&
-                OLDER_KIT_ENTRY_RULES[field](entry[field], entry, accountId)
+        (canBeEmpty || value.length > 0) &&
+        value.every(
+            item =>
+                typeof item === 'string' &&
+                (!isItem ||
+                    (Array.isArray(isItem)
+                        ? isItem.indexOf(item) !== -1
+                        : isItem(item)))
         )
     );
 }
@@ -133,56 +71,97 @@ function isEntryTheOlderKitAccepts(entry: Dictionary<unknown>, accountId: string
 // setting. The older kit takes a setting only with an account ID, schema version 1, entries that all pass its
 // rules and no target page identifier used twice; exactly one cartIntent entry then names the attribute.
 function readOlderKitCartAttribute(accountId: unknown, preselectionConfig: unknown): string | undefined {
-    if (typeof accountId !== 'string' || accountId === '' || typeof preselectionConfig !== 'string') {
+    if (typeof accountId !== 'string' || !accountId || typeof preselectionConfig !== 'string') {
         return undefined;
     }
+    const isPath = (s: string) => s[0] === '/';
     try {
         const payload = JSON.parse(preselectionConfig.replace(/&quot;/g, '"'));
         if (!payload || payload.schemaVersion !== 1 || !Array.isArray(payload.entries)) {
             return undefined;
         }
         const entries: Dictionary<unknown>[] = payload.entries;
-        const targetPageIdentifiers = entries.map(entry => entry && entry.targetPageIdentifier);
-        const isTaken = entries.every(
-            (entry, index) =>
-                isEntryTheOlderKitAccepts(entry, accountId) &&
-                targetPageIdentifiers.indexOf(entry.targetPageIdentifier) === index
-        );
-        if (!isTaken) {
-            return undefined;
+        const seen: Dictionary<boolean> = Object.create(null);
+        let cartAttribute: unknown;
+        let cartCount = 0;
+        for (let i = 0; i < entries.length; i++) {
+            const entry = entries[i];
+            if (!isObject(entry)) {
+                return undefined;
+            }
+            let req = 0;
+            for (const field in entry) {
+                if (!hasOwnProp(entry, field)) {
+                    continue;
+                }
+                const v = entry[field];
+                let bad: unknown;
+                switch (field) {
+                    case 'accountId':
+                        bad = v !== accountId;
+                        break;
+                    case 'pathname':
+                        req++;
+                        bad = typeof v !== 'string' || !isPath(v);
+                        break;
+                    case 'pathnames':
+                        bad = !isListOf(v, isPath);
+                        break;
+                    case 'targetPageIdentifier':
+                        req++;
+                        bad = typeof v !== 'string' || !v;
+                        break;
+                    case 'attributeKeys':
+                        req++;
+                        bad = !isListOf(v);
+                        break;
+                    case 'optionalAttributeKeys':
+                    case 'identityKeys':
+                        bad =
+                            !Array.isArray(entry.attributeKeys) ||
+                            !isListOf(v, entry.attributeKeys, field[0] === 'o');
+                        break;
+                    case 'dispatchDelayMs':
+                        bad = typeof v !== 'number' || v % 1 !== 0 || v < 0 || v > 60000;
+                        break;
+                    case 'triggerEventNames':
+                        bad = !isListOf(v, Boolean);
+                        break;
+                    case 'releaseHoldOnRouteChange':
+                    case 'checkoutStepIntent':
+                    case 'cartIntent':
+                        bad = typeof v !== 'boolean';
+                        break;
+                    case 'hosts':
+                        bad = !isListOf(v, s => !!s && s === s.toLowerCase());
+                        break;
+                    case 'cartUserAttribute':
+                        break;
+                    default:
+                        bad = 1;
+                }
+                if (bad) {
+                    return undefined;
+                }
+            }
+            if (req < 3 || seen[entry.targetPageIdentifier as string]) {
+                return undefined;
+            }
+            seen[entry.targetPageIdentifier as string] = true;
+            if (entry.cartIntent) {
+                cartCount++;
+                cartAttribute = entry.cartUserAttribute;
+            }
         }
-        const cartEntries = entries.filter(entry => entry.cartIntent === true);
-        const cartAttribute = cartEntries.length === 1 ? cartEntries[0].cartUserAttribute : undefined;
-        return typeof cartAttribute === 'string' && cartAttribute !== '' ? cartAttribute.toLowerCase() : undefined;
+        return cartCount === 1 && typeof cartAttribute === 'string' && cartAttribute
+            ? cartAttribute.toLowerCase()
+            : undefined;
     } catch (error) {
         return undefined;
     }
 }
 
-// Whether the kit reads this name back from the profile itself. A kit with isProfileKeptAttribute answers; a throw
-// or any answer but true counts as no. An older kit has no such method, and reads only its cart attribute. With
-// no kit attached, nothing reads the profile, so no name is exempt.
-function isReadFromProfileByKit(
-    kit: IRoktKitProfileKeys | null,
-    name: string,
-    olderKitCartAttribute: string | undefined,
-    logger: SDKLoggerApi
-): boolean {
-    if (!kit) {
-        return false;
-    }
-    if (!isFunction(kit.isProfileKeptAttribute)) {
-        return olderKitCartAttribute !== undefined && name.toLowerCase() === olderKitCartAttribute;
-    }
-    try {
-        return (kit.isProfileKeptAttribute(name) as unknown) === true;
-    } catch (error) {
-        if (logger) {
-            logger.warning('RoktManager: isProfileKeptAttribute failed: ' + getErrorMessage(error));
-        }
-        return false;
-    }
-}
+const PASSBACK_CONVERSION_TRACKING_ID = 'passbackconversiontrackingid';
 
 // Own keys only, so a passed name like constructor or toString is never mapped to an inherited property. The
 // call and the saved profile both use this lookup, so they agree on every name. Module level, not a private
@@ -215,6 +194,16 @@ interface IRoktFirstMPIDWait {
     k?: Dictionary<[RoktAttributeValueType, number, string]>;
 }
 
+interface IInFlightReplayEntry {
+    a: Dictionary<RoktAttributeValueType>;
+    i: UserIdentities;
+    u: string;
+    l: boolean;
+    b: UserIdentities;
+    s?: Dictionary<RoktAttributeValueType>;
+    w?: Dictionary<unknown>;
+}
+
 function clearFirstMPIDWait(manager: RoktManager, keepPending?: boolean): void {
     const w = manager._w;
     if (w) {
@@ -226,9 +215,130 @@ function clearFirstMPIDWait(manager: RoktManager, keepPending?: boolean): void {
     }
 }
 
-function warnAttrSkip(log: SDKLoggerApi | undefined, reason: string): void {
+function getMpid(u: AttributeTargetUser | IMParticleUser | null | undefined): string {
+    return u && (u as IMParticleUser).getMPID ? (u as IMParticleUser).getMPID() : '';
+}
+function isLoggedIn(u: AttributeTargetUser | IMParticleUser | null | undefined): boolean {
+    return !!(u && (u as IMParticleUser).isLoggedIn && (u as IMParticleUser).isLoggedIn());
+}
+function getAttrs(u: AttributeTargetUser | IMParticleUser | null | undefined): Dictionary<any> | null {
+    return u && (u as IMParticleUser).getAllUserAttributes ? (u as IMParticleUser).getAllUserAttributes() : null;
+}
+function idInFlight(m: RoktManager): boolean {
+    return !!(m['store'] && m['store'].identityCallInFlight);
+}
+
+function idChanged(cur: string | undefined, next: string | undefined): boolean {
+    return !!(next && cur !== next);
+}
+
+function freshAttrs(
+    existing: Dictionary<any> | null | undefined,
+    attrs: Dictionary<RoktAttributeValueType>,
+    base?: Dictionary<any>,
+    written?: Dictionary<unknown>,
+    ei?: number
+): Dictionary<RoktAttributeValueType> {
+    if ((!existing || (!base && ei === undefined)) && !written) {
+        return attrs;
+    }
+    const out: Dictionary<RoktAttributeValueType> = {};
+    for (const k in attrs) {
+        if (hasOwnProp(attrs, k)) {
+            const lk = k.toLowerCase();
+            if (written && hasOwnProp(written, lk)) {
+                continue;
+            }
+            if (!existing || (!base && ei === undefined)) {
+                out[k] = attrs[k];
+                continue;
+            }
+            const ex = findKeyInObject(existing, k);
+            const cur = ex && existing[ex];
+            const bv = base && base[lk];
+            if (
+                ei !== undefined
+                    ? !ex || (bv && ex === bv[2] && cur === bv[0] && ei > bv[1])
+                    : hasOwnProp(base!, lk)
+                    ? ex && (cur === bv || (Array.isArray(cur) && JSON.stringify(cur) === JSON.stringify(bv)))
+                    : !ex
+            ) {
+                out[k] = attrs[k];
+            }
+        }
+    }
+    return out;
+}
+
+function clearQ(m: RoktManager): void {
+    if (m._qt !== undefined) {
+        clearTimeout(m._qt);
+    }
+    m._qt = m._q = undefined;
+}
+
+function pushQ<T>(a: T[], v: T): void {
+    if (a.length >= 10) {
+        a.shift();
+    }
+    a.push(v);
+}
+
+function snapAttrs(
+    u: AttributeTargetUser | null | undefined,
+    attrs: Dictionary<RoktAttributeValueType>,
+    out?: Dictionary<RoktAttributeValueType>
+): Dictionary<RoktAttributeValueType> | undefined {
+    const ex = getAttrs(u);
+    if (!ex && !out) {
+        return undefined;
+    }
+    const t = out || {};
+    for (const k in attrs) {
+        if (hasOwnProp(attrs, k) && (!out || (k && isValidAttributeValue(attrs[k])))) {
+            const ek = ex && findKeyInObject(ex, k);
+            if (ek || !ex) {
+                t[k.toLowerCase()] = ek ? ex[ek] : attrs[k];
+            }
+        }
+    }
+    return t;
+}
+
+function rebaseQ(
+    rem: IInFlightReplayEntry[] | undefined,
+    wrote?: Dictionary<RoktAttributeValueType>,
+    resIds?: UserIdentities,
+    sentIds?: UserIdentities,
+    skip?: IInFlightReplayEntry[] | null
+): void {
+    if (!rem) {
+        return;
+    }
+    for (let j = 0; j < rem.length; j++) {
+        const e = rem[j];
+        if (skip && skip.indexOf(e) !== -1) {
+            if (wrote) {
+                Object.assign((e.w = e.w || Object.create(null)), wrote);
+            }
+            continue;
+        }
+        if (sentIds && resIds) {
+            for (const k in sentIds) {
+                if (hasOwnProp(sentIds, k) && resIds[k] === sentIds[k]) {
+                    e.b[k] = resIds[k];
+                }
+            }
+        }
+        if (e.s && wrote) {
+            Object.assign(e.s, wrote);
+        }
+    }
+}
+
+function warnAttrSkip(log: SDKLoggerApi | undefined, reason?: string): void {
     if (log) {
-        log.warning('selectPlacements attributes were not set because ' + reason);
+        log.warning('selectPlacements attributes were not set because ' + (reason || 'the user changed.'));
     }
 }
 
@@ -241,24 +351,58 @@ function idSet(
     manager: RoktManager,
     curIds: UserIdentities,
     newIds: UserIdentities,
-    entries: Array<[Dictionary<RoktAttributeValueType>, UserIdentities, Dictionary<RoktAttributeValueType>?]>,
-    startupMpid?: string
+    entries: Array<
+        [
+            Dictionary<RoktAttributeValueType>,
+            UserIdentities,
+            Dictionary<RoktAttributeValueType>?,
+            Dictionary<RoktAttributeValueType>?,
+            Dictionary<unknown>?,
+        ]
+    >,
+    startupMpid?: string,
+    rebase?: IInFlightReplayEntry[] | true
 ): void {
     const idSvc = manager['identityService'];
     const log = manager['logger'];
     const apply = (user: AttributeTargetUser | null | undefined) => {
-        const resMpid = user && (user as IMParticleUser).getMPID ? (user as IMParticleUser).getMPID() : '';
-        const diffProfile = startupMpid && resMpid && resMpid !== startupMpid;
+        let qw: Dictionary<unknown> | undefined;
+        if (rebase && manager._qi === newIds) {
+            qw = manager._qw;
+            manager._qi = manager._qw = undefined;
+        }
+        const rm = getMpid(user);
+        const diff = !!(startupMpid && rm && rm !== startupMpid);
+        const ex = diff ? null : getAttrs(user);
+        let wrote: Dictionary<RoktAttributeValueType> | undefined;
         for (let i = 0; i < entries.length; i++) {
-            const attrs = diffProfile && entries[i][2] ? entries[i][2]! : entries[i][0];
-            if (!isEmpty(attrs)) {
-                manager['setUserAttributes'](user, attrs, entries[i][1]);
+            const e = entries[i];
+            const sup = diff
+                ? undefined
+                : e[4] && qw
+                ? Object.assign(Object.create(null), e[4], qw)
+                : e[4] || qw;
+            const attrs = freshAttrs(ex, diff && e[2] ? e[2]! : e[0], e[3], sup);
+            if (!isEmpty(attrs) && manager['setUserAttributes'](user, attrs, e[1]) && !diff) {
+                wrote = snapAttrs(user, attrs, wrote || {});
+            }
+        }
+        if (rebase) {
+            if (!diff) {
+                rebaseQ(manager._q, wrote, getUserIds(user), newIds, rebase === true ? null : rebase);
+            }
+            if (rebase === true && !idInFlight(manager)) {
+                drainQ(manager, 2);
             }
         }
     };
+    if (rebase) {
+        manager._qi = newIds;
+        manager._qw = undefined;
+    }
     try {
         idSvc.identify(
-            { userIdentities: { ...curIds, ...newIds } },
+            { userIdentities: Object.assign({}, curIds, newIds) },
             (res) => {
                 const code = Number(res && res.httpCode);
                 if (code && (code >= 400 || code < 0) && log) {
@@ -291,11 +435,11 @@ function drainWait(manager: RoktManager, deferId?: boolean, isLogout?: boolean):
         clearFirstMPIDWait(manager);
         return;
     }
-    const mpid = user && user.getMPID ? user.getMPID() : '';
-    const loggedIn = !!(user && user.isLoggedIn && user.isLoggedIn());
+    const mpid = getMpid(user);
+    const loggedIn = isLoggedIn(user);
     const first = deferId && (w.u === undefined || (!w.u && !loggedIn));
     if (!idSvc || (!first && (mpid !== w.u || loggedIn !== w.l))) {
-        warnAttrSkip(manager['logger'], 'the user changed.');
+        warnAttrSkip(manager['logger']);
         clearFirstMPIDWait(manager);
         return;
     }
@@ -312,7 +456,7 @@ function drainWait(manager: RoktManager, deferId?: boolean, isLogout?: boolean):
         manager['currentUser'] = user;
     }
     const curIds = getUserIds(user);
-    const existing = user && user.getAllUserAttributes ? user.getAllUserAttributes() : null;
+    const existing = getAttrs(user);
     const merged: UserIdentities = {};
     const out: Array<[Dictionary<RoktAttributeValueType>, UserIdentities, (number | Dictionary<RoktAttributeValueType>)?]> = [];
     let nextWrote: Dictionary<[RoktAttributeValueType, number, string]> | undefined;
@@ -323,7 +467,7 @@ function drainWait(manager: RoktManager, deferId?: boolean, isLogout?: boolean):
         const entryIdx = entry[2];
         let needId = false;
         for (const k in ids) {
-            if (hasOwnProp(ids, k) && manager['hasIdentityChanged'](curIds[k], ids[k])) {
+            if (hasOwnProp(ids, k) && idChanged(curIds[k], ids[k])) {
                 merged[k] = ids[k];
                 needId = true;
             }
@@ -332,25 +476,7 @@ function drainWait(manager: RoktManager, deferId?: boolean, isLogout?: boolean):
             out.push([attrs, ids, i]);
             continue;
         }
-        let fresh: Dictionary<RoktAttributeValueType> = attrs;
-        if (existing) {
-            fresh = {};
-            for (const k in attrs) {
-                if (hasOwnProp(attrs, k)) {
-                    const exKey = findKeyInObject(existing, k);
-                    const prev = wrote && wrote[k.toLowerCase()];
-                    if (
-                        !exKey ||
-                        (prev &&
-                            exKey === prev[2] &&
-                            existing[exKey] === prev[0] &&
-                            (entryIdx === undefined || entryIdx > prev[1]))
-                    ) {
-                        fresh[k] = attrs[k];
-                    }
-                }
-            }
-        }
+        const fresh = freshAttrs(existing, attrs, wrote, undefined, entryIdx === undefined ? 1 / 0 : entryIdx);
         if (needId) {
             if (!isEmpty(attrs)) {
                 out.push([fresh, ids, attrs]);
@@ -382,6 +508,70 @@ function drainWait(manager: RoktManager, deferId?: boolean, isLogout?: boolean):
             out as Array<[Dictionary<RoktAttributeValueType>, UserIdentities, Dictionary<RoktAttributeValueType>?]>,
             mpid
         );
+    }
+}
+
+function drainQ(m: RoktManager, mode?: 1 | 2, isLogout?: boolean): void {
+    const q = m._q;
+    if (!q || !q.length) {
+        return clearQ(m);
+    }
+    if (mode !== 1 && !m.isReady()) {
+        return;
+    }
+    if (mode === 2) {
+        if (m._qt === undefined) {
+            m._qt = setTimeout(() => {
+                m._qt = undefined;
+                drainQ(m);
+            }, 0);
+        }
+        return;
+    }
+    const idSvc = isLogout ? null : m['identityService'];
+    while (q.length) {
+        if (mode !== 1 && idInFlight(m)) {
+            return;
+        }
+        if (m._isOptedOut()) {
+            return clearQ(m);
+        }
+        const u = idSvc ? idSvc.getCurrentUser() : null;
+        const cm = getMpid(u);
+        const e = mode === 1 ? q[0] : q.shift()!;
+        if (!idSvc || cm !== e.u || isLoggedIn(u) !== e.l) {
+            warnAttrSkip(m['logger']);
+            return clearQ(m);
+        }
+        if (mode === 1) {
+            return;
+        }
+        if (!q.length) {
+            clearQ(m);
+        }
+        const curIds = getUserIds(u);
+        let send: UserIdentities | null = {};
+        for (const k in e.i) {
+            if (hasOwnProp(e.i, k) && idChanged(curIds[k], e.i[k])) {
+                if (curIds[k] !== e.b[k]) {
+                    send = null;
+                    break;
+                }
+                send[k] = e.i[k];
+            }
+        }
+        if (!send) {
+            warnAttrSkip(m['logger']);
+            continue;
+        }
+        if (!isEmpty(send)) {
+            idSet(m, curIds, send, [[e.a, e.i, undefined, e.s, e.w]], cm, true);
+            return;
+        }
+        const attrs = freshAttrs(e.s && getAttrs(u), e.a, e.s, e.w);
+        if (!isEmpty(attrs) && m['setUserAttributes'](u, attrs, e.i)) {
+            rebaseQ(m._q, snapAttrs(u, attrs, {}));
+        }
     }
 }
 
@@ -606,14 +796,12 @@ function stopRouteWatch(mgr: RoktManager): void {
 }
 
 const noop = (): void => {};
-const emptySubscription = { unsubscribe: noop };
-const emptyObservable = { subscribe: () => emptySubscription };
 
 function createEmptyRoktSelection(): IRoktSelection {
     return {
         close: noop,
         getPlacements: () => Promise.resolve([]),
-        on: () => emptyObservable,
+        on: () => ({ subscribe: () => ({ unsubscribe: noop }) }),
         context: { sessionId: Promise.resolve('') },
     } as IRoktSelection;
 }
@@ -645,6 +833,9 @@ function notifyKit(
 
 function dropQueuedPlacements(mgr: RoktManager, keepPending?: boolean): void {
     clearFirstMPIDWait(mgr, keepPending);
+    if (!keepPending) {
+        clearQ(mgr);
+    }
     const queue = mgr['messageQueue'];
     queue.forEach((msg, id) => {
         if (msg.methodName === 'selectPlacements') {
@@ -681,13 +872,13 @@ function revokeIfDisallowed(
 }
 
 export default class RoktManager {
-    public kit: IRoktKit = null;
-    public filters: RoktKitFilterSettings = {};
-    private currentUser: IMParticleUser | null = null;
+    public kit: IRoktKit;
+    public filters: RoktKitFilterSettings;
+    private currentUser: IMParticleUser | null;
     private createFilteredUser?: (mpid: MPID) => IMParticleUser;
-    private messageQueue: Map<string, IRoktMessage> = new Map();
-    private sandbox: boolean | null = null;
-    private placementAttributesMapping: Dictionary<string>[] = [];
+    private messageQueue: Map<string, IRoktMessage>;
+    private sandbox: boolean | null;
+    private placementAttributesMapping: Dictionary<string>[];
     private identityService: SDKIdentityApi;
     private store: IStore;
     private launcherOptions?: IRoktLauncherOptions;
@@ -695,6 +886,14 @@ export default class RoktManager {
     private cookieConsentManager?: ICookieConsentManager;
     /** @internal */
     _w?: IRoktFirstMPIDWait;
+    /** @internal */
+    _q?: IInFlightReplayEntry[];
+    /** @internal */
+    _qt?: ReturnType<typeof setTimeout>;
+    /** @internal */
+    _qi?: UserIdentities;
+    /** @internal */
+    _qw?: Dictionary<unknown>;
     private logger: SDKLoggerApi;
     private errorReporter: IErrorReportingService;
     private loggingService: ILoggingService;
@@ -702,17 +901,17 @@ export default class RoktManager {
     private mappedEmailShaIdentityType?: string | null;
     private captureTiming?: (metricsName: string) => void;
     private integrationCapture?: IntegrationCapture;
-    private onReadyCallback: (() => void) | null = null;
-    private initialized: boolean = false;
-    private isShoppableAdsLoaded: boolean = false;
-    private stopRouteChangeWatch: (() => void) | null = null;
+    private onReadyCallback: (() => void) | null;
+    private initialized: boolean;
+    private isShoppableAdsLoaded: boolean;
+    private stopRouteChangeWatch: (() => void) | null;
     // Checkout intent raised before the kit attached: latest per kind.
-    private pendingCheckoutIntents: Array<{ signal: ICheckoutIntentSignal; pathname: string }> = [];
+    private pendingCheckoutIntents: Array<{ signal: ICheckoutIntentSignal; pathname: string }>;
     // Off until SDK init finds the Rokt connection receives auto button clicks.
-    private autoButtonClicksForwarded = false;
+    private autoButtonClicksForwarded: boolean;
     // Off until SDK init finds the Rokt connection receives auto link clicks, or
     // link tracking is off. Only link clicks lose their intent without it.
-    private autoLinkClicksForwarded = false;
+    private autoLinkClicksForwarded: boolean;
     /** @internal */
     private _s: {
         initGeneration: number;
@@ -720,11 +919,19 @@ export default class RoktManager {
         s?: IStore;
         d?: boolean;
         a?: boolean;
-    } = { initGeneration: 0 };
+    };
 
     // Keys this manager's route subscription, so a re-executed bundle's manager replaces
     // it while a second named instance keeps its own.
-    constructor(private readonly instanceName?: string) {}
+    constructor(private readonly instanceName?: string) {
+        this.kit = this.currentUser = this.sandbox = this.onReadyCallback = this.stopRouteChangeWatch = null;
+        this.filters = {};
+        this.messageQueue = new Map();
+        this.placementAttributesMapping = [];
+        this.pendingCheckoutIntents = [];
+        this.initialized = this.isShoppableAdsLoaded = this.autoButtonClicksForwarded = this.autoLinkClicksForwarded = false;
+        this._s = { initGeneration: 0 };
+    }
 
     /** @internal */
     public _isOptedOut(): boolean {
@@ -756,15 +963,15 @@ export default class RoktManager {
 
     /** @internal */
     public _detach(): void {
-        this._s.initGeneration += 1;
-        this._s.c = null;
-        this._s.d = true;
-        this._s.a = undefined;
+        const s = this._s;
+        s.initGeneration += 1;
+        s.c = null;
+        s.d = true;
+        s.a = undefined;
         dropQueuedPlacements(this);
         const prevKit = this.kit;
         this.kit = null;
-        this.initialized = false;
-        this.isShoppableAdsLoaded = false;
+        this.initialized = this.isShoppableAdsLoaded = false;
         stopRouteWatch(this);
         notifyKit(prevKit, 'onDetach', this.logger);
     }
@@ -811,7 +1018,7 @@ export default class RoktManager {
     /** @internal Bind core privacy before persistence, independently of kit init. */
     public _bindCookieConsentManager(
         manager: ICookieConsentManager,
-        readyQueue: any[] = [],
+        readyQueue?: any[],
         store?: IStore
     ): void {
         this.cookieConsentManager = manager;
@@ -821,8 +1028,8 @@ export default class RoktManager {
         // Calls queued before load take effect before the initial identify and
         // cookie sync, not when the rest of the ready queue drains.
         if (
-            !this.instanceName ||
-            this.instanceName === DEFAULT_INSTANCE
+            readyQueue &&
+            (!this.instanceName || this.instanceName === DEFAULT_INSTANCE)
         ) {
             for (let i = 0; i < readyQueue.length; i++) {
                 const item = readyQueue[i];
@@ -870,8 +1077,8 @@ export default class RoktManager {
         integrationCapture?: IntegrationCapture,
         createFilteredUser?: (mpid: MPID) => IMParticleUser,
     ): void {
-        const { userAttributeFilters, settings } = roktConfig || {};
-        const { placementAttributesMapping, hashedEmailUserIdentityType } = settings || {};
+        const settings = roktConfig && roktConfig.settings;
+        const hashedEmailUserIdentityType = settings && settings.hashedEmailUserIdentityType;
         this.mappedEmailShaIdentityType = hashedEmailUserIdentityType
             ? hashedEmailUserIdentityType.toLowerCase()
             : null;
@@ -884,38 +1091,40 @@ export default class RoktManager {
         this.captureTiming = captureTiming;
         this.integrationCapture = integrationCapture;
         this.createFilteredUser = createFilteredUser;
-        this._s.initGeneration += 1;
-        this._s.s = store;
-        this._s.d = false;
-        this._s.c = (roktConfig && (roktConfig.filteringConsentRuleValues as IConsentRules)) || null;
-        this._s.a = undefined;
+        const s = this._s;
+        s.initGeneration += 1;
+        s.s = store;
+        s.d = false;
+        s.c = (roktConfig && (roktConfig.filteringConsentRuleValues as IConsentRules)) || null;
+        s.a = undefined;
+        let kit = this.kit;
         if (
-            this.kit &&
+            kit &&
             settings &&
             settings.accountId &&
-            this.kit.settings &&
-            this.kit.settings.accountId &&
-            this.kit.settings.accountId !== settings.accountId
+            kit.settings &&
+            kit.settings.accountId &&
+            kit.settings.accountId !== settings.accountId
         ) {
-            const prevKit = this.kit;
             this.kit = null;
             this.isShoppableAdsLoaded = false;
-            notifyKit(prevKit, 'onDetach', this.logger);
+            notifyKit(kit, 'onDetach', logger);
+            kit = null;
         }
         if (this._isOptedOut()) {
             dropQueuedPlacements(this);
-        } else if (this.kit) {
+        } else if (kit) {
             revokeIfDisallowed(this, true);
         } else {
             revokeIfDisallowed(this, false, undefined, true);
         }
 
-        if (this.captureTiming) {
-            this.captureTiming(PerformanceMarkType.JointSdkRoktKitInit);
+        if (captureTiming) {
+            captureTiming(PerformanceMarkType.JointSdkRoktKitInit);
         }
 
         this.filters = {
-            userAttributeFilters,
+            userAttributeFilters: roktConfig && roktConfig.userAttributeFilters,
             filterUserAttributes: KitFilterHelper.filterUserAttributes,
             filteredUser: filteredUser,
         };
@@ -931,9 +1140,11 @@ export default class RoktManager {
         }
 
         try {
-            this.placementAttributesMapping = parseSettingsString(placementAttributesMapping);
+            this.placementAttributesMapping = parseSettingsString(
+                settings && settings.placementAttributesMapping
+            );
         } catch (error) {
-            this.logger.error('Error parsing placement attributes mapping from config: ' + error);
+            logger.error('Error parsing placement attributes mapping from config: ' + error);
         }
 
         // This is the global setting for sandbox mode
@@ -947,7 +1158,7 @@ export default class RoktManager {
         const launcherOptions = normalizeRoktLauncherOptions(
             options && options.launcherOptions
         );
-        this.launcherOptions = { sandbox, ...launcherOptions };
+        this.launcherOptions = Object.assign({ sandbox }, launcherOptions);
 
         if (options && options.domain) {
             this.domain = options.domain;
@@ -1008,7 +1219,7 @@ export default class RoktManager {
             stopRouteWatch(this);
         } else if (!this.stopRouteChangeWatch) {
             this.stopRouteChangeWatch = subscribeToRouteChange(
-                `rokt:${this.instanceName}`,
+                'rokt:' + this.instanceName,
                 () => this.notifyRouteChange()
             );
         }
@@ -1084,9 +1295,18 @@ export default class RoktManager {
     // suppressed, link clicks are forwarded or the attached kit handles per-link
     // withholding, and the browser exposes the composed path the detector reads.
     public isCheckoutIntentLive(): boolean {
+        const kit = this.kit as
+            | (IRoktKit & {
+                  supportsLinkIntentWithholding?: boolean;
+                  isLinkIntentWithheld?: unknown;
+              })
+            | null;
         return (
             !this.isCheckoutIntentSuppressed() &&
-            (this.autoLinkClicksForwarded || kitSupportsLinkIntentWithholding(this.kit)) &&
+            (this.autoLinkClicksForwarded ||
+                (!!kit &&
+                    (kit.supportsLinkIntentWithholding === true ||
+                        isFunction(kit.isLinkIntentWithheld)))) &&
             typeof Event !== 'undefined' &&
             isFunction(Event.prototype.composedPath)
         );
@@ -1094,13 +1314,14 @@ export default class RoktManager {
 
     // Reads `this.kit` at call time; before a kit attaches the signal is buffered
     // with the path it was raised on.
-    public notifyCheckoutIntent(signal: ICheckoutIntentSignal, pathname: string = window.location.pathname): void {
+    public notifyCheckoutIntent(signal: ICheckoutIntentSignal, pathname?: string): void {
         if (this.isCheckoutIntentSuppressed()) {
             return;
         }
 
         const kit = this.kit;
         if (!kit) {
+            const path = pathname === undefined ? window.location.pathname : pathname;
             // One per kind, with an add-to-cart click kept apart from a
             // click that opens the cart.
             this.pendingCheckoutIntents = this.pendingCheckoutIntents
@@ -1109,7 +1330,7 @@ export default class RoktManager {
                         pending.signal.kind !== signal.kind ||
                         !!pending.signal.adds !== !!signal.adds
                 )
-                .concat({ signal, pathname })
+                .concat({ signal, pathname: path })
                 .slice(-CHECKOUT_INTENT_BUFFER_LIMIT);
             return;
         }
@@ -1146,14 +1367,16 @@ export default class RoktManager {
 
         const now = Date.now();
         const pathname = window.location.pathname;
-        pending
+        const list = pending
             .filter(
-                ({ signal, pathname: signalPathname }) =>
-                    now - signal.t < CHECKOUT_INTENT_MAX_AGE_MS &&
-                    signalPathname === pathname
+                p =>
+                    now - p.signal.t < CHECKOUT_INTENT_MAX_AGE_MS &&
+                    p.pathname === pathname
             )
-            .sort((a, b) => a.signal.t - b.signal.t)
-            .forEach(({ signal }) => this.notifyCheckoutIntent(signal));
+            .sort((a, b) => a.signal.t - b.signal.t);
+        for (let i = 0; i < list.length; i++) {
+            this.notifyCheckoutIntent(list[i].signal);
+        }
     }
 
     // The Rokt kit reads this to tell core's page views, whose title and utm
@@ -1185,7 +1408,8 @@ export default class RoktManager {
             }
 
             const ready = this.isReady();
-            if (this._isOptedOut() || (!ready && this._s.d)) {
+            const s = this._s;
+            if (this._isOptedOut() || (!ready && s.d)) {
                 return Promise.resolve(createEmptyRoktSelection());
             }
 
@@ -1193,14 +1417,13 @@ export default class RoktManager {
             // before then carries none, so only a user with no MPID waits for an identity request,
             // bounded by FIRST_MPID_WAIT_TIMEOUT_MS so a stalled identify cannot hang placements.
             const store = this.store;
-            const identityInFlight = !!(store && store.identityCallInFlight);
+            const idSvc = this.identityService;
+            const identityInFlight = idInFlight(this);
             const w = this._w;
-            let currentUser: IMParticleUser | null;
+            const curUser = ready ? idSvc.getCurrentUser() : null;
+            const curMpid = getMpid(curUser);
             const awaitingFirstMPID =
-                ready &&
-                identityInFlight &&
-                !(w && w.o) &&
-                !((currentUser = this.identityService.getCurrentUser()) && currentUser.getMPID());
+                ready && identityInFlight && !(w && w.o) && !curMpid;
             if (!ready || awaitingFirstMPID) {
                 if (awaitingFirstMPID && !(w && w.t)) {
                     const next: IRoktFirstMPIDWait = (this._w = w || {});
@@ -1222,17 +1445,18 @@ export default class RoktManager {
                 });
             }
 
-            const { attributes } = options;
+            const attributes = options.attributes;
             const sandboxValue = (attributes && attributes.sandbox) || null;
-            const mappedAttributes = this.mapPlacementAttributes(attributes, this.placementAttributesMapping);
+            const mapping = this.placementAttributesMapping;
+            const mappedAttributes = this.mapPlacementAttributes(attributes, mapping);
             const log = this.logger;
             if (log && log.isVerbose()) {
                 const isDev = !!(store && store.SDKConfig && store.SDKConfig.isDevelopmentMode);
                 const attributesToLog = obfuscateDevData(attributes, isDev);
-                log.verbose(`mParticle.Rokt selectPlacements called with attributes:\n${JSON.stringify(attributesToLog, null, 2)}`);
+                log.verbose('mParticle.Rokt selectPlacements called with attributes:\n' + JSON.stringify(attributesToLog, null, 2));
             }
 
-            const curUser = (this.currentUser = this.identityService.getCurrentUser());
+            this.currentUser = curUser;
             const currentUserIdentities = getUserIds(curUser);
 
             const currentEmail = currentUserIdentities.email;
@@ -1254,11 +1478,19 @@ export default class RoktManager {
                     undefined;
             }
 
-            const emailChanged = this.hasIdentityChanged(currentEmail, newEmail);
-            const hashedEmailChanged = this.hasIdentityChanged(currentHashedEmail, newHashedEmail);
+            const emailChanged = idChanged(currentEmail, newEmail);
+            const hashedEmailChanged = idChanged(currentHashedEmail, newHashedEmail);
 
             const reportMismatch = (prefix: string, cur: string, passed: string) => {
-                const msg = `${prefix} mismatch detected. Current ${cur} differs from ${passed} passed to selectPlacements call. Proceeding to call identify with ${passed} from selectPlacements call. Please verify your implementation.`;
+                const msg =
+                    prefix +
+                    ' mismatch detected. Current ' +
+                    cur +
+                    ' differs from ' +
+                    passed +
+                    ' passed to selectPlacements call. Proceeding to call identify with ' +
+                    passed +
+                    ' from selectPlacements call. Please verify your implementation.';
                 if (log) {
                     log.warning(msg);
                 }
@@ -1271,7 +1503,7 @@ export default class RoktManager {
                 }
             };
 
-            const newIdentities: UserIdentities = {};
+            let newIdentities: UserIdentities | null = {};
             if (emailChanged) {
                 newIdentities.email = newEmail;
                 if (newEmail) {
@@ -1284,95 +1516,154 @@ export default class RoktManager {
                 reportMismatch('emailsha256', 'mParticle hashedEmail', 'hashedEmail');
             }
             
-            const userAttributes = this.toUserAttributes(attributes, this.placementAttributesMapping);
+            const userAttributes = this.toUserAttributes(attributes, mapping);
 
+            const noIds = !emailChanged && !hashedEmailChanged;
+            const q = this._q;
             if (!curUser && identityInFlight && w && w.o) {
-                if (!isEmpty(userAttributes) || !isEmpty(newIdentities)) {
-                    const p = (w.p = w.p || []);
-                    if (p.length >= 10) {
-                        p.shift();
-                    }
-                    p.push([userAttributes, newIdentities]);
+                if (!isEmpty(userAttributes) || !noIds) {
+                    pushQ((w.p = w.p || []), [userAttributes, newIdentities]);
                 }
-            } else if (isEmpty(newIdentities)) {
-                this.setUserAttributes(curUser, userAttributes);
             } else {
-                idSet(this, currentUserIdentities, newIdentities, [
-                    [userAttributes, newIdentities],
-                ]);
+                const written = noIds && this.setUserAttributes(curUser, userAttributes);
+                const qi = this._qi;
+                const wkMap =
+                    written && (q || qi)
+                        ? snapAttrs(null, userAttributes, Object.create(null))
+                        : undefined;
+                const rE = !emailChanged && newEmail;
+                const rH = !hashedEmailChanged && newHashedEmail;
+                const bad = (ids?: UserIdentities) =>
+                    ids &&
+                    ((rE && ids.email && ids.email !== rE) ||
+                        (rH && ids[shaType] && ids[shaType] !== rH));
+                if (q) {
+                    for (let i = q.length - 1; i >= 0; i--) {
+                        const qe = q[i];
+                        if (bad(qe.i)) {
+                            q.splice(i, 1);
+                        } else if (wkMap) {
+                            Object.assign((qe.w = qe.w || Object.create(null)), wkMap);
+                        }
+                    }
+                    if (!q.length) {
+                        clearQ(this);
+                    }
+                }
+                if (wkMap && qi) {
+                    Object.assign((this._qw = this._qw || Object.create(null)), wkMap);
+                }
+                if (!curUser || !identityInFlight) {
+                    if (!noIds) {
+                        idSet(
+                            this,
+                            currentUserIdentities,
+                            newIdentities,
+                            [[userAttributes, newIdentities]],
+                            curMpid,
+                            q ? q.slice() : []
+                        );
+                    }
+                } else if (!noIds || bad(qi)) {
+                    if (newEmail) {
+                        newIdentities.email = newEmail;
+                    }
+                    if (newHashedEmail) {
+                        newIdentities[shaType] = newHashedEmail;
+                    }
+                    if (noIds) {
+                        for (const k in qi) {
+                            if (hasOwnProp(qi, k) && !newIdentities[k]) {
+                                if (!currentUserIdentities[k]) {
+                                    newIdentities = null;
+                                    break;
+                                }
+                                newIdentities[k] = currentUserIdentities[k];
+                            }
+                        }
+                    }
+                    if (newIdentities) {
+                        pushQ((this._q = this._q || []), {
+                            a: userAttributes,
+                            i: newIdentities,
+                            u: curMpid,
+                            l: isLoggedIn(curUser),
+                            b: Object.assign({}, currentUserIdentities),
+                            s: snapAttrs(curUser, userAttributes),
+                        });
+                    } else if (log) {
+                        log.warning(
+                            'selectPlacements could not reaffirm identity while an in-flight identify sets a companion identity.'
+                        );
+                    }
+                }
             }
 
             // The identify above needs every identity, so currentUserIdentities stays unfiltered.
             // Without createFilteredUser the connection's filters cannot be applied, so no identity is added.
+            const u2 = this.currentUser;
             const roktUser =
-                this.currentUser && this.createFilteredUser
-                    ? this.createFilteredUser(this.currentUser.getMPID())
+                u2 && this.createFilteredUser
+                    ? this.createFilteredUser(u2.getMPID())
                     : null;
             const roktUserIdentities = getUserIds(roktUser);
 
-            const timeOnSite = store && store.getTimeOnSite ? store.getTimeOnSite() : undefined;
-            const totalTimeOnSite = store && store.getTotalTimeOnSite ? store.getTotalTimeOnSite() : undefined;
+            const timeOnSite = store && store.getTimeOnSite && store.getTimeOnSite();
+            const totalTimeOnSite = store && store.getTotalTimeOnSite && store.getTotalTimeOnSite();
 
-            const enrichedAttributes: RoktAttributes = { ...mappedAttributes };
             if (sandboxValue !== null) {
-                enrichedAttributes.sandbox = sandboxValue;
+                mappedAttributes.sandbox = sandboxValue;
             }
             if (timeOnSite) {
-                enrichedAttributes.active_time_on_site_ms = timeOnSite;
+                mappedAttributes.active_time_on_site_ms = timeOnSite;
             }
             if (totalTimeOnSite) {
-                enrichedAttributes.total_time_on_site_ms = totalTimeOnSite;
+                mappedAttributes.total_time_on_site_ms = totalTimeOnSite;
             }
 
-            // Propagate email from current user identities if not already in attributes
-            if (!enrichedAttributes.email) {
-                if (roktUserIdentities.email) {
-                    enrichedAttributes.email = roktUserIdentities.email;
-                } else if (currentUserIdentities.email) {
-                    this.logFilteredIdentity('email');
+            const addId = (attr: string, idKey: string) => {
+                if (roktUserIdentities[idKey]) {
+                    mappedAttributes[attr] = roktUserIdentities[idKey];
+                } else if (currentUserIdentities[idKey]) {
+                    this.logFilteredIdentity(idKey);
                 }
+            };
+            if (!mappedAttributes.email) {
+                addId('email', 'email');
             }
-
-            // Propagate emailsha256 from current user identities if not already in attributes
             if (
                 isValidHashedEmailIdentityType &&
-                !enrichedAttributes.emailsha256 &&
-                !enrichedAttributes[shaType]
+                !mappedAttributes.emailsha256 &&
+                !mappedAttributes[shaType]
             ) {
-                const hashedEmail = roktUserIdentities[shaType];
-                if (hashedEmail) {
-                    enrichedAttributes.emailsha256 = hashedEmail;
-                } else if (currentUserIdentities[shaType]) {
-                    this.logFilteredIdentity(shaType);
-                }
+                addId('emailsha256', shaType);
             }
 
-            if (!enrichedAttributes[PASSBACK_CONVERSION_TRACKING_ID] && this.integrationCapture) {
-                this.integrationCapture.capture();
-                const capturedAttrs = this.integrationCapture.getClickIdsAsIntegrationAttributes();
+            const ic = this.integrationCapture;
+            if (!mappedAttributes[PASSBACK_CONVERSION_TRACKING_ID] && ic) {
+                ic.capture();
+                const capturedAttrs = ic.getClickIdsAsIntegrationAttributes();
                 const roktAttrs = capturedAttrs && capturedAttrs[PARTNER_MODULE_IDS.Rokt];
                 const passbackId = roktAttrs && roktAttrs[PASSBACK_CONVERSION_TRACKING_ID];
                 if (passbackId) {
-                    enrichedAttributes[PASSBACK_CONVERSION_TRACKING_ID] = passbackId;
+                    mappedAttributes[PASSBACK_CONVERSION_TRACKING_ID] = passbackId;
                 }
             }
 
             this.filters.filteredUser = roktUser || this.filters.filteredUser || null;
 
-            const enrichedOptions = {
-                ...options,
-                attributes: enrichedAttributes,
-            };
+            const enrichedOptions = Object.assign({}, options, {
+                attributes: mappedAttributes,
+            });
 
             if (this._isOptedOut()) {
                 return Promise.resolve(createEmptyRoktSelection());
             }
-            const consentAllowed = isEnabledForUserConsent(this._s.c, this.identityService.getCurrentUser());
-            if (!consentAllowed) {
+            if (!isEnabledForUserConsent(s.c, idSvc.getCurrentUser())) {
                 revokeIfDisallowed(this, true, undefined, true);
                 return Promise.resolve(createEmptyRoktSelection());
             }
-            this._s.a = true;
+            s.a = true;
 
             return Promise.resolve(this.kit.selectPlacements(enrichedOptions));
         } catch (error) {
@@ -1383,7 +1674,9 @@ export default class RoktManager {
     private logFilteredIdentity(identityType: string): void {
         if (this.logger) {
             this.logger.verbose(
-                `mParticle.Rokt selectPlacements did not add the ${identityType} user identity to the attributes because the Rokt connection does not allow it`
+                'mParticle.Rokt selectPlacements did not add the ' +
+                    identityType +
+                    ' user identity to the attributes because the Rokt connection does not allow it'
             );
         }
     }
@@ -1400,7 +1693,7 @@ export default class RoktManager {
     public hashAttributes(attributes: RoktAttributes): Promise<RoktAttributes> {
         const onErr = (error: unknown): RoktAttributes => {
             this.logger.error(
-                `Failed to hashAttributes, returning an empty object: ${getErrorMessage(error)}`
+                'Failed to hashAttributes, returning an empty object: ' + getErrorMessage(error)
             );
             return {};
         };
@@ -1427,7 +1720,7 @@ export default class RoktManager {
                     const key = keys[i];
                     hashedAttributes[key] = values[i];
                     if (hashes[i]) {
-                        hashedAttributes[`${key}sha256`] = hashes[i];
+                        hashedAttributes[key + 'sha256'] = hashes[i];
                     }
                 }
                 return hashedAttributes;
@@ -1495,7 +1788,7 @@ export default class RoktManager {
         } else {
             const onErr = (error: unknown) => {
                 if (log) {
-                    log.error(`Failed to terminate the Rokt launcher: ${getErrorMessage(error)}`);
+                    log.error('Failed to terminate the Rokt launcher: ' + getErrorMessage(error));
                 }
             };
             try {
@@ -1517,15 +1810,16 @@ export default class RoktManager {
             this.kit.onShoppableAdsReady(callback);
         } catch (error) {
             this.logger.error(
-                `Failed to register onShoppableAdsReady callback: ${getErrorMessage(error)}`
+                'Failed to register onShoppableAdsReady callback: ' + getErrorMessage(error)
             );
         }
     }
 
     public flushOnShoppableAdsReadyMessageQueue(kit: IRoktKit): void {
         this.kit = kit;
+        const q = this.messageQueue;
 
-        this.messageQueue.forEach((message, key) => {
+        q.forEach((message, key) => {
             if (message.methodName === ON_SHOPPABLE_ADS_READY_METHOD) {
                 try {
                     kit.onShoppableAdsReady(message.payload as () => void);
@@ -1534,7 +1828,7 @@ export default class RoktManager {
                         this.logger.error('RoktManager: Error flushing onShoppableAdsReady: ' + e);
                     }
                 }
-                this.messageQueue.delete(key);
+                q.delete(key);
             }
         });
 
@@ -1549,7 +1843,7 @@ export default class RoktManager {
      * 
      */
     public hashSha256(attribute: RoktAttributeValueType): Promise<string | undefined | null> {
-        if (attribute === null || attribute === undefined) {
+        if (attribute == null) {
             try {
                 this.logger.warning('hashSha256 received null/undefined as input');
                 return Promise.resolve(attribute as null | undefined);
@@ -1559,7 +1853,7 @@ export default class RoktManager {
         }
         const onErr = (error: unknown): undefined => {
             this.logger.error(
-                `Failed to hashSha256, returning undefined: ${getErrorMessage(error)}`
+                'Failed to hashSha256, returning undefined: ' + getErrorMessage(error)
             );
             return undefined;
         };
@@ -1606,22 +1900,36 @@ export default class RoktManager {
 
         const kit = this.kit as IRoktKitProfileKeys | null;
         const olderKitCartAttribute = olderKitCartAttributes.get(this);
-        const isReadByKit = (name: string): boolean =>
-            isReadFromProfileByKit(kit, name, olderKitCartAttribute, this.logger);
+        const log = this.logger;
+        const isReadByKit = (name: string): boolean => {
+            try {
+                return kit
+                    ? isFunction(kit.isProfileKeptAttribute)
+                        ? (kit.isProfileKeptAttribute(name) as unknown) === true
+                        : name.toLowerCase() === olderKitCartAttribute
+                    : false;
+            } catch (error) {
+                if (log) {
+                    log.warning('RoktManager: isProfileKeptAttribute failed: ' + getErrorMessage(error));
+                }
+                return false;
+            }
+        };
 
         const filteredAttributes = {};
         for (const mappedKey in passedKeyByMappedKey) {
             const key = passedKeyByMappedKey[mappedKey];
-            const mappedIsSaved = !isNeverSavedToProfile(mappedKey) || isReadByKit(mappedKey);
-            const passedIsSaved =
-                key.toLowerCase() === mappedKey.toLowerCase() ||
-                !isNeverSavedToProfile(key) ||
-                (normalizeRoktAttributeKey(key) === CART_SOURCE_KEY && isReadByKit(mappedKey));
-            if (!mappedIsSaved || !passedIsSaved) {
-                continue;
+            const ml = mappedKey.toLowerCase();
+            const kl = key.toLowerCase();
+            if (
+                ((ml !== 'sandbox' && !isRoktPerCallAttribute(mappedKey)) || isReadByKit(mappedKey)) &&
+                (kl === ml ||
+                    (kl !== 'sandbox' && !isRoktPerCallAttribute(key)) ||
+                    (normalizeRoktAttributeKey(key) === CART_SOURCE_KEY && isReadByKit(mappedKey)))
+            ) {
+                const value = attributes[key];
+                filteredAttributes[mappedKey] = Array.isArray(value) ? JSON.stringify(value) : value;
             }
-            const value = attributes[key];
-            filteredAttributes[mappedKey] = Array.isArray(value) ? JSON.stringify(value) : value;
         }
 
         return filteredAttributes;
@@ -1659,11 +1967,13 @@ export default class RoktManager {
     }
 
     private hasContradictingIdentity(user: AttributeTargetUser, identities: UserIdentities): boolean {
-        const ids = getUserIds(user);
-        return Object.keys(identities).some(
-            (identityType) =>
-                !!ids[identityType] && ids[identityType] !== identities[identityType]
-        );
+        const cur = getUserIds(user);
+        for (const k in identities) {
+            if (hasOwnProp(identities, k) && cur[k] && cur[k] !== identities[k]) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private mapPlacementAttributes(attributes: RoktAttributes, placementAttributesMapping: Dictionary<string>[]): RoktAttributes {
@@ -1689,6 +1999,7 @@ export default class RoktManager {
             revokeIfDisallowed(this, true, undefined, true);
         }
         drainWait(this, true, isLogout);
+        drainQ(this, 1, isLogout);
         notifyKit(this.kit, 'onIdentityComplete', this.logger, isLogout);
         if (this.isReady()) {
             this.currentUser = this.identityService.getCurrentUser();
@@ -1700,37 +2011,45 @@ export default class RoktManager {
 
     public processMessageQueue(): void {
         revokeIfDisallowed(this, true, undefined, true);
-        if (!this.store || !this.store.identityCallInFlight) {
+        if (!idInFlight(this)) {
             drainWait(this);
+            drainQ(this, 2);
         }
 
-        if (!this.isReady() || this.messageQueue.size === 0) {
+        const mq = this.messageQueue;
+        if (!this.isReady() || mq.size === 0) {
             return;
         }
 
         const log = this.logger;
         if (log) {
-            log.verbose(`RoktManager: Processing ${this.messageQueue.size} queued messages`);
+            log.verbose('RoktManager: Processing ' + mq.size + ' queued messages');
         }
 
-        const messagesToProcess = Array.from(this.messageQueue.values());
-        
-        // Clear the queue immediately to prevent re-processing
-        this.messageQueue.clear();
-        
-        messagesToProcess.forEach((message) => {
-            if (!(message.methodName in this) || !isFunction(this[message.methodName])) {
-                if (log) {
-                    log.error(`RoktManager: Method ${message.methodName} not found`);
-                }
+        const messagesToProcess = Array.from(mq.values());
 
+        // Clear the queue immediately to prevent re-processing
+        mq.clear();
+
+        const store = this.store;
+        messagesToProcess.forEach((message) => {
+            const method = message.methodName;
+            if (!(method in this) || !isFunction(this[method])) {
+                if (log) {
+                    log.error('RoktManager: Method ' + method + ' not found');
+                }
                 return;
             }
 
             if (log && log.isVerbose()) {
-                const isDev = !!(this.store && this.store.SDKConfig && this.store.SDKConfig.isDevelopmentMode);
+                const isDev = !!(store && store.SDKConfig && store.SDKConfig.isDevelopmentMode);
                 const payloadToLog = obfuscateDevData(message.payload, isDev);
-                log.verbose(`RoktManager: Processing queued message: ${message.methodName} with payload: ${JSON.stringify(payloadToLog)}`);
+                log.verbose(
+                    'RoktManager: Processing queued message: ' +
+                        method +
+                        ' with payload: ' +
+                        JSON.stringify(payloadToLog)
+                );
             }
 
             // Capture resolve/reject functions before async processing
@@ -1740,7 +2059,10 @@ export default class RoktManager {
             const handleError = (error: unknown) => {
                 if (log) {
                     log.error(
-                        `RoktManager: Error processing message '${message.methodName}': ${getErrorMessage(error)}`
+                        "RoktManager: Error processing message '" +
+                            method +
+                            "': " +
+                            getErrorMessage(error)
                     );
                 }
                 if (reject) {
@@ -1749,7 +2071,7 @@ export default class RoktManager {
             };
 
             try {
-                const result = (this[message.methodName] as Function)(message.payload);
+                const result = (this[method] as Function)(message.payload);
                 // Handle both sync and async methods
                 Promise.resolve(result).then(resolve).catch(handleError);
             } catch (error) {
@@ -1764,7 +2086,7 @@ export default class RoktManager {
 
     private deferredCall<T>(methodName: string, payload: any): Promise<T> {
         return new Promise<T>((resolve, reject) => {
-            const messageId = `${methodName}_${generateUniqueId()}`;
+            const messageId = methodName + '_' + generateUniqueId();
             
             this.queueMessage({
                 messageId,
@@ -1813,6 +2135,6 @@ export default class RoktManager {
      * @returns {boolean} True if the identity has changed (new value exists and differs from current), false otherwise
      */
     private hasIdentityChanged(currentValue: string | undefined, newValue: string | undefined): boolean {
-        return !!(newValue && currentValue !== newValue);
+        return idChanged(currentValue, newValue);
     }
 }
