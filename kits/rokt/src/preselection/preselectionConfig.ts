@@ -110,6 +110,12 @@ export interface PreselectionConfigEntry {
   targetPagePathnames?: string[];
   // The confirmation page's id, pinned on early-call storage and arrival lookup for a targetPagePathnames entry.
   targetPageId?: string;
+  // Required (at least one of include/exclude) on queryPathnameTargets entries: at least one substring must appear in
+  // the arrival page's raw query string (case-insensitive) for a blank-identifier call to match this entry.
+  targetPageQueryInclude?: string[];
+  // Required (at least one of include/exclude) on queryPathnameTargets entries: if any substring appears in the
+  // arrival page's raw query string (case-insensitive), a blank-identifier call does not match this entry.
+  targetPageQueryExclude?: string[];
   // Attributes that gate the dispatch and form the cache key. Include one only if it is
   // stable between checkout and the target page and is used to select offers; an attribute
   // that moves in between turns every arrival into a miss. Attributes on the

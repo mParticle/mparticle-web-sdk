@@ -19,6 +19,34 @@ const MAX_DISPATCH_DELAY_MS = 60000;
 // Shared bounded identifier class enforced on blank-only entries across the server validator, SQL check and kit.
 const TARGET_PAGE_IDENTIFIER_PATTERN = /^[A-Za-z0-9._/-]{1,256}$/;
 
+const MAX_TARGET_PAGE_QUERY_TERMS = 10;
+const MAX_TARGET_PAGE_QUERY_TERM_LENGTH = 128;
+// Printable ASCII 0x21-0x7E (no whitespace, control or non-ASCII) excluding HTML-escaped &, <, >, ", ' and URL ?, #.
+const UNSAFE_QUERY_TERM_CHARACTER = /[&<>?#"']|[^!-~]/;
+
+function isTargetPageQueryTerms(value: unknown): value is string[] {
+  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_TARGET_PAGE_QUERY_TERMS) {
+    return false;
+  }
+  const seen = new Set<string>();
+  for (const term of value) {
+    if (
+      !isString(term) ||
+      term === '' ||
+      term.length > MAX_TARGET_PAGE_QUERY_TERM_LENGTH ||
+      UNSAFE_QUERY_TERM_CHARACTER.test(term)
+    ) {
+      return false;
+    }
+    const lower = term.toLowerCase();
+    if (seen.has(lower)) {
+      return false;
+    }
+    seen.add(lower);
+  }
+  return true;
+}
+
 // A site's own router may or may not add a trailing slash, so one is stripped from both
 // sides before any compare. '/' itself is left alone: it has no slash left to strip.
 export function stripTrailingSlash(pathname: string): string {
@@ -100,7 +128,11 @@ export function buildPreselectTarget(entry: PreselectionConfigEntry | undefined)
 }
 
 export type PreselectionConfigSettingResult =
-  | { entries: PreselectionConfigEntry[]; pathnameTargets?: PreselectionConfigEntry[] }
+  | {
+      entries: PreselectionConfigEntry[];
+      pathnameTargets?: PreselectionConfigEntry[];
+      queryPathnameTargets?: PreselectionConfigEntry[];
+    }
   | { error: string };
 
 function isStringArray(value: unknown): value is string[] {
@@ -386,7 +418,7 @@ export function getEntryTargetPageIdentifiers(entry: PreselectionConfigEntry): s
 function parseEntry(
   accountId: string,
   raw: unknown,
-  kind: 'entry' | 'pathnameTarget' = 'entry',
+  kind: 'entry' | 'pathnameTarget' | 'queryPathnameTarget' = 'entry',
 ): PreselectionConfigEntry | string {
   if (!isObject(raw)) {
     return 'not an object';
@@ -395,6 +427,7 @@ function parseEntry(
   const { pathname, pathnames, targetPageIdentifier, attributeKeys, optionalAttributeKeys, identityKeys, dispatchDelayMs } = raw;
   const { triggerEventNames, releaseHoldOnRouteChange, readEmailInput, cartIntent, cartUserAttribute } = raw;
   const { checkoutStepIntent, intentSelectors, intentLabels, hosts, targetPagePathnames, targetPageId } = raw;
+  const { targetPageQueryInclude, targetPageQueryExclude } = raw;
   // The older name for the same field, read until every setting has moved to the new one.
   const legacyDefaults = raw.preselectAttributeOverrides;
   const defaults = raw.preselectAttributeDefaults !== undefined ? raw.preselectAttributeDefaults : legacyDefaults;
@@ -509,6 +542,12 @@ function parseEntry(
     if (targetPageId !== undefined) {
       return 'targetPageId';
     }
+    if (targetPageQueryInclude !== undefined) {
+      return 'targetPageQueryInclude';
+    }
+    if (targetPageQueryExclude !== undefined) {
+      return 'targetPageQueryExclude';
+    }
   } else {
     if (!TARGET_PAGE_IDENTIFIER_PATTERN.test(targetPageIdentifier)) {
       return 'targetPageIdentifier';
@@ -529,6 +568,35 @@ function parseEntry(
     }
     if (!isIdentifier(targetPageId)) {
       return 'targetPageId';
+    }
+    if (kind === 'pathnameTarget') {
+      if (targetPageQueryInclude !== undefined) {
+        return 'targetPageQueryInclude';
+      }
+      if (targetPageQueryExclude !== undefined) {
+        return 'targetPageQueryExclude';
+      }
+    } else {
+      if (targetPageQueryInclude === undefined && targetPageQueryExclude === undefined) {
+        return 'targetPageQueryInclude';
+      }
+      if (targetPageQueryInclude !== undefined && !isTargetPageQueryTerms(targetPageQueryInclude)) {
+        return 'targetPageQueryInclude';
+      }
+      if (targetPageQueryExclude !== undefined && !isTargetPageQueryTerms(targetPageQueryExclude)) {
+        return 'targetPageQueryExclude';
+      }
+      if (targetPageQueryInclude !== undefined && targetPageQueryExclude !== undefined) {
+        const lowerExclude = targetPageQueryExclude.map((term) => term.toLowerCase());
+        if (
+          targetPageQueryInclude.some((includeTerm) => {
+            const lowerInclude = includeTerm.toLowerCase();
+            return lowerExclude.some((excludeTerm) => lowerInclude.includes(excludeTerm));
+          })
+        ) {
+          return 'targetPageQueryExclude';
+        }
+      }
     }
     const triggerPathnames = isStringArray(pathnames) ? [pathname, ...pathnames] : [pathname];
     if (
@@ -642,6 +710,13 @@ function parseEntry(
   ]);
   if (kind === 'pathnameTarget') {
     copyDefined(raw, entry, ['targetPagePathnames', 'targetPageId']);
+  } else if (kind === 'queryPathnameTarget') {
+    copyDefined(raw, entry, [
+      'targetPagePathnames',
+      'targetPageId',
+      'targetPageQueryInclude',
+      'targetPageQueryExclude',
+    ]);
   }
   if (parsedDefaults !== undefined) {
     entry.preselectAttributeDefaults = parsedDefaults as PreselectionConfigEntry['preselectAttributeDefaults'];
@@ -670,8 +745,16 @@ export function parsePreselectionConfigSetting(accountId: string, setting: strin
   if (!Array.isArray(payload.entries)) {
     return { error: 'entries' };
   }
+  if (payload.pathnameTargets !== undefined && !Array.isArray(payload.pathnameTargets)) {
+    return { error: 'pathnameTargets' };
+  }
+  if (payload.queryPathnameTargets !== undefined && !Array.isArray(payload.queryPathnameTargets)) {
+    return { error: 'queryPathnameTargets' };
+  }
 
   const entries: PreselectionConfigEntry[] = [];
+  const allIdentifiers = new Set<string>();
+
   for (let i = 0; i < payload.entries.length; i++) {
     const entry = parseEntry(accountId, payload.entries[i], 'entry');
     if (isString(entry)) {
@@ -679,65 +762,109 @@ export function parsePreselectionConfigSetting(accountId: string, setting: strin
     }
     // A target page's call must name one entry, so no two entries share any identifier.
     const targets = getEntryTargetPageIdentifiers(entry);
-    if (entries.some((existing) => getEntryTargetPageIdentifiers(existing).some((id) => targets.includes(id)))) {
+    if (targets.some((id) => allIdentifiers.has(id))) {
       return { error: `entry ${i + 1} targetPageIdentifier` };
     }
+    targets.forEach((id) => allIdentifiers.add(id));
     entries.push(entry);
   }
 
-  if (payload.pathnameTargets === undefined) {
-    return { entries };
-  }
-  if (!Array.isArray(payload.pathnameTargets)) {
-    return { error: 'pathnameTargets' };
+  const allBlankOnly: PreselectionConfigEntry[] = [];
+  const parseBlankOnlyCollection = (
+    rawList: unknown[],
+    kind: 'pathnameTarget' | 'queryPathnameTarget',
+  ): PreselectionConfigEntry[] | string => {
+    const parsed: PreselectionConfigEntry[] = [];
+    for (let i = 0; i < rawList.length; i++) {
+      const entry = parseEntry(accountId, rawList[i], kind);
+      if (isString(entry)) {
+        return `${kind} ${i + 1} ${entry}`;
+      }
+      // Identifiers stay unique across entries, pathnameTargets and queryPathnameTargets.
+      const targets = getEntryTargetPageIdentifiers(entry);
+      if (targets.some((id) => allIdentifiers.has(id))) {
+        return `${kind} ${i + 1} targetPageIdentifier`;
+      }
+      if (entry.targetPagePathnames && entry.hosts) {
+        const entryHosts = entry.hosts;
+        const entryTargets = entry.targetPagePathnames;
+        const entryTriggers = entry.pathnames ? [entry.pathname, ...entry.pathnames] : [entry.pathname];
+        const targetOverlaps = allBlankOnly.some(
+          (existing) =>
+            existing.targetPagePathnames !== undefined &&
+            existing.hosts !== undefined &&
+            existing.hosts.some((host) => entryHosts.includes(host)) &&
+            existing.targetPagePathnames.some((existingTarget) =>
+              entryTargets.some((target) => pathPatternsIntersect(existingTarget, target)),
+            ),
+        );
+        if (targetOverlaps) {
+          return `${kind} ${i + 1} targetPagePathnames`;
+        }
+        if (kind === 'queryPathnameTarget') {
+          const triggerOverlaps = allBlankOnly.some((existing) => {
+            if (existing.hosts === undefined || !existing.hosts.some((host) => entryHosts.includes(host))) {
+              return false;
+            }
+            const existingTriggers = existing.pathnames ? [existing.pathname, ...existing.pathnames] : [existing.pathname];
+            return existingTriggers.some((existingTrigger) =>
+              entryTriggers.some((entryTrigger) => pathPatternsIntersect(existingTrigger, entryTrigger)),
+            );
+          });
+          if (triggerOverlaps) {
+            return `${kind} ${i + 1} pathname`;
+          }
+        }
+        const shadowedByOrdinary = entries.some((ordinary) => {
+          const hostOverlaps =
+            ordinary.hosts === undefined || ordinary.hosts.some((host) => entryHosts.includes(host));
+          if (!hostOverlaps) {
+            return false;
+          }
+          const ordinaryTriggers = ordinary.pathnames ? [ordinary.pathname, ...ordinary.pathnames] : [ordinary.pathname];
+          return ordinaryTriggers.some((ordinaryTrigger) =>
+            entryTriggers.some((entryTrigger) => pathPatternsIntersect(ordinaryTrigger, entryTrigger)),
+          );
+        });
+        if (shadowedByOrdinary) {
+          return `${kind} ${i + 1} pathname`;
+        }
+      }
+      targets.forEach((id) => allIdentifiers.add(id));
+      allBlankOnly.push(entry);
+      parsed.push(entry);
+    }
+    return parsed;
+  };
+
+  let pathnameTargets: PreselectionConfigEntry[] | undefined;
+  if (payload.pathnameTargets !== undefined) {
+    const parsed = parseBlankOnlyCollection(payload.pathnameTargets, 'pathnameTarget');
+    if (isString(parsed)) {
+      return { error: parsed };
+    }
+    pathnameTargets = parsed;
   }
 
-  const pathnameTargets: PreselectionConfigEntry[] = [];
-  for (let i = 0; i < payload.pathnameTargets.length; i++) {
-    const entry = parseEntry(accountId, payload.pathnameTargets[i], 'pathnameTarget');
-    if (isString(entry)) {
-      return { error: `pathnameTarget ${i + 1} ${entry}` };
+  let queryPathnameTargets: PreselectionConfigEntry[] | undefined;
+  if (payload.queryPathnameTargets !== undefined) {
+    const parsed = parseBlankOnlyCollection(payload.queryPathnameTargets, 'queryPathnameTarget');
+    if (isString(parsed)) {
+      return { error: parsed };
     }
-    // Identifiers stay unique across both entries and pathnameTargets.
-    const targets = getEntryTargetPageIdentifiers(entry);
-    if (
-      entries.some((existing) => getEntryTargetPageIdentifiers(existing).some((id) => targets.includes(id))) ||
-      pathnameTargets.some((existing) => getEntryTargetPageIdentifiers(existing).some((id) => targets.includes(id)))
-    ) {
-      return { error: `pathnameTarget ${i + 1} targetPageIdentifier` };
-    }
-    if (entry.targetPagePathnames && entry.hosts) {
-      const entryHosts = entry.hosts;
-      const entryTargets = entry.targetPagePathnames;
-      const overlaps = pathnameTargets.some(
-        (existing) =>
-          existing.targetPagePathnames !== undefined &&
-          existing.hosts !== undefined &&
-          existing.hosts.some((host) => entryHosts.includes(host)) &&
-          existing.targetPagePathnames.some((existingTarget) =>
-            entryTargets.some((target) => pathPatternsIntersect(existingTarget, target)),
-          ),
-      );
-      if (overlaps) {
-        return { error: `pathnameTarget ${i + 1} targetPagePathnames` };
-      }
-      const entryTriggers = entry.pathnames ? [entry.pathname, ...entry.pathnames] : [entry.pathname];
-      const shadowedByOrdinary = entries.some((ordinary) => {
-        const hostOverlaps =
-          ordinary.hosts === undefined || ordinary.hosts.some((host) => entryHosts.includes(host));
-        if (!hostOverlaps) {
-          return false;
-        }
-        const ordinaryTriggers = ordinary.pathnames ? [ordinary.pathname, ...ordinary.pathnames] : [ordinary.pathname];
-        return ordinaryTriggers.some((ordinaryTrigger) =>
-          entryTriggers.some((entryTrigger) => pathPatternsIntersect(ordinaryTrigger, entryTrigger)),
-        );
-      });
-      if (shadowedByOrdinary) {
-        return { error: `pathnameTarget ${i + 1} pathname` };
-      }
-    }
-    pathnameTargets.push(entry);
+    queryPathnameTargets = parsed;
   }
-  return { entries, pathnameTargets };
+
+  const result: {
+    entries: PreselectionConfigEntry[];
+    pathnameTargets?: PreselectionConfigEntry[];
+    queryPathnameTargets?: PreselectionConfigEntry[];
+  } = { entries };
+  if (pathnameTargets !== undefined) {
+    result.pathnameTargets = pathnameTargets;
+  }
+  if (queryPathnameTargets !== undefined) {
+    result.queryPathnameTargets = queryPathnameTargets;
+  }
+  return result;
 }

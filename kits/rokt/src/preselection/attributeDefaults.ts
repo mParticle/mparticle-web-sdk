@@ -44,16 +44,34 @@ export function isBlankIdentifier(identifier: unknown): boolean {
   return identifier === undefined || identifier === null || (isString(identifier) && identifier.trim() === '');
 }
 
+function matchesTargetPageQuery(entry: PreselectionConfigEntry, lowerQuery: string): boolean {
+  if (
+    entry.targetPageQueryInclude !== undefined &&
+    !entry.targetPageQueryInclude.some((term) => lowerQuery.includes(term.toLowerCase()))
+  ) {
+    return false;
+  }
+  if (
+    entry.targetPageQueryExclude !== undefined &&
+    entry.targetPageQueryExclude.some((term) => lowerQuery.includes(term.toLowerCase()))
+  ) {
+    return false;
+  }
+  return true;
+}
+
 // The entry a target page's own call goes to. Non-blank identifiers (and any legacy ordinary entry matching an exact
 // string identifier) match ordinary entries, excluding blank-only entries. A blank identifier that matches no ordinary
-// entry matches only blank-only entries (those setting targetPagePathnames) on a listed host and matching pathname,
-// failing closed when more than one matches. A call that matches more than one entry goes to none.
+// entry matches only blank-only entries (those setting targetPagePathnames) on a listed host, matching pathname, and
+// optional query include/exclude lists, failing closed when more than one matches. A call that matches more than one
+// entry goes to none.
 export function findPreselectionConfigByIdentifier(
   accountId: string | null | undefined,
   identifier: unknown,
   attributes?: Record<string, unknown>,
-  pathname: string = window.location.pathname,
-  hostname: string = window.location.hostname,
+  pathname: string = typeof window !== 'undefined' ? window.location.pathname : '',
+  hostname: string = typeof window !== 'undefined' ? window.location.hostname : '',
+  search: string = typeof window !== 'undefined' ? window.location.search : '',
 ): PreselectionConfigEntry | undefined {
   if (!accountId) {
     return undefined;
@@ -78,12 +96,15 @@ export function findPreselectionConfigByIdentifier(
   }
 
   const normalizedHost = hostname.toLowerCase();
+  const rawQuery = search.startsWith('?') ? search.slice(1) : search;
+  const lowerQuery = rawQuery.toLowerCase();
   const blankMatches = getBlankOnlyPreselectionEntries(accountId).filter(
     (entry) =>
       entry.targetPagePathnames !== undefined &&
       entry.hosts !== undefined &&
       entry.hosts.includes(normalizedHost) &&
-      entry.targetPagePathnames.some((pattern) => pathnameMatches(pattern, pathname)),
+      entry.targetPagePathnames.some((pattern) => pathnameMatches(pattern, pathname)) &&
+      matchesTargetPageQuery(entry, lowerQuery),
   );
   return blankMatches.length === 1 ? blankMatches[0] : undefined;
 }

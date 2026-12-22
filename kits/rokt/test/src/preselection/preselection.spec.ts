@@ -77,6 +77,7 @@ import {
 } from '../../../src/preselection/preselectArrivalStorage';
 import { setDevicePersistenceDisabled } from '../../../src/storage';
 import { djb2 } from '../../../src/utils';
+import { createV345PreselectionReader } from './v345PreselectionReader';
 
 // Isolates preselection.ts from its collaborator modules: the config data and the
 // active-preselect cache are mocked per-test rather than driven through the real modules
@@ -4250,6 +4251,194 @@ describe('preselection', () => {
         expect(selectPlacementsCalls).toHaveLength(1);
         const t = tapCart(true);
         expect(recordPreselectCartAdd).toHaveBeenCalledWith(ACCOUNT_ID, t, MPID);
+      });
+      it('preserves host A cart page views when host B adds a cartIntent queryPathnameTarget', () => {
+        const setting = JSON.stringify({
+          schemaVersion: 1,
+          entries: [
+            {
+              pathname: PRODUCT_ROUTE,
+              targetPageIdentifier: BAG_TARGET,
+              attributeKeys: [ATTRIBUTE_KEY],
+              dispatchDelayMs: 2000,
+              hosts: [window.location.hostname],
+              cartIntent: true,
+              cartUserAttribute: CART_KEY,
+            },
+          ],
+          queryPathnameTargets: [
+            {
+              pathname: '/other-cart',
+              targetPageIdentifier: 'other-cart-target',
+              targetPagePathnames: ['/other-confirm'],
+              targetPageId: 'page-other-1',
+              hosts: ['other.example.test'],
+              attributeKeys: [ATTRIBUTE_KEY],
+              cartIntent: true,
+              targetPageQueryExclude: ['preview=1'],
+            },
+          ],
+        });
+        try {
+          expect(applyPreselectionConfigSetting(ACCOUNT_ID, setting)).toBeUndefined();
+          pageView('/');
+          expect(selectPlacementsCalls).toEqual([
+            expect.objectContaining({
+              identifier: BAG_TARGET,
+              preselect: true,
+            }),
+          ]);
+        } finally {
+          applyPreselectionConfigSetting(ACCOUNT_ID, undefined);
+        }
+      });
+      it('does not fire cart page views when a second cartIntent queryPathnameTarget matches the same host', () => {
+        const setting = JSON.stringify({
+          schemaVersion: 1,
+          entries: [
+            {
+              pathname: PRODUCT_ROUTE,
+              targetPageIdentifier: BAG_TARGET,
+              attributeKeys: [ATTRIBUTE_KEY],
+              dispatchDelayMs: 2000,
+              hosts: [window.location.hostname],
+              cartIntent: true,
+              cartUserAttribute: CART_KEY,
+            },
+          ],
+          queryPathnameTargets: [
+            {
+              pathname: '/other-cart',
+              targetPageIdentifier: 'other-cart-target',
+              targetPagePathnames: ['/other-confirm'],
+              targetPageId: 'page-other-1',
+              hosts: [window.location.hostname],
+              attributeKeys: [ATTRIBUTE_KEY],
+              cartIntent: true,
+              targetPageQueryExclude: ['preview=1'],
+            },
+          ],
+        });
+        try {
+          expect(applyPreselectionConfigSetting(ACCOUNT_ID, setting)).toBeUndefined();
+          pageView('/');
+          expect(selectPlacementsCalls).toHaveLength(0);
+        } finally {
+          applyPreselectionConfigSetting(ACCOUNT_ID, undefined);
+        }
+      });
+      it('suppresses cart page views for two ordinary cart entries on disjoint hosts with no query targets', () => {
+        const setting = JSON.stringify({
+          schemaVersion: 1,
+          entries: [
+            {
+              pathname: PRODUCT_ROUTE,
+              targetPageIdentifier: BAG_TARGET,
+              attributeKeys: [ATTRIBUTE_KEY],
+              dispatchDelayMs: 2000,
+              hosts: [window.location.hostname],
+              cartIntent: true,
+              cartUserAttribute: CART_KEY,
+            },
+            {
+              pathname: '/other-cart',
+              targetPageIdentifier: 'other-cart-target',
+              attributeKeys: [ATTRIBUTE_KEY],
+              dispatchDelayMs: 2000,
+              hosts: ['other.example.test'],
+              cartIntent: true,
+              cartUserAttribute: 'otherCartItems',
+            },
+          ],
+        });
+        try {
+          expect(applyPreselectionConfigSetting(ACCOUNT_ID, setting)).toBeUndefined();
+          pageView('/');
+          expect(selectPlacementsCalls).toHaveLength(0);
+          const payload = { [ATTRIBUTE_KEY]: 'gold', [CART_KEY]: ['sku-a'], otherCartItems: ['sku-b'] };
+          expect(withoutPreselectCartGateAttribute(ACCOUNT_ID, payload, undefined)).toBe(payload);
+        } finally {
+          applyPreselectionConfigSetting(ACCOUNT_ID, undefined);
+        }
+      });
+      it('fires a host B query target cart page view and strips both hosts gate-only cart keys unless matched', () => {
+        const hostACartKey = 'hostACartItems';
+        const hostBCartKey = 'hostBCartItems';
+        const setting = JSON.stringify({
+          schemaVersion: 1,
+          entries: [
+            {
+              pathname: PRODUCT_ROUTE,
+              targetPageIdentifier: BAG_TARGET,
+              attributeKeys: [ATTRIBUTE_KEY],
+              dispatchDelayMs: 2000,
+              hosts: ['other.example.test'],
+              cartIntent: true,
+              cartUserAttribute: hostACartKey,
+            },
+          ],
+          queryPathnameTargets: [
+            {
+              pathname: '/other-cart',
+              targetPageIdentifier: 'other-cart-target',
+              targetPagePathnames: ['/other-confirm'],
+              targetPageId: 'page-other-1',
+              hosts: [window.location.hostname.toLowerCase()],
+              attributeKeys: [ATTRIBUTE_KEY],
+              cartIntent: true,
+              cartUserAttribute: hostBCartKey,
+              targetPageQueryExclude: ['preview=1'],
+            },
+          ],
+        });
+        host.supportsPreselectTarget = () => true;
+        userAttributes[hostACartKey] = ['sku-a'];
+        userAttributes[hostBCartKey] = ['sku-b'];
+        host.userAttributes = {
+          ...host.userAttributes,
+          [hostACartKey]: ['sku-a'],
+          [hostBCartKey]: ['sku-b'],
+        };
+        try {
+          expect(applyPreselectionConfigSetting(ACCOUNT_ID, setting)).toBeUndefined();
+          pageView('/');
+          expect(selectPlacementsCalls).toEqual([
+            expect.objectContaining({
+              identifier: 'other-cart-target',
+              preselect: true,
+              attributes: expect.objectContaining({
+                [ATTRIBUTE_KEY]: 'gold',
+              }),
+            }),
+          ]);
+          expect(
+            withoutPreselectCartGateAttribute(
+              ACCOUNT_ID,
+              { [ATTRIBUTE_KEY]: 'gold', [hostACartKey]: ['sku-a'], [hostBCartKey]: ['sku-b'] },
+              undefined,
+            ),
+          ).toEqual({
+            [ATTRIBUTE_KEY]: 'gold',
+          });
+
+          const matchingHostAEntry: PreselectionConfigEntry = {
+            ...CART_ENTRY,
+            targetPageIdentifier: 'other-cart-target',
+            attributeKeys: [ATTRIBUTE_KEY, hostACartKey],
+          };
+          expect(
+            withoutPreselectCartGateAttribute(
+              ACCOUNT_ID,
+              { [ATTRIBUTE_KEY]: 'gold', [hostACartKey]: ['sku-a'], [hostBCartKey]: ['sku-b'] },
+              matchingHostAEntry,
+            ),
+          ).toEqual({
+            [ATTRIBUTE_KEY]: 'gold',
+            [hostACartKey]: ['sku-a'],
+          });
+        } finally {
+          applyPreselectionConfigSetting(ACCOUNT_ID, undefined);
+        }
       });
     });
     it.each([
@@ -11689,5 +11878,309 @@ describe('findPreselectionConfigByIdentifier with targetPagePathnames', () => {
     } finally {
       applyPreselectionConfigSetting(BLANK_ONLY_ACCOUNT, undefined);
     }
+  });
+
+  describe('targetPageQueryInclude and targetPageQueryExclude', () => {
+    it('matches targetPageQueryInclude with OR semantics, case-insensitively, and misses on empty query', () => {
+      const includeEntry: PreselectionConfigEntry = {
+        ...BLANK_ONLY_ENTRY,
+        targetPageQueryInclude: ['booking_success', 'status=done'],
+      };
+      mockConfig.current = [includeEntry];
+
+      expect(
+        findPreselectionConfigByIdentifier(
+          BLANK_ONLY_ACCOUNT,
+          '',
+          {},
+          '/Checkout/Complete',
+          'shop.example.com',
+          '?booking_success=true',
+        ),
+      ).toEqual(includeEntry);
+      expect(
+        findPreselectionConfigByIdentifier(
+          BLANK_ONLY_ACCOUNT,
+          '',
+          {},
+          '/Checkout/Complete',
+          'shop.example.com',
+          '?ref=checkout&STATUS=DONE',
+        ),
+      ).toEqual(includeEntry);
+      expect(
+        findPreselectionConfigByIdentifier(BLANK_ONLY_ACCOUNT, '', {}, '/Checkout/Complete', 'shop.example.com', ''),
+      ).toBeUndefined();
+      expect(
+        findPreselectionConfigByIdentifier(BLANK_ONLY_ACCOUNT, '', {}, '/Checkout/Complete', 'shop.example.com', '?'),
+      ).toBeUndefined();
+      expect(
+        findPreselectionConfigByIdentifier(
+          BLANK_ONLY_ACCOUNT,
+          '',
+          {},
+          '/Checkout/Complete',
+          'shop.example.com',
+          '?tab=notes',
+        ),
+      ).toBeUndefined();
+    });
+
+    it('matches targetPageQueryExclude with NONE semantics, case-insensitively, and passes on empty query', () => {
+      const excludeEntry: PreselectionConfigEntry = {
+        ...BLANK_ONLY_ENTRY,
+        targetPageQueryExclude: ['BuildMode=MobileApp', 'preview=1'],
+      };
+      mockConfig.current = [excludeEntry];
+
+      expect(
+        findPreselectionConfigByIdentifier(BLANK_ONLY_ACCOUNT, '', {}, '/Checkout/Complete', 'shop.example.com', ''),
+      ).toEqual(excludeEntry);
+      expect(
+        findPreselectionConfigByIdentifier(BLANK_ONLY_ACCOUNT, '', {}, '/Checkout/Complete', 'shop.example.com', '?'),
+      ).toEqual(excludeEntry);
+      expect(
+        findPreselectionConfigByIdentifier(
+          BLANK_ONLY_ACCOUNT,
+          '',
+          {},
+          '/Checkout/Complete',
+          'shop.example.com',
+          '?order=99102',
+        ),
+      ).toEqual(excludeEntry);
+      expect(
+        findPreselectionConfigByIdentifier(
+          BLANK_ONLY_ACCOUNT,
+          '',
+          {},
+          '/Checkout/Complete',
+          'shop.example.com',
+          '?order=99102&buildmode=MOBILEAPP',
+        ),
+      ).toBeUndefined();
+      expect(
+        findPreselectionConfigByIdentifier(
+          BLANK_ONLY_ACCOUNT,
+          '',
+          {},
+          '/Checkout/Complete',
+          'shop.example.com',
+          '?PREVIEW=1',
+        ),
+      ).toBeUndefined();
+    });
+
+    it('applies both lists when both are set and lets exclude beat include', () => {
+      const combinedEntry: PreselectionConfigEntry = {
+        ...BLANK_ONLY_ENTRY,
+        targetPageQueryInclude: ['confirmation'],
+        targetPageQueryExclude: ['confirmation=preview'],
+      };
+      mockConfig.current = [combinedEntry];
+
+      expect(
+        findPreselectionConfigByIdentifier(
+          BLANK_ONLY_ACCOUNT,
+          '',
+          {},
+          '/Checkout/Complete',
+          'shop.example.com',
+          '?confirmation=true',
+        ),
+      ).toEqual(combinedEntry);
+      expect(
+        findPreselectionConfigByIdentifier(
+          BLANK_ONLY_ACCOUNT,
+          '',
+          {},
+          '/Checkout/Complete',
+          'shop.example.com',
+          '?confirmation=preview',
+        ),
+      ).toBeUndefined();
+      expect(
+        findPreselectionConfigByIdentifier(
+          BLANK_ONLY_ACCOUNT,
+          '',
+          {},
+          '/Checkout/Complete',
+          'shop.example.com',
+          '?CONFIRMATION=PREVIEW&extra=1',
+        ),
+      ).toBeUndefined();
+    });
+
+    it('compares raw query string without percent-decoding', () => {
+      const includeEntry: PreselectionConfigEntry = {
+        ...BLANK_ONLY_ENTRY,
+        targetPageQueryInclude: ['booking_success'],
+      };
+      mockConfig.current = [includeEntry];
+
+      expect(
+        findPreselectionConfigByIdentifier(
+          BLANK_ONLY_ACCOUNT,
+          '',
+          {},
+          '/Checkout/Complete',
+          'shop.example.com',
+          '?%62ooking_success=1',
+        ),
+      ).toBeUndefined();
+    });
+
+    it('excludes HTTPS URLs with serialized single and double quotes via percent-encoded exclude terms', () => {
+      const excludeEntry: PreselectionConfigEntry = {
+        ...BLANK_ONLY_ENTRY,
+        targetPageQueryExclude: ['mode=%27preview%27', 'mode=%22preview%22'],
+      };
+      mockConfig.current = [excludeEntry];
+
+      const singleQuoteSearch = new URL("https://shop.example.com/Checkout/Complete?mode='preview'").search;
+      const doubleQuoteSearch = new URL('https://shop.example.com/Checkout/Complete?mode="preview"').search;
+      expect(singleQuoteSearch).toBe('?mode=%27preview%27');
+      expect(doubleQuoteSearch).toBe('?mode=%22preview%22');
+
+      expect(
+        findPreselectionConfigByIdentifier(
+          BLANK_ONLY_ACCOUNT,
+          '',
+          {},
+          '/Checkout/Complete',
+          'shop.example.com',
+          singleQuoteSearch,
+        ),
+      ).toBeUndefined();
+      expect(
+        findPreselectionConfigByIdentifier(
+          BLANK_ONLY_ACCOUNT,
+          '',
+          {},
+          '/Checkout/Complete',
+          'shop.example.com',
+          doubleQuoteSearch,
+        ),
+      ).toBeUndefined();
+      expect(
+        findPreselectionConfigByIdentifier(
+          BLANK_ONLY_ACCOUNT,
+          '',
+          {},
+          '/Checkout/Complete',
+          'shop.example.com',
+          '?mode=live',
+        ),
+      ).toBe(excludeEntry);
+    });
+
+    it('fails closed on a pinned v3.45.0 reader while matching non-excluded arrivals on the v3 reader', () => {
+      const v3Payload = JSON.stringify({
+        schemaVersion: 1,
+        entries: [
+          {
+            pathname: '/ordinary-checkout',
+            targetPageIdentifier: 'ordinary-confirm',
+            attributeKeys: ['tier'],
+          },
+        ],
+        pathnameTargets: [
+          {
+            pathname: '/plain-checkout',
+            targetPageIdentifier: 'plain-confirm',
+            targetPagePathnames: ['/plain-confirmation'],
+            targetPageId: 'page-plain-1',
+            hosts: ['shop.example.com'],
+            attributeKeys: ['tier'],
+          },
+        ],
+        queryPathnameTargets: [
+          {
+            pathname: '/query-checkout',
+            targetPageIdentifier: 'query-confirm',
+            targetPagePathnames: ['/query-confirmation'],
+            targetPageId: 'page-query-1',
+            hosts: ['shop.example.com'],
+            attributeKeys: ['tier'],
+            targetPageQueryExclude: ['preview=1'],
+          },
+        ],
+      });
+
+      const v345Reader = createV345PreselectionReader();
+      try {
+        // Released v3.45.0 receives the unchanged payload, ignores queryPathnameTargets, and fails closed on it.
+        expect(v345Reader.applyPreselectionConfigSetting(BLANK_ONLY_ACCOUNT, v3Payload)).toBeUndefined();
+        expect(
+          v345Reader.findPreselectionConfigByIdentifier(
+            BLANK_ONLY_ACCOUNT,
+            '',
+            '/query-confirmation',
+            'shop.example.com',
+          ),
+        ).toBeUndefined();
+        expect(
+          v345Reader.findPreselectionConfigByIdentifier(
+            BLANK_ONLY_ACCOUNT,
+            'ordinary-confirm',
+            '/ordinary-confirm',
+            'shop.example.com',
+          ),
+        ).toMatchObject({ targetPageIdentifier: 'ordinary-confirm' });
+        expect(
+          v345Reader.findPreselectionConfigByIdentifier(
+            BLANK_ONLY_ACCOUNT,
+            '',
+            '/plain-confirmation',
+            'shop.example.com',
+          ),
+        ).toMatchObject({ targetPageIdentifier: 'plain-confirm' });
+
+        // The v3 reader parses queryPathnameTargets, rejects excluded arrivals, and matches non-excluded arrivals.
+        expect(applyPreselectionConfigSetting(BLANK_ONLY_ACCOUNT, v3Payload)).toBeUndefined();
+        expect(
+          findPreselectionConfigByIdentifier(
+            BLANK_ONLY_ACCOUNT,
+            '',
+            {},
+            '/query-confirmation',
+            'shop.example.com',
+            '?preview=1',
+          ),
+        ).toBeUndefined();
+        expect(
+          findPreselectionConfigByIdentifier(
+            BLANK_ONLY_ACCOUNT,
+            '',
+            {},
+            '/query-confirmation',
+            'shop.example.com',
+            '?order=42',
+          ),
+        ).toMatchObject({ targetPageIdentifier: 'query-confirm', targetPageId: 'page-query-1' });
+        expect(
+          findPreselectionConfigByIdentifier(
+            BLANK_ONLY_ACCOUNT,
+            'ordinary-confirm',
+            {},
+            '/ordinary-confirm',
+            'shop.example.com',
+            '',
+          ),
+        ).toMatchObject({ targetPageIdentifier: 'ordinary-confirm' });
+        expect(
+          findPreselectionConfigByIdentifier(
+            BLANK_ONLY_ACCOUNT,
+            '',
+            {},
+            '/plain-confirmation',
+            'shop.example.com',
+            '',
+          ),
+        ).toMatchObject({ targetPageIdentifier: 'plain-confirm' });
+      } finally {
+        applyPreselectionConfigSetting(BLANK_ONLY_ACCOUNT, undefined);
+      }
+    });
   });
 });

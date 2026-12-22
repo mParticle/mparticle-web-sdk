@@ -37,7 +37,10 @@ export function applyPreselectionConfigSetting(accountId: string, setting: strin
     return result.error;
   }
   settingEntriesByAccount.set(accountId, result.entries);
-  settingPathnameTargetsByAccount.set(accountId, result.pathnameTargets ?? []);
+  settingPathnameTargetsByAccount.set(accountId, [
+    ...(result.pathnameTargets ?? []),
+    ...(result.queryPathnameTargets ?? []),
+  ]);
   return undefined;
 }
 
@@ -45,8 +48,8 @@ function getConfiguredEntries(accountId: string): PreselectionConfigEntry[] {
   return settingEntriesByAccount.get(accountId) ?? PRESELECTION_CONFIG.filter((entry) => entry.accountId === accountId);
 }
 
-// Single source of blank-only (targetPagePathnames) entries, read from the setting's pathnameTargets array
-// (or PRESELECTION_CONFIG fallback when no setting is applied).
+// Single source of blank-only (targetPagePathnames) entries, read from the setting's pathnameTargets and
+// queryPathnameTargets arrays (or PRESELECTION_CONFIG fallback when no setting is applied).
 export function getBlankOnlyPreselectionEntries(accountId: string): PreselectionConfigEntry[] {
   const configured = settingPathnameTargetsByAccount.get(accountId);
   if (configured !== undefined) {

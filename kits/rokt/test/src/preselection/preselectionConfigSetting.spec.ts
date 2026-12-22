@@ -1312,6 +1312,335 @@ describe('parsePreselectionConfigSetting', () => {
         });
       },
     );
+
+    describe('queryPathnameTargets (targetPageQueryInclude and targetPageQueryExclude)', () => {
+      const buildQueryPathnameTargetsSetting = (
+        queryPathnameTargets: unknown,
+        {
+          entries = [],
+          pathnameTargets,
+        }: { entries?: unknown[]; pathnameTargets?: unknown } = {},
+      ): string =>
+        JSON.stringify({
+          schemaVersion: 1,
+          entries,
+          ...(pathnameTargets !== undefined ? { pathnameTargets } : {}),
+          queryPathnameTargets,
+        });
+
+      it('accepts an empty queryPathnameTargets array', () => {
+        expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildQueryPathnameTargetsSetting([]))).toEqual({
+          entries: [],
+          queryPathnameTargets: [],
+        });
+      });
+
+      it.each([
+        ['null', null],
+        ['object', {}],
+        ['string', '[]'],
+        ['number', 1],
+      ])('rejects non-array queryPathnameTargets (%s)', (_label, queryPathnameTargets) => {
+        expect(
+          parsePreselectionConfigSetting(ACCOUNT_ID, buildQueryPathnameTargetsSetting(queryPathnameTargets)),
+        ).toEqual({
+          error: 'queryPathnameTargets',
+        });
+      });
+
+      it('parses targetPageQueryInclude only, preserving author casing', () => {
+        const entry = { ...BLANK_ONLY_ENTRY, targetPageQueryInclude: ['Booking_Success', 'status=CONFIRMED'] };
+        expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildQueryPathnameTargetsSetting([entry]))).toEqual({
+          entries: [],
+          queryPathnameTargets: [{ accountId: ACCOUNT_ID, ...entry }],
+        });
+      });
+
+      it('parses targetPageQueryExclude only, preserving author casing', () => {
+        const entry = { ...BLANK_ONLY_ENTRY, targetPageQueryExclude: ['BuildMode=MobileApp'] };
+        expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildQueryPathnameTargetsSetting([entry]))).toEqual({
+          entries: [],
+          queryPathnameTargets: [{ accountId: ACCOUNT_ID, ...entry }],
+        });
+      });
+
+      it('parses both lists together including when include is a substring of exclude', () => {
+        const entry = {
+          ...BLANK_ONLY_ENTRY,
+          targetPageQueryInclude: ['confirmation'],
+          targetPageQueryExclude: ['confirmation=preview'],
+        };
+        expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildQueryPathnameTargetsSetting([entry]))).toEqual({
+          entries: [],
+          queryPathnameTargets: [{ accountId: ACCOUNT_ID, ...entry }],
+        });
+      });
+
+      it('accepts boundary sizes of 10 terms and 128-character terms', () => {
+        const tenTerms = Array.from({ length: 10 }, (_, idx) => `term_${idx}`);
+        const maxLenTerm = 'a'.repeat(128);
+        const entry = {
+          ...BLANK_ONLY_ENTRY,
+          targetPageQueryInclude: tenTerms,
+          targetPageQueryExclude: [maxLenTerm],
+        };
+        expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildQueryPathnameTargetsSetting([entry]))).toEqual({
+          entries: [],
+          queryPathnameTargets: [{ accountId: ACCOUNT_ID, ...entry }],
+        });
+      });
+
+      it('rejects a queryPathnameTargets entry omitting both query lists', () => {
+        expect(
+          parsePreselectionConfigSetting(ACCOUNT_ID, buildQueryPathnameTargetsSetting([BLANK_ONLY_ENTRY])),
+        ).toEqual({ error: 'queryPathnameTarget 1 targetPageQueryInclude' });
+      });
+
+      it('rejects targetPageQueryInclude in ordinary entries', () => {
+        expect(
+          parsePreselectionConfigSetting(
+            ACCOUNT_ID,
+            buildSetting([{ ...ENTRY, targetPageQueryInclude: ['booking_success'] }]),
+          ),
+        ).toEqual({ error: 'entry 1 targetPageQueryInclude' });
+      });
+
+      it('rejects targetPageQueryExclude in ordinary entries', () => {
+        expect(
+          parsePreselectionConfigSetting(
+            ACCOUNT_ID,
+            buildSetting([{ ...ENTRY, targetPageQueryExclude: ['mode=app'] }]),
+          ),
+        ).toEqual({ error: 'entry 1 targetPageQueryExclude' });
+      });
+
+      it('rejects targetPageQueryInclude in pathnameTargets', () => {
+        expect(
+          parsePreselectionConfigSetting(
+            ACCOUNT_ID,
+            buildPathnameTargetsSetting([{ ...BLANK_ONLY_ENTRY, targetPageQueryInclude: ['booking_success'] }]),
+          ),
+        ).toEqual({ error: 'pathnameTarget 1 targetPageQueryInclude' });
+      });
+
+      it('rejects targetPageQueryExclude in pathnameTargets', () => {
+        expect(
+          parsePreselectionConfigSetting(
+            ACCOUNT_ID,
+            buildPathnameTargetsSetting([{ ...BLANK_ONLY_ENTRY, targetPageQueryExclude: ['preview=1'] }]),
+          ),
+        ).toEqual({ error: 'pathnameTarget 1 targetPageQueryExclude' });
+      });
+
+      const INVALID_QUERY_LISTS: Array<[string, unknown]> = [
+        ['null', null],
+        ['object', {}],
+        ['string', 'booking_success'],
+        ['number', 42],
+        ['non-string element', [123]],
+        ['empty array', []],
+        ['11 items', Array.from({ length: 11 }, (_, idx) => `term_${idx}`)],
+        ['empty string', ['']],
+        ['129 characters', ['a'.repeat(129)]],
+        ['space', ['booking success']],
+        ['tab', ['booking\tsuccess']],
+        ['newline', ['booking\nsuccess']],
+        ['leading whitespace', [' booking_success']],
+        ['trailing whitespace', ['booking_success ']],
+        ['ampersand', ['a=1&b=2']],
+        ['less-than', ['a<b']],
+        ['greater-than', ['a>b']],
+        ['question mark', ['?booking_success']],
+        ['hash', ['booking_success#top']],
+        ['double quote', ['mode="preview"']],
+        ['single quote', ["mode='preview'"]],
+        ['control character (NUL)', ['a\x00b']],
+        ['control character (DEL)', ['a\x7fb']],
+        ['non-ASCII character', ['caf\u00e9']],
+        ['case-insensitive duplicate', ['booking_success', 'BOOKING_SUCCESS']],
+      ];
+
+      it.each(INVALID_QUERY_LISTS)('rejects invalid targetPageQueryInclude (%s)', (_label, targetPageQueryInclude) => {
+        expect(
+          parsePreselectionConfigSetting(
+            ACCOUNT_ID,
+            buildQueryPathnameTargetsSetting([{ ...BLANK_ONLY_ENTRY, targetPageQueryInclude }]),
+          ),
+        ).toEqual({ error: 'queryPathnameTarget 1 targetPageQueryInclude' });
+      });
+
+      it.each(INVALID_QUERY_LISTS)('rejects invalid targetPageQueryExclude (%s)', (_label, targetPageQueryExclude) => {
+        expect(
+          parsePreselectionConfigSetting(
+            ACCOUNT_ID,
+            buildQueryPathnameTargetsSetting([{ ...BLANK_ONLY_ENTRY, targetPageQueryExclude }]),
+          ),
+        ).toEqual({ error: 'queryPathnameTarget 1 targetPageQueryExclude' });
+      });
+
+      it('accepts percent-encoded quote terms in queryPathnameTargets', () => {
+        const entry = {
+          ...BLANK_ONLY_ENTRY,
+          targetPageQueryExclude: ['mode=%27preview%27', 'mode=%22preview%22'],
+        };
+        expect(
+          parsePreselectionConfigSetting(ACCOUNT_ID, buildQueryPathnameTargetsSetting([entry])),
+        ).toEqual({
+          entries: [],
+          queryPathnameTargets: [{ accountId: ACCOUNT_ID, ...entry }],
+        });
+      });
+
+      it.each([
+        ['exact case-insensitive equality', ['Booking_Success'], ['booking_success']],
+        ['exclude is case-insensitive substring of include', ['mode=app_web'], ['MODE=APP']],
+      ])(
+        'rejects cross-list contradiction (%s)',
+        (_label, targetPageQueryInclude, targetPageQueryExclude) => {
+          expect(
+            parsePreselectionConfigSetting(
+              ACCOUNT_ID,
+              buildQueryPathnameTargetsSetting([
+                { ...BLANK_ONLY_ENTRY, targetPageQueryInclude, targetPageQueryExclude },
+              ]),
+            ),
+          ).toEqual({ error: 'queryPathnameTarget 1 targetPageQueryExclude' });
+        },
+      );
+
+      it('rejects duplicate targetPageIdentifier across pathnameTargets and queryPathnameTargets', () => {
+        const plain = {
+          ...BLANK_ONLY_ENTRY,
+          pathname: '/step-plain',
+          targetPageIdentifier: 'shared_confirm',
+          targetPagePathnames: ['/plain/complete'],
+        };
+        const queried = {
+          ...BLANK_ONLY_ENTRY,
+          pathname: '/step-query',
+          targetPageIdentifier: 'shared_confirm',
+          targetPagePathnames: ['/query/complete'],
+          targetPageQueryExclude: ['preview=1'],
+        };
+        expect(
+          parsePreselectionConfigSetting(
+            ACCOUNT_ID,
+            buildQueryPathnameTargetsSetting([queried], { pathnameTargets: [plain] }),
+          ),
+        ).toEqual({ error: 'queryPathnameTarget 1 targetPageIdentifier' });
+      });
+
+      it('rejects duplicate trigger pathname on a shared host across pathnameTargets and queryPathnameTargets', () => {
+        const plain = {
+          ...BLANK_ONLY_ENTRY,
+          pathname: '/checkout/payment',
+          targetPageIdentifier: 'plain_confirm',
+          targetPagePathnames: ['/plain/complete'],
+        };
+        const queried = {
+          ...BLANK_ONLY_ENTRY,
+          pathname: '/checkout/payment/',
+          targetPageIdentifier: 'query_confirm',
+          targetPagePathnames: ['/query/complete'],
+          targetPageQueryExclude: ['preview=1'],
+        };
+        expect(
+          parsePreselectionConfigSetting(
+            ACCOUNT_ID,
+            buildQueryPathnameTargetsSetting([queried], { pathnameTargets: [plain] }),
+          ),
+        ).toEqual({ error: 'queryPathnameTarget 1 pathname' });
+      });
+
+      it('rejects overlapping targetPagePathnames on a shared host across pathnameTargets and queryPathnameTargets', () => {
+        const plain = {
+          ...BLANK_ONLY_ENTRY,
+          pathname: '/step-plain',
+          targetPageIdentifier: 'plain_confirm',
+          targetPagePathnames: ['/checkout/*'],
+        };
+        const queried = {
+          ...BLANK_ONLY_ENTRY,
+          pathname: '/step-query',
+          targetPageIdentifier: 'query_confirm',
+          targetPagePathnames: ['/checkout/complete'],
+          targetPageQueryExclude: ['preview=1'],
+        };
+        expect(
+          parsePreselectionConfigSetting(
+            ACCOUNT_ID,
+            buildQueryPathnameTargetsSetting([queried], { pathnameTargets: [plain] }),
+          ),
+        ).toEqual({ error: 'queryPathnameTarget 1 targetPagePathnames' });
+      });
+
+      it('keeps accepting overlapping trigger pathnames between plain pathnameTargets entries as on base', () => {
+        const first = {
+          ...BLANK_ONLY_ENTRY,
+          pathname: '/checkout/*',
+          targetPageIdentifier: 'plain_first',
+          targetPagePathnames: ['/plain/first'],
+        };
+        const second = {
+          ...BLANK_ONLY_ENTRY,
+          pathname: '/checkout/payment',
+          targetPageIdentifier: 'plain_second',
+          targetPagePathnames: ['/plain/second'],
+        };
+        expect(parsePreselectionConfigSetting(ACCOUNT_ID, buildPathnameTargetsSetting([first, second]))).toEqual({
+          entries: [],
+          pathnameTargets: [
+            { accountId: ACCOUNT_ID, ...first },
+            { accountId: ACCOUNT_ID, ...second },
+          ],
+        });
+      });
+
+      it('keeps accepting multiple cartIntent entries across entries, pathnameTargets and queryPathnameTargets', () => {
+        const firstOrdinary = { ...ENTRY, pathname: '/bag/*', targetPageIdentifier: 'bag_confirm', cartIntent: true };
+        const secondOrdinary = {
+          ...ENTRY,
+          pathname: '/deals/*',
+          targetPageIdentifier: 'deals_confirm',
+          cartIntent: true,
+        };
+        const queriedCart = {
+          ...BLANK_ONLY_ENTRY,
+          pathname: '/step-query',
+          targetPageIdentifier: 'query_cart_confirm',
+          targetPagePathnames: ['/query/complete'],
+          targetPageQueryExclude: ['preview=1'],
+          cartIntent: true,
+        };
+        expect(
+          parsePreselectionConfigSetting(
+            ACCOUNT_ID,
+            buildQueryPathnameTargetsSetting([queriedCart], { entries: [firstOrdinary, secondOrdinary] }),
+          ),
+        ).toEqual({
+          entries: [
+            { accountId: ACCOUNT_ID, ...firstOrdinary },
+            { accountId: ACCOUNT_ID, ...secondOrdinary },
+          ],
+          queryPathnameTargets: [{ accountId: ACCOUNT_ID, ...queriedCart }],
+        });
+      });
+
+      it('rejects a queryPathnameTargets trigger shadowed by an ordinary entry', () => {
+        const ordinary = { ...ENTRY, pathname: '/checkout/*', hosts: ['shop.example.com'] };
+        const queried = {
+          ...BLANK_ONLY_ENTRY,
+          pathname: '/checkout/payment',
+          targetPageQueryInclude: ['booking_success'],
+        };
+        expect(
+          parsePreselectionConfigSetting(
+            ACCOUNT_ID,
+            buildQueryPathnameTargetsSetting([queried], { entries: [ordinary] }),
+          ),
+        ).toEqual({ error: 'queryPathnameTarget 1 pathname' });
+      });
+    });
   });
 
   describe('targetPageIdentifier bounded class', () => {

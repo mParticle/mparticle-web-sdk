@@ -1,7 +1,8 @@
 import { type PreselectionConfigEntry } from './preselectionConfig';
 import { djb2, isEmpty, isString } from '../utils';
 import { type PreselectHost } from './hostChecks';
-import { getCartIntentEntries, stripTrailingSlash } from './entries';
+import { getCartIntentEntries, isBlankOnlyEntryEligibleForHost, stripTrailingSlash } from './entries';
+import { isBlankOnlyEntry } from './preselectionConfigSetting';
 import { getPreselectCacheMatchKeys } from './attributeDefaults';
 
 const EMPTY_CART_VALUES = ['', '0', '[]', '{}', 'false', 'null'];
@@ -21,10 +22,43 @@ export function cartHoldsItems(value: unknown): boolean {
   }
 }
 
-// The account's one cartIntent entry, when it names a cart attribute.
-export function getCartPageViewEntry(accountId: string | null | undefined): PreselectionConfigEntry | undefined {
-  const entries = accountId ? getCartIntentEntries(accountId) : [];
-  return entries.length === 1 && entries[0].cartUserAttribute ? entries[0] : undefined;
+function isQueryPathnameTarget(entry: PreselectionConfigEntry): boolean {
+  return entry.targetPageQueryInclude !== undefined || entry.targetPageQueryExclude !== undefined;
+}
+
+function isCartEntryHostEligible(entry: PreselectionConfigEntry, hostname: string): boolean {
+  const normalizedHost = hostname.toLowerCase();
+  if (isBlankOnlyEntry(entry)) {
+    return isBlankOnlyEntryEligibleForHost(entry, normalizedHost);
+  }
+  return !entry.hosts || entry.hosts.some((host) => host.toLowerCase() === normalizedHost);
+}
+
+// The account's one cartIntent entry eligible for the current host, when it names a cart attribute.
+// Existing (non-query) entries keep the account-wide ambiguity rule; host disambiguation applies only
+// when a queryPathnameTargets cartIntent entry is configured.
+export function getCartPageViewEntry(
+  accountId: string | null | undefined,
+  hostname: string = window.location.hostname,
+): PreselectionConfigEntry | undefined {
+  if (!accountId) return undefined;
+  const allEntries = getCartIntentEntries(accountId);
+  if (allEntries.length === 0) return undefined;
+  if (allEntries.length === 1) {
+    return allEntries[0].cartUserAttribute ? allEntries[0] : undefined;
+  }
+  if (!allEntries.some(isQueryPathnameTarget)) {
+    return undefined;
+  }
+  const nonQueryCount = allEntries.filter((entry) => !isQueryPathnameTarget(entry)).length;
+  const entries = allEntries.filter((entry) => isCartEntryHostEligible(entry, hostname));
+  if (entries.length !== 1 || !entries[0].cartUserAttribute) {
+    return undefined;
+  }
+  if (!isQueryPathnameTarget(entries[0]) && nonQueryCount > 1) {
+    return undefined;
+  }
+  return entries[0];
 }
 
 // Whether the account has a cart page view, so an add-to-cart click can be remembered for it.
@@ -38,23 +72,40 @@ export function isPreselectCartAttributeKey(accountId: string | null | undefined
   return isString(cartKey) && cartKey.toLowerCase() === key.toLowerCase();
 }
 
-// The cart attribute only gates the page view, so a pre-selection call leaves it out unless the entry it fires for
-// matches on it.
+// Cart attributes only gate a cart page view, so a pre-selection call leaves out every cart key that can gate one
+// unless the entry it fires for matches on it.
 export function withoutPreselectCartGateAttribute(
   accountId: string | null | undefined,
   attributes: Record<string, unknown>,
   dispatchedEntry: PreselectionConfigEntry | undefined,
 ): Record<string, unknown> {
-  const cartKey = getCartPageViewEntry(accountId)?.cartUserAttribute?.toLowerCase();
-  if (
-    !cartKey ||
-    (dispatchedEntry && getPreselectCacheMatchKeys(dispatchedEntry).some((key) => key.toLowerCase() === cartKey))
-  ) {
+  if (!accountId) {
+    return attributes;
+  }
+  const allEntries = getCartIntentEntries(accountId);
+  if (allEntries.length === 0) {
+    return attributes;
+  }
+  const nonQueryCount = allEntries.filter((entry) => !isQueryPathnameTarget(entry)).length;
+  const matchKeys = new Set(
+    dispatchedEntry ? getPreselectCacheMatchKeys(dispatchedEntry).map((key) => key.toLowerCase()) : [],
+  );
+  const stripKeys = new Set<string>();
+  for (const entry of allEntries) {
+    if (!isQueryPathnameTarget(entry) && nonQueryCount > 1) {
+      continue;
+    }
+    const cartKey = entry.cartUserAttribute?.toLowerCase();
+    if (cartKey && !matchKeys.has(cartKey)) {
+      stripKeys.add(cartKey);
+    }
+  }
+  if (stripKeys.size === 0) {
     return attributes;
   }
   const result: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(attributes)) {
-    if (key.toLowerCase() !== cartKey) {
+    if (!stripKeys.has(key.toLowerCase())) {
       result[key] = value;
     }
   }

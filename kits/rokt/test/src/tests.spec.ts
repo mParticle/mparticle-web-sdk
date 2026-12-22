@@ -21423,7 +21423,11 @@ describe('Rokt Forwarder', () => {
     };
 
     const setupKit = async (
-      config: { entries?: Record<string, unknown>[]; pathnameTargets?: Record<string, unknown>[] },
+      config: {
+        entries?: Record<string, unknown>[];
+        pathnameTargets?: Record<string, unknown>[];
+        queryPathnameTargets?: Record<string, unknown>[];
+      },
       launcherExtras: Record<string, unknown> = { supportsPreselectTarget: true },
     ) => {
       kit.init(
@@ -21433,6 +21437,9 @@ describe('Rokt Forwarder', () => {
             schemaVersion: 1,
             entries: config.entries ?? [],
             ...(config.pathnameTargets !== undefined ? { pathnameTargets: config.pathnameTargets } : {}),
+            ...(config.queryPathnameTargets !== undefined
+              ? { queryPathnameTargets: config.queryPathnameTargets }
+              : {}),
           }),
         },
         reportService.cb,
@@ -22032,6 +22039,224 @@ describe('Rokt Forwarder', () => {
           (window as any).mParticle.Identity.getCurrentUser = originalGetCurrentUser;
         }
       }
+    });
+
+    describe('query-string include and exclude lists on arrival', () => {
+      const LISTED = ['visa', 'amex'];
+      const QUERY_CARRY_ENTRY = {
+        ...BLANK_ONLY_ENTRY,
+        targetPageQueryInclude: ['booking_success'],
+        targetPageQueryExclude: ['booking_success=preview'],
+        attributeKeys: ['tier', 'paymenttype'],
+        preselectAttributeDefaults: { paymenttype: { value: 'visa', byLastArrival: LISTED } },
+      };
+      const carried = () =>
+        readPreselectLastArrival(ACCOUNT_ID, 'checkout/complete', 'paymenttype', LISTED, 'path-user');
+
+      afterEach(() => {
+        clearPreselectLastArrivals(ACCOUNT_ID);
+      });
+
+      it('omits preselectTarget, logs no arrival_without_fire, and keeps carried payment value intact on disqualified arrivals', async () => {
+        await setupKit({ queryPathnameTargets: [QUERY_CARRY_ENTRY] }, { supportsPreselectTarget: true });
+        const logSpy = vi.spyOn(kit.loggingService, 'logPlacementDiagnostic');
+        const hasArrivalWithoutFire = () =>
+          logSpy.mock.calls.some(([entry]) =>
+            String((entry as { message?: string })?.message).includes('[reason=arrival_without_fire]'),
+          );
+
+        // Qualifying arrival attaches preselectTarget, logs arrival_without_fire (no prior fire),
+        // and records the carried payment value.
+        window.history.replaceState({}, '', '/path-confirmation?booking_success=1');
+        await kit.selectPlacements({ identifier: '', attributes: { tier: 'gold', paymenttype: 'amex' } });
+        await vi.advanceTimersByTimeAsync(1);
+        expect(placements).toHaveBeenCalledTimes(1);
+        expect(placements.mock.calls[0][0].preselectTarget).toEqual({
+          key: 'checkout/complete',
+          kind: 'pathname',
+          pageId: 'page-confirm-99',
+        });
+        expect(hasArrivalWithoutFire()).toBe(true);
+        expect(carried()).toBe('amex');
+
+        logSpy.mockClear();
+
+        // Disqualified arrival (missing include term): omits preselectTarget, logs no arrival_without_fire,
+        // and neither records 'visa' nor clears the carried 'amex' value.
+        window.history.replaceState({}, '', '/path-confirmation?tab=notes');
+        await kit.selectPlacements({ identifier: '', attributes: { tier: 'gold', paymenttype: 'visa' } });
+        await vi.advanceTimersByTimeAsync(1);
+        expect(placements).toHaveBeenCalledTimes(2);
+        expect(placements.mock.calls[1][0].preselectTarget).toBeUndefined();
+        expect(hasArrivalWithoutFire()).toBe(false);
+        expect(carried()).toBe('amex');
+
+        // Disqualified arrival (excluded term beats include term): same guarantees.
+        window.history.replaceState({}, '', '/path-confirmation?booking_success=preview');
+        await kit.selectPlacements({ identifier: '', attributes: { tier: 'gold', paymenttype: 'visa' } });
+        await vi.advanceTimersByTimeAsync(1);
+        expect(placements).toHaveBeenCalledTimes(3);
+        expect(placements.mock.calls[2][0].preselectTarget).toBeUndefined();
+        expect(hasArrivalWithoutFire()).toBe(false);
+        expect(carried()).toBe('amex');
+
+        // Next early call still carries 'amex'.
+        window.history.replaceState({}, '', '/path-checkout');
+        kit.onRouteChange?.();
+        emitCommit();
+        await vi.advanceTimersByTimeAsync(1);
+        const earlyCall = placements.mock.calls
+          .map(([options]) => options)
+          .find((options) => options.preselect === true);
+        expect(earlyCall.attributes.paymenttype).toBe('amex');
+      });
+
+      it('strips both hosts gate-only cart keys from the launcher placement call on a host B query target cart page view', async () => {
+        const hostACartKey = 'hostACartItems';
+        const hostBCartKey = 'hostBCartItems';
+        const cartAttributes = {
+          tier: 'gold',
+          [hostACartKey]: ['sku-a'],
+          [hostBCartKey]: ['sku-b'],
+        };
+        const populatedCartUser = {
+          getMPID: () => 'path-user',
+          isLoggedIn: () => true,
+          getUserIdentities: () => ({
+            userIdentities: { customerid: 'path-user', email: 'path-user@example.test' },
+          }),
+          getAllUserAttributes: () => cartAttributes,
+        };
+        const originalGetCurrentUser = (window as any).mParticle.Identity?.getCurrentUser;
+        (window as any).mParticle.Identity = {
+          ...((window as any).mParticle.Identity || {}),
+          getCurrentUser: () => populatedCartUser,
+        };
+        kit.filters.filteredUser = populatedCartUser;
+        kit.userAttributes = { ...cartAttributes };
+        window.history.replaceState({}, '', '/browse');
+        try {
+          await setupKit(
+            {
+              entries: [
+                {
+                  pathname: '/product/*',
+                  targetPageIdentifier: 'host_a_cart_confirm',
+                  hosts: ['other-store.example.test'],
+                  attributeKeys: ['tier'],
+                  cartIntent: true,
+                  cartUserAttribute: hostACartKey,
+                },
+              ],
+              queryPathnameTargets: [
+                {
+                  pathname: '/other-cart',
+                  targetPageIdentifier: 'host_b_query_cart_confirm',
+                  targetPagePathnames: ['/other-confirm'],
+                  targetPageId: 'page-other-1',
+                  hosts: [HOST],
+                  attributeKeys: ['tier'],
+                  cartIntent: true,
+                  cartUserAttribute: hostBCartKey,
+                  targetPageQueryExclude: ['preview=1'],
+                },
+              ],
+            },
+            { supportsPreselectTarget: true },
+          );
+          kit.setUserAttribute(hostACartKey, ['sku-a']);
+          kit.setUserAttribute(hostBCartKey, ['sku-b']);
+          await vi.advanceTimersByTimeAsync(1);
+
+          kit.process({ EventDataType: MessageType.PageView, EventName: 'Browse', EventAttributes: {} });
+          await vi.advanceTimersByTimeAsync(1);
+          expect(placements).toHaveBeenCalledTimes(1);
+          expect(placements.mock.calls[0][0].preselect).toBe(true);
+          expect(placements.mock.calls[0][0].identifier).toBe('host_b_query_cart_confirm');
+          expect(placements.mock.calls[0][0].attributes).toEqual(expect.objectContaining({ tier: 'gold' }));
+          expect(placements.mock.calls[0][0].attributes).not.toHaveProperty(hostACartKey);
+          expect(placements.mock.calls[0][0].attributes).not.toHaveProperty(hostBCartKey);
+        } finally {
+          if ((window as any).mParticle.Identity) {
+            (window as any).mParticle.Identity.getCurrentUser = originalGetCurrentUser;
+          }
+        }
+      });
+
+      it('preserves both cart attributes on an on-route preselection call when two ordinary cart entries have no query targets', async () => {
+        const hostACartKey = 'hostACartItems';
+        const hostBCartKey = 'hostBCartItems';
+        const cartAttributes = {
+          tier: 'gold',
+          [hostACartKey]: ['sku-a'],
+          [hostBCartKey]: ['sku-b'],
+        };
+        const populatedCartUser = {
+          getMPID: () => 'path-user',
+          isLoggedIn: () => true,
+          getUserIdentities: () => ({
+            userIdentities: { customerid: 'path-user', email: 'path-user@example.test' },
+          }),
+          getAllUserAttributes: () => cartAttributes,
+        };
+        const originalGetCurrentUser = (window as any).mParticle.Identity?.getCurrentUser;
+        (window as any).mParticle.Identity = {
+          ...((window as any).mParticle.Identity || {}),
+          getCurrentUser: () => populatedCartUser,
+        };
+        kit.filters.filteredUser = populatedCartUser;
+        kit.userAttributes = { ...cartAttributes };
+        window.history.replaceState({}, '', '/ordinary-checkout');
+        try {
+          await setupKit(
+            {
+              entries: [
+                {
+                  pathname: '/ordinary-checkout',
+                  targetPageIdentifier: 'ordinary-confirm',
+                  hosts: [HOST],
+                  attributeKeys: ['tier'],
+                  cartIntent: true,
+                  cartUserAttribute: hostACartKey,
+                },
+                {
+                  pathname: '/other-checkout',
+                  targetPageIdentifier: 'other-confirm',
+                  hosts: ['other-store.example.test'],
+                  attributeKeys: ['tier'],
+                  cartIntent: true,
+                  cartUserAttribute: hostBCartKey,
+                },
+              ],
+            },
+            { supportsPreselectTarget: true },
+          );
+          kit.setUserAttribute(hostACartKey, ['sku-a']);
+          kit.setUserAttribute(hostBCartKey, ['sku-b']);
+          await vi.advanceTimersByTimeAsync(1);
+
+          kit.onRouteChange?.();
+          vi.setSystemTime(Date.now() + 1);
+          kit.onCheckoutIntent(
+            Object.freeze({ kind: 'cart', t: Date.now(), source: 'label', pathname: '/ordinary-checkout' }),
+          );
+          await vi.advanceTimersByTimeAsync(1);
+          expect(placements).toHaveBeenCalledTimes(1);
+          expect(placements.mock.calls[0][0].preselect).toBe(true);
+          expect(placements.mock.calls[0][0].identifier).toBe('ordinary-confirm');
+          expect(placements.mock.calls[0][0].attributes).toEqual(
+            expect.objectContaining({
+              tier: 'gold',
+              [hostACartKey]: ['sku-a'],
+              [hostBCartKey]: ['sku-b'],
+            }),
+          );
+        } finally {
+          if ((window as any).mParticle.Identity) {
+            (window as any).mParticle.Identity.getCurrentUser = originalGetCurrentUser;
+          }
+        }
+      });
     });
   });
 });
