@@ -162,6 +162,66 @@ export function getPerCallMappedNames(mappings: unknown): Set<string> {
   return names;
 }
 
+const PROTECTED_EMPTY_ATTRIBUTE_KEYS = new Set<string>([
+  'nofunctional',
+  'notargeting',
+  'donotshareorsell',
+  'gpcenabled',
+  'sandbox',
+]);
+
+export function isProtectedEmptyAttributeKey(key: string): boolean {
+  return PROTECTED_EMPTY_ATTRIBUTE_KEYS.has(key.toLowerCase());
+}
+
+function setOwnProperty(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+export function mergePlacementAttributes(
+  cached: Record<string, unknown> | null | undefined,
+  incoming: Record<string, unknown> | null | undefined,
+): Record<string, unknown> {
+  const incomingEntries: Array<[string, unknown]> = [];
+  const overriddenLowerKeys = new Set<string>();
+  if (incoming) {
+    const incomingKeys = Object.keys(incoming);
+    for (let i = 0; i < incomingKeys.length; i++) {
+      const key = incomingKeys[i];
+      const value = incoming[key];
+      if (value === '' && isProtectedEmptyAttributeKey(key)) {
+        continue;
+      }
+      overriddenLowerKeys.add(key.toLowerCase());
+      incomingEntries.push([key, value]);
+    }
+  }
+
+  const merged: Record<string, unknown> = {};
+  if (cached) {
+    const cachedKeys = Object.keys(cached);
+    for (let i = 0; i < cachedKeys.length; i++) {
+      const key = cachedKeys[i];
+      const value = cached[key];
+      if (value === '' && isProtectedEmptyAttributeKey(key)) {
+        continue;
+      }
+      if (!overriddenLowerKeys.has(key.toLowerCase())) {
+        setOwnProperty(merged, key, value);
+      }
+    }
+  }
+  for (let i = 0; i < incomingEntries.length; i++) {
+    setOwnProperty(merged, incomingEntries[i][0], incomingEntries[i][1]);
+  }
+  return merged;
+}
+
 export function removeCarryDeniedAttributes(
   attributes: Record<string, unknown> | null | undefined,
   perCallMappedNames: Set<string>,

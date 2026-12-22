@@ -228,6 +228,21 @@ function idInFlight(m: RoktManager): boolean {
     return !!(m['store'] && m['store'].identityCallInFlight);
 }
 
+const PROTECTED_EMPTY_ATTRIBUTE_KEYS: { [key: string]: true } = {
+    nofunctional: true,
+    notargeting: true,
+    donotshareorsell: true,
+    gpcenabled: true,
+    sandbox: true,
+};
+
+function isProtectedEmptyAttributeKey(key: string): boolean {
+    return Object.prototype.hasOwnProperty.call(
+        PROTECTED_EMPTY_ATTRIBUTE_KEYS,
+        key.toLowerCase()
+    );
+}
+
 function idChanged(cur: string | undefined, next: string | undefined): boolean {
     return !!(next && cur !== next);
 }
@@ -1880,21 +1895,34 @@ export default class RoktManager {
     }
 
     // The attributes to save to the user's profile, under their mapped names. Where several passed
-    // keys map to one name, the last wins, as on the call. A name is kept off when its winning passed
-    // name or the mapped name is one never saved, unless the kit reads the mapped name from the profile
-    // itself (a pre-selection cart gate), which it never sends on. That exception covers a never-saved
-    // passed name only when it is the mapped name, in any letter case, or the cart's own name, so a
-    // payment or order field stays off even when a mapping renames it to the cart gate.
+    // keys map to one name, the last non-ignored key wins, as on the call (protected blanks are
+    // ignored first). A name is kept off when its winning passed name or the mapped name is one
+    // never saved, unless the kit reads the mapped name from the profile itself (a pre-selection
+    // cart gate), which it never sends on. That exception covers a never-saved passed name only
+    // when it is the mapped name, in any letter case, or the cart's own name, so a payment or
+    // order field stays off even when a mapping renames it to the cart gate.
     private toUserAttributes(
         attributes: RoktAttributes,
         placementAttributesMapping: Dictionary<string>[]
     ): Dictionary<RoktAttributeValueType> {
         const mappingLookup = buildMappingLookup(placementAttributesMapping);
 
-        const passedKeyByMappedKey: Dictionary<string> = Object.create(null);
+        const passedEntryByMappedKey: Dictionary<{
+            key: string;
+            value: RoktAttributeValue;
+        }> = Object.create(null);
         for (const key in attributes) {
             if (hasOwnProp(attributes, key)) {
-                passedKeyByMappedKey[mappingLookup[key] || key] = key;
+                const value = attributes[key];
+                const mappedKey = mappingLookup[key] || key;
+                if (
+                    value === '' &&
+                    (isProtectedEmptyAttributeKey(mappedKey) ||
+                        isProtectedEmptyAttributeKey(key))
+                ) {
+                    continue;
+                }
+                passedEntryByMappedKey[mappedKey] = { key, value };
             }
         }
 
@@ -1917,8 +1945,8 @@ export default class RoktManager {
         };
 
         const filteredAttributes = {};
-        for (const mappedKey in passedKeyByMappedKey) {
-            const key = passedKeyByMappedKey[mappedKey];
+        for (const mappedKey in passedEntryByMappedKey) {
+            const { key, value } = passedEntryByMappedKey[mappedKey];
             const ml = mappedKey.toLowerCase();
             const kl = key.toLowerCase();
             if (
@@ -1927,7 +1955,6 @@ export default class RoktManager {
                     (kl !== 'sandbox' && !isRoktPerCallAttribute(key)) ||
                     (normalizeRoktAttributeKey(key) === CART_SOURCE_KEY && isReadByKit(mappedKey)))
             ) {
-                const value = attributes[key];
                 filteredAttributes[mappedKey] = Array.isArray(value) ? JSON.stringify(value) : value;
             }
         }
@@ -1982,8 +2009,16 @@ export default class RoktManager {
         const mappedAttributes: RoktAttributes = {};
         for (const key in attributes) {
             if (hasOwnProp(attributes, key)) {
+                const value = attributes[key];
                 const newKey = mappingLookup[key] || key;
-                mappedAttributes[newKey] = attributes[key];
+                if (
+                    value === '' &&
+                    (isProtectedEmptyAttributeKey(newKey) ||
+                        isProtectedEmptyAttributeKey(key))
+                ) {
+                    continue;
+                }
+                mappedAttributes[newKey] = value;
             }
         }
         return mappedAttributes;

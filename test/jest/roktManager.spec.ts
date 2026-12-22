@@ -17,6 +17,11 @@ import IntegrationCapture from "../../src/integrationCapture";
 import { deleteAllCookies } from './utils';
 import { resetRouteChangeMonitor } from "../../src/routeChangeMonitor";
 import KitFilterHelper from "../../src/kitFilterHelper";
+import {
+    getPerCallMappedNames,
+    mergePlacementAttributes,
+    removeCarryDeniedAttributes,
+} from '../../kits/rokt/src/selectPlacementsAttributePersistence';
 
 const resolvePromise = () => new Promise(resolve => setTimeout(resolve, 0));
 
@@ -6693,6 +6698,196 @@ describe('RoktManager', () => {
                     expect(launcherOptions()).toBe(JSON.stringify([{ attributes: launcherAttributes }]));
                 }
             );
+
+            it('drops empty values for protected privacy and sandbox keys without blocking regular empty attributes or boolean sandbox', () => {
+                const currentUser = createUser('current-mpid', { email: currentEmail });
+                useIdentityService(currentUser);
+
+                void roktManager.selectPlacements({
+                    attributes: {
+                        firstname: '',
+                        noFunctional: '',
+                        NOTARGETING: '',
+                        doNotShareOrSell: '',
+                        gpcEnabled: '',
+                        SANDBOX: '',
+                    },
+                });
+                void roktManager.selectPlacements({
+                    attributes: {
+                        sandbox: false,
+                        firstname: 'Jane',
+                    },
+                });
+
+                expect(identify).not.toHaveBeenCalled();
+                expect(writesByMPID(currentUser)).toEqual({
+                    'current-mpid': [{ firstname: '' }, { firstname: 'Jane' }],
+                });
+                expect(launcherOptions()).toBe(
+                    JSON.stringify([
+                        { attributes: { firstname: '', email: currentEmail } },
+                        { attributes: { sandbox: false, firstname: 'Jane', email: currentEmail } },
+                    ])
+                );
+            });
+
+            it('clears an ordinary saved attribute on blank selectPlacements while preserving a protected key across the core write and active forwarder', () => {
+                const kitUserAttributes: Record<string, unknown> = {};
+                const sentToLauncher: Array<Record<string, unknown>> = [];
+                const forwarderSetUserAttribute = jest.fn((key: string, value: unknown) => {
+                    kitUserAttributes[key] = value;
+                });
+                const currentUser = createUser('current-mpid', { email: currentEmail });
+                (currentUser.setUserAttributes as jest.Mock).mockImplementation((attrs: Record<string, unknown>) => {
+                    for (const key of Object.keys(attrs)) {
+                        forwarderSetUserAttribute(key, attrs[key]);
+                    }
+                });
+                useIdentityService(currentUser);
+                const prevKit = roktManager.kit;
+                roktManager.kit = {
+                    ...prevKit,
+                    selectPlacements: jest.fn((opts: IRoktSelectPlacementsOptions) => {
+                        const incoming = opts.attributes || {};
+                        const merged: Record<string, unknown> = { ...kitUserAttributes, ...incoming };
+                        sentToLauncher.push(merged);
+                        return Promise.resolve({} as IRoktSelection);
+                    }),
+                } as IRoktKit;
+
+                try {
+                    void roktManager.selectPlacements({ attributes: { tier: 'gold', noTargeting: true } });
+                    void roktManager.selectPlacements({ attributes: { tier: '', noTargeting: '' } });
+                    void roktManager.selectPlacements({ attributes: {} });
+
+                    expect(forwarderSetUserAttribute).toHaveBeenCalledWith('tier', 'gold');
+                    expect(forwarderSetUserAttribute).toHaveBeenCalledWith('tier', '');
+                    expect(forwarderSetUserAttribute).toHaveBeenCalledWith('noTargeting', true);
+                    expect(forwarderSetUserAttribute).not.toHaveBeenCalledWith('noTargeting', '');
+                    expect(kitUserAttributes.tier).toBe('');
+                    expect(kitUserAttributes.noTargeting).toBe(true);
+                    expect(sentToLauncher[0].tier).toBe('gold');
+                    expect(sentToLauncher[0].noTargeting).toBe(true);
+                    expect(sentToLauncher[1].tier).toBe('');
+                    expect(sentToLauncher[1].noTargeting).toBe(true);
+                    expect(sentToLauncher[2].tier).toBe('');
+                    expect(sentToLauncher[2].noTargeting).toBe(true);
+                } finally {
+                    roktManager.kit = prevKit;
+                }
+            });
+
+            it('writes empty strings to the profile for kit-kept cart and ordinary attributes while skipping protected keys', () => {
+                const currentUser = createUser('current-mpid', { email: currentEmail });
+                useIdentityService(currentUser);
+                const prevKit = roktManager.kit;
+                roktManager.kit = {
+                    ...prevKit,
+                    isProfileKeptAttribute: (key: string) => key.toLowerCase() === 'cartitems',
+                } as unknown as IRoktKit;
+
+                try {
+                    void roktManager.selectPlacements({
+                        attributes: {
+                            cartItems: '',
+                            tier: '',
+                            noFunctional: '',
+                        },
+                    });
+
+                    expect(writesByMPID(currentUser)).toEqual({
+                        'current-mpid': [{ cartItems: '', tier: '' }],
+                    });
+                } finally {
+                    roktManager.kit = prevKit;
+                }
+            });
+
+            it('keeps an earlier mapped protected value when a later alias maps a blank to sandbox, and drops blanks mapped from a protected source key', () => {
+                const currentUser = createUser('current-mpid', { email: currentEmail });
+                useIdentityService(currentUser);
+                const prevMapping = roktManager['placementAttributesMapping'];
+                roktManager['placementAttributesMapping'] = [
+                    { jsmap: null, map: 'sb1', maptype: 'UserAttributeClass.Name', value: 'sandbox' },
+                    { jsmap: null, map: 'sb2', maptype: 'UserAttributeClass.Name', value: 'sandbox' },
+                    { jsmap: null, map: 'noTargeting', maptype: 'UserAttributeClass.Name', value: 'custom_opt_out' },
+                ];
+
+                try {
+                    void roktManager.selectPlacements({
+                        attributes: {
+                            sb1: true,
+                            sb2: '',
+                            noTargeting: '',
+                        },
+                    });
+
+                    expect(writesByMPID(currentUser)).toEqual({
+                        'current-mpid': [{}],
+                    });
+                    expect(launcherOptions()).toBe(
+                        JSON.stringify([{ attributes: { sandbox: true, email: currentEmail } }])
+                    );
+                } finally {
+                    roktManager['placementAttributesMapping'] = prevMapping;
+                }
+            });
+
+            it('ignores a protected blank alias before selecting the winning profile alias while keeping ordinary blank precedence and order/payment exclusions', () => {
+                const storedProfile: Record<string, unknown> = { noTargeting: false };
+                const currentUser = createUser('current-mpid', { email: currentEmail });
+                (currentUser.setUserAttributes as jest.Mock).mockImplementation((attrs: Record<string, unknown>) => {
+                    Object.assign(storedProfile, attrs);
+                });
+                useIdentityService(currentUser);
+                const prevMapping = roktManager['placementAttributesMapping'];
+                roktManager['placementAttributesMapping'] = [
+                    { jsmap: null, map: 'opt1', maptype: 'UserAttributeClass.Name', value: 'noTargeting' },
+                    { jsmap: null, map: 'opt2', maptype: 'UserAttributeClass.Name', value: 'noTargeting' },
+                    { jsmap: null, map: 't1', maptype: 'UserAttributeClass.Name', value: 'tier' },
+                    { jsmap: null, map: 't2', maptype: 'UserAttributeClass.Name', value: 'tier' },
+                    { jsmap: null, map: 'p1', maptype: 'UserAttributeClass.Name', value: 'plan' },
+                    { jsmap: null, map: 'orderId', maptype: 'UserAttributeClass.Name', value: 'plan' },
+                ];
+
+                try {
+                    void roktManager.selectPlacements({
+                        attributes: {
+                            opt1: true,
+                            opt2: '',
+                            t1: 'gold',
+                            t2: '',
+                            p1: 'pro',
+                            orderId: 'ord-1',
+                        },
+                    });
+
+                    expect(storedProfile).toEqual({ noTargeting: true, tier: '' });
+                    const reloadedCache = removeCarryDeniedAttributes(
+                        storedProfile,
+                        getPerCallMappedNames(roktManager['placementAttributesMapping'])
+                    );
+                    expect(mergePlacementAttributes(reloadedCache, {})).toEqual({
+                        noTargeting: true,
+                        tier: '',
+                    });
+                    expect(launcherOptions()).toBe(
+                        JSON.stringify([
+                            {
+                                attributes: {
+                                    noTargeting: true,
+                                    tier: '',
+                                    plan: 'ord-1',
+                                    email: currentEmail,
+                                },
+                            },
+                        ])
+                    );
+                } finally {
+                    roktManager['placementAttributesMapping'] = prevMapping;
+                }
+            });
 
             it("characterisation: the background identify keeps the current user's other identities alongside the passed email", () => {
                 const currentUser = createUser('current-mpid', {

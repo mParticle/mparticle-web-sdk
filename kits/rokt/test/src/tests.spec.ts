@@ -6,6 +6,7 @@ import {
   isLegacyPersistenceDenied,
   isPerCallAttribute,
   isSelectPlacementsAttributePersistenceDenied,
+  mergePlacementAttributes,
   removeSelectPlacementsAttributePersistenceDeniedAttributes,
 } from '../../src/selectPlacementsAttributePersistence';
 import {
@@ -9345,6 +9346,18 @@ describe('Rokt Forwarder', () => {
         expect(kit.isProfileKeptAttribute('CARTITEMS')).toBe(true);
         expect(kit.isProfileKeptAttribute('paymenttype')).toBe(false);
         expect(kit.isProfileKeptAttribute('cart_items')).toBe(false);
+      });
+      it('does not restore a cached non-empty cart attribute after selectPlacements clears it with an empty string', async () => {
+        userAttributes = { tier: 'gold', basketContents: '[{"id":"1"}]' };
+        await reinit(buildSettings({ cartIntent: true, cartUserAttribute: 'basketContents' }));
+        (kit as any).userAttributes = { tier: 'gold', basketContents: '[{"id":"1"}]' };
+
+        await kit.selectPlacements({
+          identifier: 'checkout',
+          attributes: { basketContents: '' },
+        });
+
+        expect((kit as any).userAttributes.basketContents).toBe('');
       });
       it('ignores the cart attribute on an entry whose setting leaves cartIntent out', async () => {
         await reinit(buildSettings({ cartUserAttribute: 'cartItems' }));
@@ -22257,6 +22270,196 @@ describe('Rokt Forwarder', () => {
           }
         }
       });
+    });
+  });
+
+  describe('empty-value attribute overrides and protected keys', () => {
+    it('lets an empty call attribute override and clear a case-mismatched cached user attribute without overriding protected keys', async () => {
+      const kit = (window as any).mParticle.forwarder;
+      const placements = vi.fn().mockResolvedValue({});
+      const prevLauncher = kit.launcher;
+      const prevFilters = kit.filters;
+      const prevMpid = kit._userAttributesMpid;
+      try {
+        await kit.init({ accountId: '123456' }, reportService.cb, true, null, {});
+        kit.launcher = { selectPlacements: placements } as any;
+        kit.filters = {
+          userAttributeFilters: [],
+          filterUserAttributes: (attrs: Record<string, unknown>) => ({ ...attrs }),
+          filteredUser: {
+            getMPID: () => '12345',
+            getUserIdentities: () => ({ userIdentities: {} }),
+            getAllUserAttributes: () => ({}),
+          },
+        } as any;
+        kit.userAttributes = {
+          FirstName: 'Ada',
+          custom_attr: 'stored',
+          noFunctional: 'true',
+          noTargeting: 'true',
+          doNotShareOrSell: 'true',
+          gpcEnabled: 'true',
+          sandbox: 'true',
+        };
+        kit._userAttributesMpid = '12345';
+
+        await kit.selectPlacements({
+          identifier: 'checkout',
+          attributes: {
+            firstname: '',
+            custom_attr: '',
+            noFunctional: '',
+            NOTARGETING: '',
+            doNotShareOrSell: '',
+            gpcEnabled: '',
+            SANDBOX: '',
+          },
+        });
+
+        expect(placements).toHaveBeenCalledTimes(1);
+        const firstSent = placements.mock.calls[0][0].attributes;
+        expect(firstSent.firstname).toBe('');
+        expect(firstSent.FirstName).toBeUndefined();
+        expect(firstSent.custom_attr).toBe('');
+        expect(firstSent.noFunctional).toBe('true');
+        expect(firstSent.noTargeting).toBe('true');
+        expect(firstSent.doNotShareOrSell).toBe('true');
+        expect(firstSent.gpcEnabled).toBe('true');
+        expect(firstSent.sandbox).toBe('true');
+        expect(firstSent.SANDBOX).toBeUndefined();
+
+        await kit.selectPlacements({
+          identifier: 'checkout',
+          attributes: {},
+        });
+
+        expect(placements).toHaveBeenCalledTimes(2);
+        const secondSent = placements.mock.calls[1][0].attributes;
+        expect(secondSent.FirstName).toBeUndefined();
+        expect(secondSent.firstname).toBe('');
+        expect(secondSent.custom_attr).toBe('');
+        expect(secondSent.noFunctional).toBe('true');
+        expect(secondSent.noTargeting).toBe('true');
+        expect(secondSent.doNotShareOrSell).toBe('true');
+        expect(secondSent.gpcEnabled).toBe('true');
+        expect(secondSent.sandbox).toBe('true');
+      } finally {
+        kit.launcher = prevLauncher;
+        kit.filters = prevFilters;
+        kit._userAttributesMpid = prevMpid;
+      }
+    });
+
+    it('does not restore a cached attribute excluded by the active workspace filter after a blank override', async () => {
+      const kit = (window as any).mParticle.forwarder;
+      const placements = vi.fn().mockResolvedValue({});
+      const prevLauncher = kit.launcher;
+      const prevFilters = kit.filters;
+      const prevMpid = kit._userAttributesMpid;
+      try {
+        await kit.init({ accountId: '123456' }, reportService.cb, true, null, {});
+        kit.launcher = { selectPlacements: placements } as any;
+        kit.filters = {
+          userAttributeFilters: [],
+          filterUserAttributes: (attrs: Record<string, unknown>) =>
+            Object.fromEntries(Object.entries(attrs).filter(([key]) => key.toLowerCase() !== 'tier')),
+          filteredUser: {
+            getMPID: () => '12345',
+            getUserIdentities: () => ({ userIdentities: {} }),
+            getAllUserAttributes: () => ({}),
+          },
+        } as any;
+        kit.userAttributes = { tier: 'gold', other: 'keep' };
+        kit._userAttributesMpid = '12345';
+
+        await kit.selectPlacements({
+          identifier: 'checkout',
+          attributes: { tier: '' },
+        });
+
+        expect(placements).toHaveBeenCalledTimes(1);
+        expect(placements.mock.calls[0][0].attributes.tier).toBeUndefined();
+        expect(kit.userAttributes).toEqual({ other: 'keep' });
+
+        await kit.selectPlacements({
+          identifier: 'checkout',
+          attributes: {},
+        });
+
+        expect(placements).toHaveBeenCalledTimes(2);
+        expect(placements.mock.calls[1][0].attributes.tier).toBeUndefined();
+        expect(placements.mock.calls[1][0].attributes.other).toBe('keep');
+      } finally {
+        kit.launcher = prevLauncher;
+        kit.filters = prevFilters;
+        kit._userAttributesMpid = prevMpid;
+      }
+    });
+
+    it('reads each incoming property once in mergePlacementAttributes so changing getters stay consistent', () => {
+      let reads = 0;
+      const incoming: Record<string, unknown> = {};
+      Object.defineProperty(incoming, 'sandbox', {
+        enumerable: true,
+        get() {
+          reads += 1;
+          return reads === 1 ? 'false' : '';
+        },
+      });
+
+      const merged = mergePlacementAttributes({ sandbox: 'true' }, incoming);
+      expect(reads).toBe(1);
+      expect(merged.sandbox).toBe('false');
+    });
+
+    it('clears an ordinary attribute while preserving a protected key across three selectPlacements calls on the attached RoktKit', async () => {
+      const kit = (window as any).mParticle.forwarder;
+      const placements = vi.fn().mockResolvedValue({});
+      const prevLauncher = kit.launcher;
+      const prevFilters = kit.filters;
+      const prevMpid = kit._userAttributesMpid;
+      const profileAttributes: Record<string, unknown> = {};
+
+      try {
+        const currentUser = {
+          getMPID: () => '12345',
+          getUserIdentities: () => ({ userIdentities: { email: 'shopper@example.com' } }),
+          getAllUserAttributes: () => ({ ...profileAttributes }),
+        };
+
+        await kit.init({ accountId: '123456' }, reportService.cb, true, null, {});
+        kit.launcher = { selectPlacements: placements } as any;
+        kit.filters = {
+          userAttributeFilters: [],
+          filterUserAttributes: (attrs: Record<string, unknown>) => ({ ...attrs }),
+          filteredUser: currentUser,
+        } as any;
+        kit._userAttributesMpid = '12345';
+
+        profileAttributes.tier = 'gold';
+        profileAttributes.noTargeting = true;
+        kit.setUserAttribute('tier', 'gold');
+        kit.setUserAttribute('noTargeting', true);
+        await kit.selectPlacements({ identifier: 'checkout', attributes: { tier: 'gold', noTargeting: true } });
+        profileAttributes.tier = '';
+        kit.setUserAttribute('tier', '');
+        await kit.selectPlacements({ identifier: 'checkout', attributes: { tier: '', noTargeting: '' } });
+        await kit.selectPlacements({ identifier: 'checkout', attributes: {} });
+
+        expect(kit.userAttributes.tier).toBe('');
+        expect(kit.userAttributes.noTargeting).toBe(true);
+        expect(placements).toHaveBeenCalledTimes(3);
+        expect(placements.mock.calls[0][0].attributes.tier).toBe('gold');
+        expect(placements.mock.calls[0][0].attributes.noTargeting).toBe(true);
+        expect(placements.mock.calls[1][0].attributes.tier).toBe('');
+        expect(placements.mock.calls[1][0].attributes.noTargeting).toBe(true);
+        expect(placements.mock.calls[2][0].attributes.tier).toBe('');
+        expect(placements.mock.calls[2][0].attributes.noTargeting).toBe(true);
+      } finally {
+        kit.launcher = prevLauncher;
+        kit.filters = prevFilters;
+        kit._userAttributesMpid = prevMpid;
+      }
     });
   });
 });

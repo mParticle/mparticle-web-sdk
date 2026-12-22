@@ -22,6 +22,7 @@ import type { IUserIdentities } from '@mparticle/web-sdk';
 import {
   getPerCallMappedNames,
   isSelectPlacementsAttributePersistenceDenied,
+  mergePlacementAttributes,
   normalizeAttributeKey,
   removeCarryDeniedAttributes,
 } from './selectPlacementsAttributePersistence';
@@ -3418,7 +3419,7 @@ class RoktKit implements KitInterface {
     attributes: Record<string, unknown>,
     entryKey?: string,
   ): Record<string, unknown> {
-    const merged = { ...this.withoutCarryDeniedAttributes(this.userAttributes), ...attributes };
+    const merged = mergePlacementAttributes(this.withoutCarryDeniedAttributes(this.userAttributes), attributes);
     const filtered = this.filterPreselectAttributes(merged);
     const identities = this.returnUserIdentities(this.filters?.filteredUser || null) as Record<string, unknown>;
     const partner = withoutPreselectCartGateAttribute(
@@ -3837,7 +3838,7 @@ class RoktKit implements KitInterface {
       userChanged &&
       !this.getMappedEmailSha256Key() &&
       Object.prototype.hasOwnProperty.call(attributes, RoktKit.EMAIL_SHA256_KEY);
-    const placementAttributes: Record<string, unknown> = { ...cachedUserAttributes, ...attributes };
+    const placementAttributes: Record<string, unknown> = mergePlacementAttributes(cachedUserAttributes, attributes);
     if (stripUnverifiedEmailSha256) {
       delete placementAttributes[RoktKit.EMAIL_SHA256_KEY];
     }
