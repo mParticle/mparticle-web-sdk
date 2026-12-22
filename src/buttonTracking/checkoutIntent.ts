@@ -135,6 +135,8 @@ const steps = new RegExp(
 // "Save and continue" also saves profile, address and card forms, so it is a step only on a checkout segment's route
 // that isn't an account or confirmation page.
 const routeGatedSteps = /^save and continue$/;
+const withoutProtectionSteps =
+    /^(?:let's |lets |go to |proceed to |continue to |secure )?(?:check ?out|checkout)(?: now| securely| as guest)? without(?: [^ ]+){0,3} protection$/;
 const CART_NOUN = '(?:(?:my|your|the) )?(?:shopping )?(?:cart|bag|basket)';
 // "Add to bag", "Add 2 to cart", and "カートに追加する": a click that puts something in the cart.
 const addToCartLabels = new RegExp(
@@ -410,7 +412,8 @@ function isCommitLabel(text: string, isLink: boolean, pathname: string, control:
 // step_beats_commit_labels; a kit-supplied confirm label counts before the label
 // rules; a confirm label on any source
 // counts before the look-alike exclusions veto; then a wallet-named control,
-// wallet phrases and steps. An add-to-cart label, links included, or a control
+// wallet phrases and steps. An add-to-cart label, links included, counts ahead
+// of the "without ... protection" checkout-step suffix fallback, and a control
 // that opens the cart on the page counts only where none of those do.
 export function classifyIntent(
     control: Element,
@@ -513,6 +516,12 @@ function classifyLabels(
         ) {
             return { kind: 'checkout_step', source: 'label' };
         }
+    }
+    if (cart && cart.adds) {
+        return cart;
+    }
+    if (cores.some(text => withoutProtectionSteps.test(text))) {
+        return { kind: 'checkout_step', source: 'label' };
     }
     return cart;
 }

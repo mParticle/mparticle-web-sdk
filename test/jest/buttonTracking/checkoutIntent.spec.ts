@@ -412,6 +412,15 @@ describe('checkoutIntent', () => {
             ['Klarna', 'Pay later with Klarna', undefined],
             ['Pay in 4 interest-free payments. Learn more', null, undefined],
             ["Let's Check Out", null, 'checkout_step'],
+            ['Proceed to Checkout', null, 'checkout_step'],
+            ['Checkout Without Shipping Protection', null, 'checkout_step'],
+            ['Check Out Without Protection', null, 'checkout_step'],
+            ['Proceed to Checkout Without Shipping Protection', null, 'checkout_step'],
+            ['Checkout without package shipping transit protection', null, 'checkout_step'],
+            ['Checkout without extra package shipping transit protection', null, undefined],
+            ['Checkout without account', null, undefined],
+            ['Checkout without signing in', null, undefined],
+            ['Checkout without protection plan', null, undefined],
             ['Continue to Review', null, 'checkout_step'],
             ['Continue to checkout', null, 'checkout_step'],
             ['Continue to Checkout >', null, 'checkout_step'],
@@ -437,6 +446,32 @@ describe('checkoutIntent', () => {
                 button.setAttribute('aria-label', ariaLabel);
             }
             expect(classify([button], '/checkout')).toBe(expected);
+        });
+        it('keeps wallet and add-to-cart intent ahead of a without-protection checkout suffix', () => {
+            const wallet = control(
+                '<button aria-label="Checkout without protection">PayPal</button>'
+            );
+            expect(classifyIntent(wallet, '/cart')).toEqual({
+                kind: 'wallet',
+                source: 'brand',
+            });
+            const add = control(
+                '<button class="btn-primary" aria-label="Checkout without protection">Add item to bag</button>'
+            );
+            expect(classifyIntent(add, '/product/123')).toEqual({
+                kind: 'cart',
+                source: 'label',
+                adds: true,
+            });
+            expect(
+                classifyIntent(add, '/product/123', {
+                    checkout_step: ['.btn-primary'],
+                })
+            ).toEqual({
+                kind: 'cart',
+                source: 'label',
+                adds: true,
+            });
         });
         it('reads a plain link as a commit only when it places, submits or completes an order', () => {
             expect(classify([control('<a href="/order">Place order</a>')], '/checkout')).toBe('commit');
