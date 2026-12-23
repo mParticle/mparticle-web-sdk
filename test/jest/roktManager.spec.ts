@@ -7072,6 +7072,7 @@ describe('RoktManager', () => {
             });
 
             describe('from a real IntegrationCapture', () => {
+                const originalLocationDescriptor = Object.getOwnPropertyDescriptor(window, 'location');
                 const originalLocation = window.location;
 
                 const visit = (url: string) => {
@@ -7083,7 +7084,11 @@ describe('RoktManager', () => {
                     (kit.selectPlacements as jest.Mock).mock.calls[0][0].attributes.passbackconversiontrackingid;
 
                 afterEach(() => {
-                    window.location = originalLocation;
+                    if (originalLocationDescriptor) {
+                        Object.defineProperty(window, 'location', originalLocationDescriptor);
+                    } else {
+                        (window as any).location = originalLocation;
+                    }
                     deleteAllCookies();
                     window.localStorage.clear();
                 });

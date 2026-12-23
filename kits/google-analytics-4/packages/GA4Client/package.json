@@ -30,7 +30,7 @@
         "@mparticle/web-kit-wrapper": "^1.0.5",
         "chai": "^4.2.0",
         "eslint": "^7.25.0",
-        "eslint-config-prettier": "8.3.0",
+        "eslint-config-prettier": "8.10.2",
         "eslint-plugin-prettier": "3.4.1",
         "karma": "^6.4.4",
         "karma-chai": "^0.1.0",
@@ -44,7 +44,7 @@
         "@rollup/plugin-node-resolve": "^16.0.3",
         "should": "13.2.3",
         "sinon": "^15.1.0",
-        "terser": "5.51.3"
+        "terser": "5.51.4"
     },
     "dependencies": {
         "@mparticle/web-sdk": "^3.0.0"

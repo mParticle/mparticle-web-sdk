@@ -92,6 +92,7 @@ describe('Integration Capture', () => {
     });
 
     describe('capture V2 modes gating in helpers', () => {
+        const originalLocationDescriptor = Object.getOwnPropertyDescriptor(window, 'location');
         const originalLocation = window.location as any;
 
         beforeEach(() => {
@@ -106,7 +107,11 @@ describe('Integration Capture', () => {
         });
 
         afterEach(() => {
-            window.location = originalLocation;
+            if (originalLocationDescriptor) {
+                Object.defineProperty(window, 'location', originalLocationDescriptor);
+            } else {
+                (window as any).location = originalLocation;
+            }
             deleteAllCookies();
             window.localStorage.clear();
         });
@@ -192,6 +197,8 @@ describe('Integration Capture', () => {
     describe('#capture', () => {
         const originalLocation = window.location;
 
+        const originalLocationDescriptor = Object.getOwnPropertyDescriptor(window, 'location');
+
         beforeEach(() => {
             delete (window as any).location;
             (window as any).location = {
@@ -206,7 +213,11 @@ describe('Integration Capture', () => {
         });
 
         afterEach(() => {
-            window.location = originalLocation;
+            if (originalLocationDescriptor) {
+                Object.defineProperty(window, 'location', originalLocationDescriptor);
+            } else {
+                (window as any).location = originalLocation;
+            }
             window.localStorage.clear();
             jest.restoreAllMocks();
         });
@@ -1119,6 +1130,7 @@ describe('Integration Capture', () => {
     });
 
     describe('#captureQueryParams', () => {
+        const originalLocationDescriptor = Object.getOwnPropertyDescriptor(window, 'location');
         const originalLocation = window.location;
 
         beforeEach(() => {
@@ -1133,7 +1145,11 @@ describe('Integration Capture', () => {
         });
 
         afterEach(() => {
-            window.location = originalLocation;
+            if (originalLocationDescriptor) {
+                Object.defineProperty(window, 'location', originalLocationDescriptor);
+            } else {
+                (window as any).location = originalLocation;
+            }
             jest.restoreAllMocks();
         });
 
