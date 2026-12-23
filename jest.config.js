@@ -1,5 +1,4 @@
 module.exports = {
-    preset: 'ts-jest',
     testEnvironment: 'jsdom',
     // The built mParticle.js file needs to exist for integration tests
     setupFiles: ['./test/jest/setup.ts', './dist/mparticle.js'],
@@ -11,19 +10,22 @@ module.exports = {
     // (no .spec suffix) so they don't need exclusion.
     testPathIgnorePatterns: ['<rootDir>/kits/adobe', '<rootDir>/kits/rokt'],
     transform: {
-        '^.+\\.(js)$': 'ts-jest',
+        'kits/rokt/src/(?!selectPlacementsAttributePersistence).+\\.ts$':
+            '<rootDir>/test/jest/roktKitTransformer.js',
+        '^.+\\.(ts|tsx|js)$': [
+            'ts-jest',
+            {
+                tsconfig: {
+                    allowJs: true,
+                },
+            },
+        ],
     },
     // Some src modules import each other with an explicit .js extension, which resolves at
     // build time but not under ts-jest. Strip it so the .ts source is found.
     moduleNameMapper: {
+        '^@mparticle/web-sdk/internal$': '<rootDir>/src/internal-types.ts',
         '^(\\.{1,2}/.*)\\.js$': '$1',
-    },
-    globals: {
-        'ts-jest': {
-            tsconfig: {
-                allowJs: true,
-            },
-        },
     },
     // Cover all of src/, not only the files a test imported.
     collectCoverageFrom: ['src/**/*.{ts,js}', '!src/**/*.d.ts'],
