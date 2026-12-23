@@ -123,6 +123,7 @@ export default class RoktManager {
      * Omitted and non-boolean flags are unchanged; initialization opt-outs still win.
      * Works without a Rokt kit; a loaded kit uses the combined flags on its
      * next call. Pass the same flags in launcherOptions on the next page load.
+     * noRoktFunctional applies to Rokt only and leaves mParticle's storage on.
      */
     setPrivacyControl(control: IRoktPrivacyControl): void;
     /**

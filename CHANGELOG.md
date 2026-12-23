@@ -2,6 +2,28 @@
 
 ## [Unreleased]
 
+## [3.46.0] - 2026-12-23
+
+### Added
+
+- Add noRoktFunctional, a Rokt-only functional opt-out
+- Support query-filtered arrivals with queryPathnameTargets
+
+### Fixed
+
+- Split already-built mixed batches on noRoktFunctional opt-out
+- Defer in-flight selectPlacements identify
+- Guard empty protected keys and case-insensitive selectPlacements overrides
+- Match checkout without protection step labels
+
+### Changed
+
+- Bump semver from 7.7.4 to 7.8.6 in /kits/google-analytics-4/packages/GA4Client in the security group across 1 directory
+- Bump gradle/actions/setup-gradle from 6.4.1 to 6.5.0 in /.github/workflows in the minor-and-patch group across 1 directory
+- Bump GA4Server Terser to 5.51.4
+- Bump Terser to 5.51.4 in 28 Web SDK kits
+- Add RoktManager-to-RoktKit three-call integration test
+
 ## [3.45.0] - 2026-12-18
 
 ### Added

@@ -3,6 +3,7 @@ export interface IRoktLauncherOptions extends Dictionary<any> {
     noDeviceId?: boolean;
     noDeviceID?: boolean;
     noFunctional?: boolean;
+    noRoktFunctional?: boolean;
     noTargeting?: boolean;
     doNotShareOrSell?: boolean;
     sessionId?: string;
