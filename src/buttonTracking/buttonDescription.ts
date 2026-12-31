@@ -1397,20 +1397,25 @@ function distinctNames(names: Array<string | undefined>): string[] {
     );
 }
 
-// What names a payment option: the names shoppers read, then its hand-written
-// ids. An option shoppers read no name for, such as a bare radio beside its
-// text, is named by its hand-written value last.
-function optionNames(radio: Element): string[] {
-    const shown = shownOptionNames(radio);
+function optionNamesFromShown(
+    radio: Element,
+    shown: Array<string | undefined>
+): string[] {
+    const hasShown = shown.some(name => !!name);
     return distinctNames(
         shown.concat(
             stableIdentifier(attr(radio, 'id')),
             firstIdentifier(radio, TEST_ID_ATTRIBUTES),
-            distinctNames(shown).length
-                ? undefined
-                : stableIdentifier(attr(radio, 'value'))
+            hasShown ? undefined : stableIdentifier(attr(radio, 'value'))
         )
     );
+}
+
+// What names a payment option: the names shoppers read, then its hand-written
+// ids. An option shoppers read no name for, such as a bare radio beside its
+// text, is named by its hand-written value last.
+function optionNames(radio: Element): string[] {
+    return optionNamesFromShown(radio, shownOptionNames(radio));
 }
 
 // The payment radio a click picks and the names of its option, for the Rokt
@@ -1440,6 +1445,42 @@ export function describePaymentChoice(
 const CHECKED_RADIO =
     'input[type="radio"]:checked, [role~="radio"][aria-checked="true"], [role~="menuitemradio"][aria-checked="true"]';
 
+function checkedPaymentCandidates(): NodeListOf<Element> | undefined {
+    const checked = document.querySelectorAll(CHECKED_RADIO);
+    const budget = MAX_READS * 4;
+    if (checked.length <= budget) {
+        return checked;
+    }
+
+    // Unrelated controls should not spend the payment-scan budget. Keep this
+    // selector a superset of isPaymentQuestion, which still decides eligibility.
+    const selectors: string[] = [];
+    for (const radio of CHECKED_RADIO.split(', ')) {
+        for (const stem of ['pay', 'tender', 'gateway']) {
+            selectors.push(`${radio}[name*="${stem}" i]`);
+            for (const group of QUESTION_GROUP.split(', ')) {
+                for (const attribute of ['id', 'name', 'aria-label']) {
+                    const question = `${group}[${attribute}*="${stem}" i]`;
+                    selectors.push(`${question} ${radio}`);
+                    // closest() can also name a radio that is itself the group.
+                    if (group.charAt(0) === '[') {
+                        selectors.push(`${radio}${question}`);
+                    } else if (radio.charAt(0) === '[') {
+                        selectors.push(`${question}${radio}`);
+                    }
+                }
+            }
+        }
+    }
+    try {
+        const candidates = document.querySelectorAll(selectors.join(', '));
+        return candidates.length <= budget ? candidates : undefined;
+    } catch {
+        // Older browsers may not support the case-insensitive attribute selector.
+        return undefined;
+    }
+}
+
 function isRadioShown(radio: Element): boolean {
     return (
         isElementVisible(radio) ||
@@ -1457,33 +1498,48 @@ function isRadioShown(radio: Element): boolean {
 // layouts, whose copies share the names shoppers read but not their ids. An
 // option shoppers see no name for is told apart by its ids.
 export function describeCheckedPaymentChoice(): IPaymentChoice | undefined {
-    const allRadios = Array.from(document.querySelectorAll(CHECKED_RADIO)).filter(
-        radio =>
+    const checked = checkedPaymentCandidates();
+    if (!checked) {
+        return undefined;
+    }
+    const allRadios: Element[] = [];
+    for (let i = 0; i < checked.length; i++) {
+        const radio = checked[i];
+        if (
             isPicked(radio) &&
             attr(radio, 'aria-hidden') !== 'true' &&
             !isNoTrack(radio) &&
             isPaymentQuestion(radio)
-    );
+        ) {
+            allRadios.push(radio);
+            // A partial scan could report a payment method on an ambiguous page.
+            if (allRadios.length > MAX_READS) {
+                return undefined;
+            }
+        }
+    }
+    // Query results are in document order, where each subtree is contiguous.
     const leafRadios = allRadios.filter(
-        radio =>
-            !allRadios.some(other => other !== radio && radio.contains(other))
+        (radio, index) =>
+            index === allRadios.length - 1 ||
+            !radio.contains(allRadios[index + 1])
     );
     const shownRadios = leafRadios.filter(isRadioShown);
     const radios = shownRadios.length ? shownRadios : leafRadios;
-    const choices = radios.map(radio => {
-            const shown = distinctNames(shownOptionNames(radio));
-            const names = optionNames(radio);
-            return {
-                radio,
-                names,
-                option: (shown.length ? shown : names).join('\n'),
-            };
-        });
-    return choices.length &&
-        choices.every(choice => choice.option === choices[0].option) &&
-        choices[0].names.length
-        ? { radio: choices[0].radio, names: choices[0].names }
-        : undefined;
+    let firstOption: string | undefined;
+    let firstChoice: IPaymentChoice | undefined;
+    for (const radio of radios) {
+        const shown = distinctNames(shownOptionNames(radio));
+        const names = optionNamesFromShown(radio, shown);
+        const option = (shown.length ? shown : names).join('\n');
+        if (firstOption === undefined) {
+            firstOption = option;
+            firstChoice = names.length ? { radio, names } : undefined;
+        } else if (option !== firstOption) {
+            return undefined;
+        }
+    }
+    return firstChoice;
 }
 
 // Read once the page has handled the click, which may have cancelled it.

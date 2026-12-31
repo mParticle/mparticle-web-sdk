@@ -1009,6 +1009,43 @@ describe('ButtonTracker', () => {
             expect(JSON.stringify(logEvent.mock.calls)).not.toContain('paypal');
         });
 
+        it('logs a confirm click and sends intent when a large checked-radio result is narrowed without startsWith', () => {
+            startTracker();
+            paymentRadio(true);
+            document.body.insertAdjacentHTML(
+                'beforeend',
+                '<span role="radio" aria-checked="true"></span>'.repeat(256)
+            );
+            const confirm = trustedClick(button('Place order'));
+            const onClick = listener(winAdd, 'click');
+            const startsWith = Object.getOwnPropertyDescriptor(
+                String.prototype,
+                'startsWith'
+            )!;
+            Object.defineProperty(String.prototype, 'startsWith', {
+                value: undefined,
+            });
+            try {
+                onClick(confirm);
+            } finally {
+                Object.defineProperty(
+                    String.prototype,
+                    'startsWith',
+                    startsWith
+                );
+            }
+            afterPaint();
+
+            expect(logEvent).toHaveBeenCalledTimes(1);
+            expect(logEvent.mock.calls[0][0].name).toBe('Auto Button Click');
+            expect(notify).toHaveBeenCalledWith(
+                expect.objectContaining({ kind: 'commit' })
+            );
+            expect(pick).toHaveBeenCalledWith(
+                expect.objectContaining({ names: ['paypal', 'paypal-option'] })
+            );
+        });
+
         const rolePaymentRadio = () => {
             document.body.insertAdjacentHTML(
                 'beforeend',

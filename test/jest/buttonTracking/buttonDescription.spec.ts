@@ -1875,6 +1875,77 @@ describe('describeCheckedPaymentChoice', () => {
         });
     });
 
+    it.each([
+        [
+            'a named native radio',
+            '<input type="radio" name="PAYMENT_METHOD" id="card" checked><label for="card">Credit card</label>',
+            'credit card',
+        ],
+        [
+            'a role radio in a named group',
+            '<div role="radiogroup" aria-label="Preferred Tender"><button role="radio" id="card" aria-checked="true">Credit card</button></div>',
+            'credit card',
+        ],
+        [
+            'a role radio that is itself a group',
+            '<fieldset role="radio" id="card" aria-checked="true" aria-label="Payment card"></fieldset>',
+            'payment card',
+        ],
+    ])('keeps %s when narrowing a large checked-radio result', (_, payment, name) => {
+        document.body.innerHTML =
+            '<input type="radio" name="shipping_speed" checked>' + payment;
+        const query = jest
+            .spyOn(document, 'querySelectorAll')
+            .mockReturnValueOnce({ length: 257 } as NodeListOf<Element>);
+        try {
+            const card = byId('card');
+            expect(describeCheckedPaymentChoice()).toEqual({
+                radio: card,
+                names: [name, 'card'],
+            });
+            expect(Array.from(query.mock.results[1].value)).toEqual([card]);
+        } finally {
+            query.mockRestore();
+        }
+    });
+
+    it('does not inspect checked radios when the narrowed result exceeds the read budget', () => {
+        const read = jest.fn(() => {
+            throw new Error('Unexpected candidate inspection');
+        });
+        const overBudget = {
+            length: 257,
+            get 0() {
+                return read();
+            },
+        } as unknown as NodeListOf<Element>;
+        const query = jest
+            .spyOn(document, 'querySelectorAll')
+            .mockReturnValueOnce(overBudget)
+            .mockReturnValueOnce(overBudget);
+        try {
+            expect(describeCheckedPaymentChoice()).toBeUndefined();
+            expect(read).not.toHaveBeenCalled();
+        } finally {
+            query.mockRestore();
+        }
+    });
+
+    it.each([64, 65])('handles %i eligible checked radios with the same visible name', count => {
+        document.body.innerHTML =
+            '<div role="radiogroup" aria-label="Payment method">' +
+            '<button role="radio" aria-checked="true">Credit card</button>'.repeat(count) +
+            '</div>';
+
+        const choice = describeCheckedPaymentChoice();
+        if (count === 64) {
+            expect(choice?.radio).toBe(document.querySelector('[role="radio"]'));
+            expect(choice?.names).toEqual(['credit card']);
+        } else {
+            expect(choice).toBeUndefined();
+        }
+    });
+
     it('names a checked payment radio shoppers read no name for by its hand-written value last', () => {
         document.body.innerHTML =
             '<input type="radio" name="payment-method-list" id="radio-payment-method-list-3" value="CREDIT" checked><span>Credit or debit card</span>' +
@@ -1908,6 +1979,22 @@ describe('describeCheckedPaymentChoice', () => {
             radio: document.querySelector('[data-testid="paypal-option"]'),
             names: ['paypal', 'paypal-option'],
         });
+    });
+
+    it('keeps the same native choice as its payment wrapper becomes checked', () => {
+        document.body.innerHTML =
+            '<fieldset name="payment"><div role="radio" aria-checked="false" id="wrapper" aria-label="Card option">' +
+            '<input type="radio" name="payment_method" id="card"><label for="card">Credit card</label></div></fieldset>';
+        const card = byId('card') as HTMLInputElement;
+        const choice = { radio: card, names: ['credit card', 'card'] };
+
+        expect(describeCheckedPaymentChoice()).toBeUndefined();
+
+        card.checked = true;
+        expect(describeCheckedPaymentChoice()).toEqual(choice);
+
+        byId('wrapper').setAttribute('aria-checked', 'true');
+        expect(describeCheckedPaymentChoice()).toEqual(choice);
     });
 
     it('counts a role radio wrapping its checked native input as one option', () => {
