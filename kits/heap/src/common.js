@@ -1,5 +1,6 @@
 function Common() {
     this.forwardingSuspended = false;
+    this.sharedResetDeferred = false;
     this.awaitingFilteredRecovery = false;
     this.resetSucceededAwaitingIdentity = false;
     this.resetSucceededSeq = -1;
@@ -8,7 +9,30 @@ function Common() {
     this.pendingLogoutUser = null;
     this.pendingLogoutBeforeAttrs = null;
     this.lastMpid = null;
+    this.postLogoutEventMpid = null;
+    this.postLogoutStore = null;
+    this.postLogoutStoreMpid = null;
 }
+
+var MAX_SAFE_MPID = 9007199254740991;
+
+Common.hasMpidValue = function(mpid) {
+    return mpid !== undefined && mpid !== null && mpid !== '' && mpid !== 0;
+};
+
+Common.isValidMpid = function(mpid) {
+    if (typeof mpid === 'string') {
+        return true;
+    }
+    if (typeof mpid === 'number') {
+        return (
+            isFinite(mpid) &&
+            Math.floor(mpid) === mpid &&
+            Math.abs(mpid) <= MAX_SAFE_MPID
+        );
+    }
+    return false;
+};
 
 Common.attrValuesEqual = function(a, b) {
     if (a === b) {
@@ -48,6 +72,7 @@ Common.prototype.resetSession = function() {
                 this.onHeapReset();
             }
             this.forwardingSuspended = false;
+            this.sharedResetDeferred = false;
             return { ok: true };
         }
     } catch (e) {

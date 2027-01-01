@@ -694,6 +694,831 @@ describe('Heap Forwarder', function () {
             done();
         });
 
+        it('should drop pending logout events and purchases whose MPID differs from the incoming user while replaying matching MPIDs', function (done) {
+            window.heap = new MockHeapForwarder();
+            var freshForwarder = new mParticle.forwarder.constructor();
+            freshForwarder.init(
+                {
+                    applicationId: 'test-app-id',
+                    userIdentificationType: 'customerid',
+                    forwardWebRequestsServerSide: false,
+                },
+                reportService.cb,
+                false
+            );
+            var userA = {
+                getMPID: function () {
+                    return 'mpid-a';
+                },
+                getUserIdentities: function () {
+                    return {
+                        userIdentities: {
+                            customerid: 'user-a',
+                        },
+                    };
+                },
+            };
+            var anonUser = {
+                getMPID: function () {
+                    return 'mpid-anon';
+                },
+                getUserIdentities: function () {
+                    return {
+                        userIdentities: {},
+                    };
+                },
+            };
+            freshForwarder.onUserIdentified(userA);
+            var store = {
+                mpid: 'mpid-store',
+                activeForwarders: [freshForwarder],
+            };
+            freshForwarder._lt(0, store).should.equal(true);
+
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Delayed Departing Event',
+                EventAttributes: { from: 'a' },
+                MPID: 'mpid-a',
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Store MPID Event',
+                EventAttributes: { from: 'store' },
+                MPID: 'mpid-store',
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.Commerce,
+                EventCategory: 16,
+                EventName: 'eCommerce - Purchase',
+                EventAttributes: { order_id: 'ord-a' },
+                MPID: 'mpid-a',
+                ProductAction: {
+                    ProductActionType: 7,
+                    ProductList: [
+                        {
+                            Name: 'Widget A',
+                            Sku: 'sku-a',
+                            Price: 10,
+                            Quantity: 1,
+                            TotalProductAmount: 10,
+                            Attributes: {},
+                        },
+                    ],
+                },
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Incoming Anon Event',
+                EventAttributes: { from: 'anon' },
+                MPID: 'mpid-anon',
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.Commerce,
+                EventCategory: 16,
+                EventName: 'eCommerce - Purchase',
+                EventAttributes: { order_id: 'ord-anon' },
+                MPID: 'mpid-anon',
+                ProductAction: {
+                    ProductActionType: 7,
+                    ProductList: [
+                        {
+                            Name: 'Widget Anon',
+                            Sku: 'sku-anon',
+                            Price: 20,
+                            Quantity: 1,
+                            TotalProductAmount: 20,
+                            Attributes: {},
+                        },
+                    ],
+                },
+            });
+            window.heap.events.length.should.equal(0);
+
+            freshForwarder._lt(3, store).should.equal(true);
+            freshForwarder._lt(1, store).should.equal(true);
+            freshForwarder.onLogoutComplete(anonUser);
+            freshForwarder.onUserIdentified(anonUser);
+            freshForwarder._lt(2, store).should.equal(false);
+
+            window.heap.events.should.eql([
+                'Incoming Anon Event',
+                'Item',
+                'Product Action: Purchase',
+            ]);
+            window.heap.eventProperties.should.eql([
+                { from: 'anon' },
+                {
+                    product_name: 'Widget Anon',
+                    product_price: 20,
+                    product_quantity: 1,
+                    total_product_amount: 20,
+                    product_id: 'sku-anon',
+                },
+                {
+                    order_id: 'ord-anon',
+                    skus: ['sku-anon'],
+                },
+            ]);
+
+            window.heap.events = [];
+            var numericStore = {
+                mpid: '123',
+                activeForwarders: [freshForwarder],
+            };
+            freshForwarder._lt(0, numericStore).should.equal(true);
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Numeric Match Event',
+                EventAttributes: { ok: true },
+                MPID: 123,
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Numeric Zero Event',
+                EventAttributes: { ok: true },
+                MPID: 0,
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'String Zero Event',
+                EventAttributes: { ok: false },
+                MPID: '0',
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Numeric Mismatch Event',
+                EventAttributes: { ok: false },
+                MPID: 999,
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Non-Primitive MPID Event',
+                EventAttributes: { ok: false },
+                MPID: {
+                    toString: function () {
+                        return '123';
+                    },
+                },
+            });
+            freshForwarder._lt(3, numericStore).should.equal(true);
+            freshForwarder._lt(1, numericStore).should.equal(true);
+            freshForwarder._lt(2, numericStore).should.equal(false);
+            window.heap.events.should.eql([
+                'Numeric Match Event',
+                'Numeric Zero Event',
+            ]);
+
+            var unsafeNumericMpid = Math.pow(2, 53);
+
+            window.heap.events = [];
+            var safeBoundaryStore = {
+                mpid: '9007199254740991',
+                activeForwarders: [freshForwarder],
+            };
+            freshForwarder._lt(0, safeBoundaryStore).should.equal(true);
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Safe Max Integer Match',
+                EventAttributes: { ok: true },
+                MPID: 9007199254740991,
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Unsafe Integer Event',
+                EventAttributes: { ok: false },
+                MPID: unsafeNumericMpid,
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Fractional MPID Event',
+                EventAttributes: { ok: false },
+                MPID: 123.5,
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'NaN MPID Event',
+                EventAttributes: { ok: false },
+                MPID: NaN,
+            });
+            freshForwarder._lt(3, safeBoundaryStore).should.equal(true);
+            freshForwarder._lt(1, safeBoundaryStore).should.equal(true);
+            freshForwarder._lt(2, safeBoundaryStore).should.equal(false);
+            window.heap.events.should.eql(['Safe Max Integer Match']);
+
+            window.heap.events = [];
+            var fullWidthStore = {
+                mpid: '9007199254740992',
+                activeForwarders: [freshForwarder],
+            };
+            freshForwarder._lt(0, fullWidthStore).should.equal(true);
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Rounded Numeric Event',
+                EventAttributes: { ok: false },
+                MPID: unsafeNumericMpid,
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Exact String Match Event',
+                EventAttributes: { ok: true },
+                MPID: '9007199254740992',
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Adjacent String Mismatch Event',
+                EventAttributes: { ok: false },
+                MPID: '9007199254740993',
+            });
+            freshForwarder._lt(3, fullWidthStore).should.equal(true);
+            freshForwarder._lt(1, fullWidthStore).should.equal(true);
+            freshForwarder._lt(2, fullWidthStore).should.equal(false);
+            window.heap.events.should.eql(['Exact String Match Event']);
+
+            window.heap.events = [];
+            var unsafeIncomingStore = {
+                mpid: unsafeNumericMpid,
+                activeForwarders: [freshForwarder],
+            };
+            freshForwarder._lt(0, unsafeIncomingStore).should.equal(true);
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Event Against Unsafe Incoming',
+                EventAttributes: { ok: false },
+                MPID: '9007199254740992',
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Unset Event Against Unsafe Incoming',
+                EventAttributes: { ok: false },
+            });
+            freshForwarder._lt(3, unsafeIncomingStore).should.equal(true);
+            freshForwarder._lt(1, unsafeIncomingStore).should.equal(true);
+            freshForwarder._lt(2, unsafeIncomingStore).should.equal(false);
+            window.heap.events.should.eql([]);
+
+            window.heap.events = [];
+            var zeroIncomingStore = {
+                mpid: 0,
+                activeForwarders: [freshForwarder],
+            };
+            freshForwarder._lt(0, zeroIncomingStore).should.equal(true);
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Valid Event With Zero Incoming',
+                EventAttributes: { ok: true },
+                MPID: '123',
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Missing MPID Event',
+                EventAttributes: { ok: true },
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Unsafe Event With Zero Incoming',
+                EventAttributes: { ok: false },
+                MPID: unsafeNumericMpid,
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Object Event With Zero Incoming',
+                EventAttributes: { ok: false },
+                MPID: {
+                    toString: function () {
+                        return '0';
+                    },
+                },
+            });
+            freshForwarder._lt(3, zeroIncomingStore).should.equal(true);
+            freshForwarder._lt(1, zeroIncomingStore).should.equal(true);
+            freshForwarder._lt(2, zeroIncomingStore).should.equal(false);
+            window.heap.events.should.eql([
+                'Valid Event With Zero Incoming',
+                'Missing MPID Event',
+            ]);
+            done();
+        });
+
+        it('should drop departing-user events and purchases draining directly after logout while forwarding incoming, missing-MPID, and pre-logout events', function (done) {
+            window.heap = new MockHeapForwarder();
+            var freshForwarder = new mParticle.forwarder.constructor();
+            freshForwarder.init(
+                {
+                    applicationId: 'test-app-id',
+                    userIdentificationType: 'customerid',
+                    forwardWebRequestsServerSide: false,
+                },
+                reportService.cb,
+                false
+            );
+            var userA = {
+                getMPID: function () {
+                    return 'mpid-a';
+                },
+                getUserIdentities: function () {
+                    return {
+                        userIdentities: {
+                            customerid: 'user-a',
+                        },
+                    };
+                },
+            };
+            var anonUser = {
+                getMPID: function () {
+                    return 'mpid-anon';
+                },
+                getUserIdentities: function () {
+                    return {
+                        userIdentities: {},
+                    };
+                },
+            };
+
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Pre-Identify Event',
+                EventAttributes: { stage: 'init' },
+                MPID: 'mpid-initial',
+            });
+            freshForwarder.onUserIdentified(userA);
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'User A Event',
+                EventAttributes: { from: 'a' },
+                MPID: 'mpid-a',
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.Commerce,
+                EventCategory: 16,
+                EventName: 'eCommerce - Purchase',
+                EventAttributes: { order_id: 'ord-a-live' },
+                MPID: 'mpid-a',
+                ProductAction: {
+                    ProductActionType: 7,
+                    ProductList: [
+                        {
+                            Name: 'Widget A Live',
+                            Sku: 'sku-a-live',
+                            Price: 15,
+                            Quantity: 1,
+                            TotalProductAmount: 15,
+                            Attributes: {},
+                        },
+                    ],
+                },
+            });
+            window.heap.events.should.eql([
+                'Pre-Identify Event',
+                'User A Event',
+                'Item',
+                'Product Action: Purchase',
+            ]);
+
+            var store = {
+                mpid: 'mpid-anon',
+                activeForwarders: [freshForwarder],
+            };
+            freshForwarder._lt(0, store).should.equal(true);
+            freshForwarder._lt(3, store).should.equal(true);
+            freshForwarder._lt(1, store).should.equal(true);
+            freshForwarder.onLogoutComplete(anonUser);
+            freshForwarder.onUserIdentified(anonUser);
+            freshForwarder._lt(2, store).should.equal(false);
+
+            window.heap.events = [];
+            window.heap.eventProperties = [];
+
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Queued Departing Event',
+                EventAttributes: { from: 'a' },
+                MPID: 'mpid-a',
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.Commerce,
+                EventCategory: 16,
+                EventName: 'eCommerce - Purchase',
+                EventAttributes: { order_id: 'ord-a-queued' },
+                MPID: 'mpid-a',
+                ProductAction: {
+                    ProductActionType: 7,
+                    ProductList: [
+                        {
+                            Name: 'Widget A Queued',
+                            Sku: 'sku-a-queued',
+                            Price: 10,
+                            Quantity: 1,
+                            TotalProductAmount: 10,
+                            Attributes: {},
+                        },
+                    ],
+                },
+            });
+            freshForwarder.process({
+                EventDataType: 20,
+                EventName: 'Queued Departing Media',
+                EventAttributes: { from: 'a' },
+                MPID: 'mpid-a',
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Non-Primitive Direct Event',
+                EventAttributes: { ok: false },
+                MPID: {
+                    toString: function () {
+                        return 'mpid-anon';
+                    },
+                },
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Incoming Anon Direct Event',
+                EventAttributes: { from: 'anon' },
+                MPID: 'mpid-anon',
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.Commerce,
+                EventCategory: 16,
+                EventName: 'eCommerce - Purchase',
+                EventAttributes: { order_id: 'ord-anon-direct' },
+                MPID: 'mpid-anon',
+                ProductAction: {
+                    ProductActionType: 7,
+                    ProductList: [
+                        {
+                            Name: 'Widget Anon Direct',
+                            Sku: 'sku-anon-direct',
+                            Price: 25,
+                            Quantity: 1,
+                            TotalProductAmount: 25,
+                            Attributes: {},
+                        },
+                    ],
+                },
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'No MPID Event',
+                EventAttributes: { from: 'none' },
+            });
+
+            window.heap.events.should.eql([
+                'Incoming Anon Direct Event',
+                'Item',
+                'Product Action: Purchase',
+                'No MPID Event',
+            ]);
+            window.heap.eventProperties.should.eql([
+                { from: 'anon' },
+                {
+                    product_name: 'Widget Anon Direct',
+                    product_price: 25,
+                    product_quantity: 1,
+                    total_product_amount: 25,
+                    product_id: 'sku-anon-direct',
+                },
+                {
+                    order_id: 'ord-anon-direct',
+                    skus: ['sku-anon-direct'],
+                },
+                { from: 'none' },
+            ]);
+
+            window.heap.events = [];
+            var numericStore = {
+                mpid: '123',
+                activeForwarders: [freshForwarder],
+            };
+            freshForwarder._lt(0, numericStore).should.equal(true);
+            freshForwarder._lt(3, numericStore).should.equal(true);
+            freshForwarder._lt(1, numericStore).should.equal(true);
+            freshForwarder._lt(2, numericStore).should.equal(false);
+
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Numeric Mismatch Direct Event',
+                EventAttributes: { ok: false },
+                MPID: 999,
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.Commerce,
+                EventCategory: 16,
+                EventName: 'eCommerce - Purchase',
+                EventAttributes: { order_id: 'ord-999' },
+                MPID: 999,
+                ProductAction: {
+                    ProductActionType: 7,
+                    ProductList: [
+                        {
+                            Name: 'Widget 999',
+                            Sku: 'sku-999',
+                            Price: 5,
+                            Quantity: 1,
+                            TotalProductAmount: 5,
+                            Attributes: {},
+                        },
+                    ],
+                },
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Numeric Match Direct Event',
+                EventAttributes: { ok: true },
+                MPID: 123,
+            });
+            window.heap.events.should.eql(['Numeric Match Direct Event']);
+            freshForwarder.common.lastMpid.should.equal('mpid-anon');
+
+            window.heap.events = [];
+            freshForwarder.onLogoutComplete();
+            expect(freshForwarder.common.postLogoutEventMpid).to.be.null;
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Post No-Arg Logout Event',
+                EventAttributes: { ok: true },
+                MPID: 'mpid-next',
+            });
+            window.heap.events.should.eql(['Post No-Arg Logout Event']);
+            done();
+        });
+
+        it('should forward tagged incoming events before logout and fall back or recover when pending getMPID is non-primitive or throws', function (done) {
+            window.heap = new MockHeapForwarder();
+            var freshForwarder = new mParticle.forwarder.constructor();
+            var loggedErrors = [];
+            var loggedVerbose = [];
+            freshForwarder.logger = {
+                error: function (err) {
+                    loggedErrors.push(err.message);
+                },
+                verbose: function (msg) {
+                    loggedVerbose.push(msg);
+                },
+            };
+            freshForwarder.init(
+                {
+                    applicationId: 'test-app-id',
+                    userIdentificationType: 'customerid',
+                    forwardWebRequestsServerSide: false,
+                },
+                reportService.cb,
+                false
+            );
+            var userA = {
+                getMPID: function () {
+                    return 'mpid-a';
+                },
+                getUserIdentities: function () {
+                    return {
+                        userIdentities: {
+                            customerid: 'user-a',
+                        },
+                    };
+                },
+            };
+            freshForwarder.onUserIdentified(userA);
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Alias Before Identify Event',
+                EventAttributes: { ok: true },
+                MPID: 'mpid-b',
+            });
+            window.heap.events.should.eql(['Alias Before Identify Event']);
+
+            window.heap.events = [];
+            var nonPrimitiveStore = {
+                mpid: 'mpid-anon',
+                activeForwarders: [freshForwarder],
+            };
+            freshForwarder._lt(0, nonPrimitiveStore).should.equal(true);
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Departing Queued Event',
+                MPID: 'mpid-a',
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.Commerce,
+                EventCategory: 16,
+                EventName: 'eCommerce - Purchase',
+                MPID: 'mpid-a',
+                ProductAction: {
+                    ProductActionType: 7,
+                    ProductList: [],
+                },
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Incoming Replay Event',
+                MPID: 'mpid-anon',
+            });
+            freshForwarder.onLogoutComplete({
+                getMPID: function () {
+                    return {
+                        toString: function () {
+                            return 'mpid-anon';
+                        },
+                    };
+                },
+                getUserIdentities: function () {
+                    return { userIdentities: {} };
+                },
+            });
+            freshForwarder._lt(3, nonPrimitiveStore).should.equal(true);
+            freshForwarder._lt(1, nonPrimitiveStore).should.equal(true);
+            freshForwarder._lt(2, nonPrimitiveStore).should.equal(false);
+            window.heap.events.should.eql(['Incoming Replay Event']);
+            freshForwarder.common.postLogoutEventMpid.should.equal('mpid-anon');
+            loggedErrors.should.eql([]);
+            loggedVerbose.should.eql([
+                'Dropped pending event on MPID mismatch',
+                'Dropped pending commerce event on MPID mismatch',
+            ]);
+
+            window.heap.events = [];
+            var getMpidCalls = 0;
+            var throwStore = {
+                mpid: 'mpid-throw-next',
+                activeForwarders: [freshForwarder],
+            };
+            var throwingUser = {
+                getMPID: function () {
+                    getMpidCalls += 1;
+                    throw new Error('getMPID failed');
+                },
+                getUserIdentities: function () {
+                    return { userIdentities: {} };
+                },
+            };
+            freshForwarder._lt(0, throwStore).should.equal(true);
+            freshForwarder.common.pendingLogoutUser = throwingUser;
+            freshForwarder._lt(3, throwStore).should.equal(true);
+            freshForwarder._lt(1, throwStore).should.equal(true);
+            freshForwarder._lt(2, throwStore).should.equal(false);
+            getMpidCalls.should.equal(1);
+            loggedErrors.should.eql(['getMPID failed']);
+            expect(freshForwarder.common.pendingLogoutOps).to.be.null;
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Departing After Throwing Getter',
+                MPID: 'mpid-a',
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'After Throwing Getter',
+                MPID: 'mpid-throw-next',
+            });
+            window.heap.events.should.eql(['After Throwing Getter']);
+            done();
+        });
+
+        it('should track the live store MPID after logout when another user signs in without calling onUserIdentified', function (done) {
+            window.heap = new MockHeapForwarder();
+            var freshForwarder = new mParticle.forwarder.constructor();
+            freshForwarder.init(
+                {
+                    applicationId: 'test-app-id',
+                    userIdentificationType: 'customerid',
+                    forwardWebRequestsServerSide: false,
+                },
+                reportService.cb,
+                false
+            );
+            var store = {
+                mpid: 'mpid-anon',
+                activeForwarders: [freshForwarder],
+            };
+            freshForwarder._lt(0, store).should.equal(true);
+            freshForwarder._lt(3, store).should.equal(true);
+            freshForwarder._lt(1, store).should.equal(true);
+            freshForwarder._lt(2, store).should.equal(false);
+
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Departing During Settle',
+                MPID: 'mpid-a',
+            });
+            window.heap.events.should.eql([]);
+
+            store.mpid = 'mpid-l';
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Stale Departing After Login',
+                MPID: 'mpid-a',
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Stale Anon After Login',
+                MPID: 'mpid-anon',
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Signed In Event',
+                EventAttributes: { from: 'l' },
+                MPID: 'mpid-l',
+            });
+            freshForwarder.process({
+                EventDataType: MessageType.Commerce,
+                EventCategory: 16,
+                EventName: 'eCommerce - Purchase',
+                EventAttributes: { order_id: 'ord-l' },
+                MPID: 'mpid-l',
+                ProductAction: {
+                    ProductActionType: 7,
+                    ProductList: [
+                        {
+                            Name: 'Widget L',
+                            Sku: 'sku-l',
+                            Price: 30,
+                            Quantity: 1,
+                            TotalProductAmount: 30,
+                            Attributes: {},
+                        },
+                    ],
+                },
+            });
+            freshForwarder.process({
+                EventDataType: 20,
+                EventName: 'Signed In Media',
+                EventAttributes: { from: 'l' },
+                MPID: 'mpid-l',
+            });
+            window.heap.events.should.eql([
+                'Signed In Event',
+                'Item',
+                'Product Action: Purchase',
+                'Signed In Media',
+            ]);
+
+            window.heap.events = [];
+            store.mpid = 0;
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Mismatch After Store Zero',
+                MPID: 'mpid-m',
+            });
+            freshForwarder.common.postLogoutEventMpid.should.equal('mpid-l');
+            window.heap.events.should.eql([]);
+
+            store.mpid = Math.pow(2, 53);
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'Untagged After Unsafe Store',
+            });
+            freshForwarder.common.postLogoutEventMpid.should.equal('mpid-l');
+            window.heap.events.should.eql(['Untagged After Unsafe Store']);
+
+            window.heap.events = [];
+            store.mpid = 'mpid-m';
+            freshForwarder.process({
+                EventDataType: MessageType.PageEvent,
+                EventName: 'After Store Zero Recovery',
+                MPID: 'mpid-m',
+            });
+            freshForwarder.common.postLogoutEventMpid.should.equal('mpid-m');
+            window.heap.events.should.eql(['After Store Zero Recovery']);
+
+            var originalMParticle = window.mParticle;
+            try {
+                var ownerStore = {
+                    mpid: 'mpid-anon',
+                    configuredForwarders: [freshForwarder],
+                    activeForwarders: [freshForwarder],
+                };
+                window.mParticle = {
+                    _instances: {
+                        default_instance: {
+                            _Store: ownerStore,
+                        },
+                    },
+                };
+                window.heap.events = [];
+                freshForwarder.onLogoutComplete({
+                    getMPID: function () {
+                        return 'mpid-anon';
+                    },
+                    getUserIdentities: function () {
+                        return { userIdentities: {} };
+                    },
+                });
+                ownerStore.mpid = 'mpid-next-user';
+                freshForwarder.process({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Stale Anon No Lt',
+                    MPID: 'mpid-anon',
+                });
+                freshForwarder.process({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Next User No Lt',
+                    MPID: 'mpid-next-user',
+                });
+                window.heap.events.should.eql(['Next User No Lt']);
+            } finally {
+                window.mParticle = originalMParticle;
+            }
+            done();
+        });
+
         it('should reset an initialized inactive kit on _lt logout even when it stays excluded and suspend if reset fails', function (done) {
             window.heap = new MockHeapForwarder();
             var resetCount = 0;

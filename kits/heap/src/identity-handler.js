@@ -90,25 +90,47 @@ IdentityHandler.prototype.onUserIdentified = function(mParticleUser) {
     if (mpid !== null && mpid !== undefined) {
         this.common.lastMpid = mpid;
     }
+    if (this.common.postLogoutEventMpid !== null) {
+        if (typeof this.common.recordPostLogoutEventGuard === 'function') {
+            this.common.recordPostLogoutEventGuard(mpid);
+        } else {
+            this.common.postLogoutEventMpid = Common.hasMpidValue(mpid)
+                ? mpid
+                : null;
+        }
+    }
 
     if (identity) {
-        if (this.common.forwardingSuspended) {
+        if (
+            this.common.forwardingSuspended ||
+            this.common.sharedResetDeferred
+        ) {
             this.common.userAttributes = {};
         }
         window.heap.identify(identity);
         if (typeof this.common.onHeapIdentify === 'function') {
             this.common.onHeapIdentify();
         }
-        if (this.common.forwardingSuspended) {
+        if (
+            this.common.forwardingSuspended ||
+            this.common.sharedResetDeferred
+        ) {
             this.common.forwardingSuspended = false;
+            this.common.sharedResetDeferred = false;
             this.common.awaitingFilteredRecovery = false;
             this.common.resetSucceededAwaitingIdentity = false;
             this.common.resetSucceededSeq = -1;
         }
-    } else if (this.common.forwardingSuspended) {
+    } else if (
+        this.common.forwardingSuspended ||
+        this.common.sharedResetDeferred
+    ) {
         if (
-            this.common.shouldDeferSharedReset &&
-            this.common.shouldDeferSharedReset()
+            (this.common.shouldDeferSharedReset &&
+                this.common.shouldDeferSharedReset()) ||
+            (this.common.sharedResetDeferred &&
+                this.common.isSharedHeapOwnedByOther &&
+                this.common.isSharedHeapOwnedByOther())
         ) {
             return;
         }
@@ -119,6 +141,7 @@ IdentityHandler.prototype.onUserIdentified = function(mParticleUser) {
             this.common.resetSucceededAwaitingIdentity = false;
             this.common.resetSucceededSeq = -1;
             this.common.forwardingSuspended = false;
+            this.common.sharedResetDeferred = false;
             this.common.awaitingFilteredRecovery = false;
             return;
         }
@@ -143,16 +166,37 @@ IdentityHandler.prototype.onLogoutComplete = function(
     if (this.common.pendingLogoutOps && mParticleUser) {
         this.common.pendingLogoutUser = mParticleUser;
     }
-    if (
-        mParticleUser &&
-        typeof mParticleUser.getMPID === 'function' &&
-        mParticleUser.getMPID() !== null &&
-        mParticleUser.getMPID() !== undefined
-    ) {
-        this.common.lastMpid = mParticleUser.getMPID();
+    var mpid = null;
+    if (mParticleUser) {
+        try {
+            if (typeof mParticleUser.getMPID === 'function') {
+                mpid = mParticleUser.getMPID();
+            }
+        } catch (e) {
+            mpid = null;
+        }
+    }
+    if (mpid !== null && mpid !== undefined) {
+        this.common.lastMpid = mpid;
+    }
+    if (typeof this.common.recordPostLogoutEventGuard === 'function') {
+        this.common.recordPostLogoutEventGuard(mpid);
+    } else {
+        this.common.postLogoutEventMpid = Common.hasMpidValue(mpid)
+            ? mpid
+            : null;
     }
     if (this.common.logoutHandled) {
         this.common.logoutHandled = false;
+        return;
+    }
+
+    if (
+        this.common.sharedResetDeferred &&
+        this.common.isSharedHeapOwnedByOther &&
+        this.common.isSharedHeapOwnedByOther()
+    ) {
+        this.common.userAttributes = {};
         return;
     }
 

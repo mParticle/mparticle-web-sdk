@@ -16,6 +16,11 @@ UserAttributeHandler.prototype.onRemoveUserAttribute = function(
 ) {
     if (
         this.common.forwardingSuspended ||
+        (this.common.sharedResetDeferred &&
+            !(
+                this.common.hasVerifiedHeapReset &&
+                this.common.hasVerifiedHeapReset()
+            )) ||
         (this.common.pendingLogoutOps &&
             this.common.isSharedHeapOwnedByOther &&
             this.common.isSharedHeapOwnedByOther())
@@ -40,6 +45,11 @@ UserAttributeHandler.prototype.onSetUserAttribute = function(
 ) {
     if (
         this.common.forwardingSuspended ||
+        (this.common.sharedResetDeferred &&
+            !(
+                this.common.hasVerifiedHeapReset &&
+                this.common.hasVerifiedHeapReset()
+            )) ||
         (this.common.pendingLogoutOps &&
             this.common.isSharedHeapOwnedByOther &&
             this.common.isSharedHeapOwnedByOther())

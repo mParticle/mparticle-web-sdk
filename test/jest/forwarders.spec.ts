@@ -4371,6 +4371,1705 @@ describe('Forwarders kit blocking', () => {
                 ]);
             });
 
+            it('drops delayed departing-user events and purchases sent in onUserAlias while replaying matching incoming MPID ops', () => {
+                const mockHeap = createMockHeap();
+                (window as any).heap = mockHeap;
+                const heapKit = createConfiguredHeapKit(false);
+
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const anonUser = createMockUser('mpid-anon', false, {});
+                const { mpInstance, identity } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: anonUser,
+                    kits: [heapKit],
+                });
+
+                (heapKit as any).onUserIdentified(userA);
+                let tracksDuringAlias = -1;
+
+                identity.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-anon',
+                            is_logged_in: false,
+                            context: null,
+                        },
+                    },
+                    'mpid-a',
+                    null,
+                    {
+                        userIdentities: {},
+                        onUserAlias: () => {
+                            mpInstance._Forwarders.sendEventToForwarders({
+                                EventDataType: MessageType.PageEvent,
+                                EventName: 'Delayed Departing Event',
+                                EventAttributes: { from: 'a' },
+                                MPID: 'mpid-a',
+                            } as any);
+                            mpInstance._Forwarders.sendEventToForwarders({
+                                EventDataType: MessageType.Commerce,
+                                EventCategory: 16,
+                                EventName: 'eCommerce - Purchase',
+                                EventAttributes: { order_id: 'ord-a' },
+                                MPID: 'mpid-a',
+                                ProductAction: {
+                                    ProductActionType: 7,
+                                    ProductList: [
+                                        {
+                                            Name: 'Widget A',
+                                            Sku: 'SKU-A',
+                                            Price: 10,
+                                            Quantity: 1,
+                                            TotalProductAmount: 10,
+                                            Attributes: {},
+                                        },
+                                    ],
+                                },
+                            } as any);
+                            mpInstance._Forwarders.sendEventToForwarders({
+                                EventDataType: MessageType.PageEvent,
+                                EventName: 'Incoming Anon Event',
+                                EventAttributes: { from: 'anon' },
+                                MPID: 'mpid-anon',
+                            } as any);
+                            mpInstance._Forwarders.sendEventToForwarders({
+                                EventDataType: MessageType.Commerce,
+                                EventCategory: 16,
+                                EventName: 'eCommerce - Purchase',
+                                EventAttributes: { order_id: 'ord-anon' },
+                                MPID: 'mpid-anon',
+                                ProductAction: {
+                                    ProductActionType: 7,
+                                    ProductList: [
+                                        {
+                                            Name: 'Widget Anon',
+                                            Sku: 'SKU-ANON',
+                                            Price: 20,
+                                            Quantity: 1,
+                                            TotalProductAmount: 20,
+                                            Attributes: {},
+                                        },
+                                    ],
+                                },
+                            } as any);
+                            tracksDuringAlias = mockHeap.trackCalls.length;
+                        },
+                    } as any,
+                    Constants.IdentityMethods.Logout,
+                    {},
+                    false
+                );
+
+                expect(tracksDuringAlias).toBe(0);
+                expect(mockHeap.identity).toBeNull();
+                expect(mockHeap.trackCalls).toEqual([
+                    {
+                        identity: null,
+                        name: 'Incoming Anon Event',
+                        properties: { from: 'anon' },
+                    },
+                    {
+                        identity: null,
+                        name: 'Item',
+                        properties: {
+                            product_name: 'Widget Anon',
+                            product_price: 20,
+                            product_quantity: 1,
+                            total_product_amount: 20,
+                            product_id: 'SKU-ANON',
+                        },
+                    },
+                    {
+                        identity: null,
+                        name: 'Product Action: Purchase',
+                        properties: {
+                            order_id: 'ord-anon',
+                            skus: ['SKU-ANON'],
+                        },
+                    },
+                ]);
+            });
+
+            it('rejects unsafe numeric 64-bit MPIDs during onUserAlias replay while comparing full-width strings and treating numeric 0 as unset', () => {
+                const mockHeap = createMockHeap();
+                (window as any).heap = mockHeap;
+                const heapKit = createConfiguredHeapKit(false);
+
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const incomingUser = createMockUser(
+                    '9007199254740992',
+                    false,
+                    {}
+                );
+                const { mpInstance, identity } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: incomingUser,
+                    kits: [heapKit],
+                });
+
+                (heapKit as any).onUserIdentified(userA);
+                const unsafeNumericMpid = Math.pow(2, 53);
+
+                identity.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: '9007199254740992',
+                            is_logged_in: false,
+                            context: null,
+                        },
+                    },
+                    'mpid-a',
+                    null,
+                    {
+                        userIdentities: {},
+                        onUserAlias: () => {
+                            mpInstance._Forwarders.sendEventToForwarders({
+                                EventDataType: MessageType.PageEvent,
+                                EventName: 'Rounded Numeric Event',
+                                EventAttributes: { ok: false },
+                                MPID: unsafeNumericMpid,
+                            } as any);
+                            mpInstance._Forwarders.sendEventToForwarders({
+                                EventDataType: MessageType.PageEvent,
+                                EventName: 'String Mismatch Event',
+                                EventAttributes: { ok: false },
+                                MPID: '9007199254740993',
+                            } as any);
+                            mpInstance._Forwarders.sendEventToForwarders({
+                                EventDataType: MessageType.PageEvent,
+                                EventName: 'String Match Event',
+                                EventAttributes: { ok: true },
+                                MPID: '9007199254740992',
+                            } as any);
+                            mpInstance._Forwarders.sendEventToForwarders({
+                                EventDataType: MessageType.PageEvent,
+                                EventName: 'Numeric Zero Event',
+                                EventAttributes: { ok: true },
+                                MPID: 0,
+                            } as any);
+                        },
+                    } as any,
+                    Constants.IdentityMethods.Logout,
+                    {},
+                    false
+                );
+
+                expect(mockHeap.trackCalls).toEqual([
+                    {
+                        identity: null,
+                        name: 'String Match Event',
+                        properties: { ok: true },
+                    },
+                    {
+                        identity: null,
+                        name: 'Numeric Zero Event',
+                        properties: { ok: true },
+                    },
+                ]);
+            });
+
+            it('forwards events for a user who logs in while Heap is consent-filtered out after logout and still drops stale MPIDs', () => {
+                const mockHeap = createMockHeap();
+                (window as any).heap = mockHeap;
+                const heapKit = createConfiguredHeapKit(false);
+                const consentByMpid: Dictionary<boolean> = {
+                    'mpid-a': true,
+                    'mpid-anon': true,
+                    'mpid-l': false,
+                };
+
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const anonUser = createMockUser('mpid-anon', false, {});
+                const userL = createMockUser('mpid-l', true, {
+                    customerid: 'user-l',
+                });
+                const { mpInstance, identity, setCurrentUser } =
+                    createHeapHarness({
+                        prevUser: userA,
+                        newUser: anonUser,
+                        kits: [heapKit],
+                        isEnabledForUserConsent: (_rules, user) =>
+                            consentByMpid[user ? user.getMPID() : ''] !== false,
+                    });
+
+                (heapKit as any).onUserIdentified(userA);
+                identity.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-anon',
+                            is_logged_in: false,
+                            context: null,
+                        },
+                    },
+                    'mpid-a',
+                    null,
+                    { userIdentities: {} } as any,
+                    Constants.IdentityMethods.Logout,
+                    {},
+                    false
+                );
+
+                mpInstance._Forwarders.sendEventToForwarders({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Departing Queued Event',
+                    MPID: 'mpid-a',
+                } as any);
+                expect(mockHeap.trackCalls).toEqual([]);
+
+                const onUserIdentifiedSpy = jest.spyOn(
+                    heapKit as any,
+                    'onUserIdentified'
+                );
+                let aliasEventsDuringDeniedLogin = -1;
+                (mpInstance._Persistence.swapCurrentUser as jest.Mock).mockImplementationOnce(
+                    () => {
+                        setCurrentUser(userL);
+                    }
+                );
+                identity.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-l',
+                            is_logged_in: true,
+                            context: null,
+                        },
+                    },
+                    'mpid-anon',
+                    null,
+                    {
+                        userIdentities: { customerid: 'user-l' },
+                        onUserAlias: () => {
+                            mpInstance._Forwarders.sendEventToForwarders({
+                                EventDataType: MessageType.PageEvent,
+                                EventName: 'Denied Login Alias Event',
+                                MPID: 'mpid-l',
+                            } as any);
+                            aliasEventsDuringDeniedLogin =
+                                mockHeap.trackCalls.length;
+                        },
+                    } as any,
+                    Constants.IdentityMethods.Login,
+                    {},
+                    false
+                );
+                expect(aliasEventsDuringDeniedLogin).toBe(0);
+                expect(mpInstance._Store.activeForwarders).toEqual([]);
+                expect(onUserIdentifiedSpy).not.toHaveBeenCalled();
+
+                consentByMpid['mpid-l'] = true;
+                mpInstance._Forwarders.initForwarders(
+                    userL.getUserIdentities().userIdentities,
+                    mpInstance._APIClient.prepareForwardingStats
+                );
+                expect(mpInstance._Store.activeForwarders).toEqual([heapKit]);
+                expect(onUserIdentifiedSpy).not.toHaveBeenCalled();
+
+                mpInstance._Forwarders.sendEventToForwarders({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Stale Departing Event',
+                    MPID: 'mpid-a',
+                } as any);
+                mpInstance._Forwarders.sendEventToForwarders({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Stale Signed Out Event',
+                    MPID: 'mpid-anon',
+                } as any);
+                mpInstance._Forwarders.sendEventToForwarders({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Signed In Event',
+                    EventAttributes: { from: 'l' },
+                    MPID: 'mpid-l',
+                } as any);
+                mpInstance._Forwarders.sendEventToForwarders({
+                    EventDataType: MessageType.Commerce,
+                    EventCategory: 16,
+                    EventName: 'eCommerce - Purchase',
+                    EventAttributes: { order_id: 'ord-l' },
+                    MPID: 'mpid-l',
+                    ProductAction: {
+                        ProductActionType: 7,
+                        ProductList: [
+                            {
+                                Name: 'Widget L',
+                                Sku: 'SKU-L',
+                                Price: 30,
+                                Quantity: 1,
+                                TotalProductAmount: 30,
+                                Attributes: {},
+                            },
+                        ],
+                    },
+                } as any);
+                mpInstance._Forwarders.sendEventToForwarders({
+                    EventDataType: 20,
+                    EventName: 'Signed In Media',
+                    EventAttributes: { from: 'l' },
+                    MPID: 'mpid-l',
+                } as any);
+
+                expect(mockHeap.trackCalls).toEqual([
+                    {
+                        identity: null,
+                        name: 'Signed In Event',
+                        properties: { from: 'l' },
+                    },
+                    {
+                        identity: null,
+                        name: 'Item',
+                        properties: {
+                            product_name: 'Widget L',
+                            product_price: 30,
+                            product_quantity: 1,
+                            total_product_amount: 30,
+                            product_id: 'SKU-L',
+                        },
+                    },
+                    {
+                        identity: null,
+                        name: 'Product Action: Purchase',
+                        properties: {
+                            order_id: 'ord-l',
+                            skus: ['SKU-L'],
+                        },
+                    },
+                    {
+                        identity: null,
+                        name: 'Signed In Media',
+                        properties: { from: 'l' },
+                    },
+                ]);
+            });
+
+            it('resets Heap bound to a prior post-logout user before forwarding after a consent-filtered account switch', () => {
+                const mockHeap = createMockHeap();
+                (window as any).heap = mockHeap;
+                const heapKit = createConfiguredHeapKit(false);
+                const consentByMpid: Dictionary<boolean> = {
+                    'mpid-a': true,
+                    'mpid-anon': true,
+                    'mpid-b': true,
+                    'mpid-c': false,
+                };
+
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const anonUser = createMockUser('mpid-anon', false, {});
+                const userB = createMockUser('mpid-b', true, {
+                    [IdentityType.CustomerId]: 'user-b',
+                });
+                const userC = createMockUser('mpid-c', true, {
+                    customerid: 'user-c',
+                });
+                const { mpInstance, identity, setCurrentUser } =
+                    createHeapHarness({
+                        prevUser: userA,
+                        newUser: anonUser,
+                        kits: [heapKit],
+                        isEnabledForUserConsent: (_rules, user) =>
+                            consentByMpid[user ? user.getMPID() : ''] !== false,
+                    });
+
+                (heapKit as any).onUserIdentified(userA);
+                identity.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-anon',
+                            is_logged_in: false,
+                            context: null,
+                        },
+                    },
+                    'mpid-a',
+                    null,
+                    { userIdentities: {} } as any,
+                    Constants.IdentityMethods.Logout,
+                    {},
+                    false
+                );
+
+                (mpInstance._Persistence.swapCurrentUser as jest.Mock).mockImplementationOnce(
+                    () => {
+                        setCurrentUser(userB);
+                    }
+                );
+                identity.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-b',
+                            is_logged_in: true,
+                            context: null,
+                        },
+                    },
+                    'mpid-anon',
+                    null,
+                    { userIdentities: { customerid: 'user-b' } } as any,
+                    Constants.IdentityMethods.Login,
+                    {},
+                    false
+                );
+                expect(mockHeap.identity).toBe('user-b');
+                const resetsBeforeSwitch = mockHeap.resetCount;
+
+                (mpInstance._Persistence.swapCurrentUser as jest.Mock).mockImplementationOnce(
+                    () => {
+                        setCurrentUser(userC);
+                    }
+                );
+                identity.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-c',
+                            is_logged_in: true,
+                            context: null,
+                        },
+                    },
+                    'mpid-b',
+                    null,
+                    { userIdentities: { customerid: 'user-c' } } as any,
+                    Constants.IdentityMethods.Login,
+                    {},
+                    false
+                );
+                expect(mpInstance._Store.activeForwarders).toEqual([]);
+
+                consentByMpid['mpid-c'] = true;
+                mpInstance._Forwarders.initForwarders(
+                    userC.getUserIdentities().userIdentities,
+                    mpInstance._APIClient.prepareForwardingStats
+                );
+                expect(mpInstance._Store.activeForwarders).toEqual([heapKit]);
+
+                mpInstance._Forwarders.sendEventToForwarders({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'User C Event',
+                    MPID: 'mpid-c',
+                } as any);
+                expect(mockHeap.resetCount).toBe(resetsBeforeSwitch + 1);
+                expect(mockHeap.identity).toBeNull();
+                expect(mockHeap.trackCalls).toEqual([
+                    {
+                        identity: null,
+                        name: 'User C Event',
+                        properties: {},
+                    },
+                ]);
+            });
+
+            it('does not reset shared Heap or misattribute events when a reactivated instance sees a stale event while another instance owns Heap', () => {
+                const mockHeap = createMockHeap();
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+                const heapKitA = createConfiguredHeapKit(false);
+                const heapKitB = createConfiguredHeapKit(false);
+                const consentByMpid: Dictionary<boolean> = {
+                    'mpid-a': true,
+                    'mpid-anon': true,
+                    'mpid-l': false,
+                };
+
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const anonUser = createMockUser('mpid-anon', false, {});
+                const userL = createMockUser('mpid-l', true, {
+                    customerid: 'user-l',
+                });
+                const userB = createMockUser('mpid-b', true, {
+                    customerid: 'user-b',
+                });
+                const {
+                    mpInstance: mpInstanceA,
+                    identity: identityA,
+                    setCurrentUser: setCurrentUserA,
+                } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: anonUser,
+                    kits: [heapKitA],
+                    isEnabledForUserConsent: (_rules, user) =>
+                        consentByMpid[user ? user.getMPID() : ''] !== false,
+                });
+                const mpInstanceB: any = {
+                    _instanceName: 'second',
+                    _Store: {
+                        isEnabled: true,
+                        mpid: 'mpid-b',
+                        isLoggedIn: true,
+                        configuredForwarders: [heapKitB],
+                        activeForwarders: [heapKitB],
+                    },
+                    Identity: {
+                        getCurrentUser: () => userB,
+                    },
+                };
+                (mpInstanceA as any)._instanceName = 'default_instance';
+                (mpInstanceA as any)._instances = {
+                    default_instance: mpInstanceA,
+                    second: mpInstanceB,
+                };
+                (window as any).mParticle = mpInstanceA;
+
+                (heapKitA as any).onUserIdentified(userA);
+                identityA.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-anon',
+                            is_logged_in: false,
+                            context: null,
+                        },
+                    },
+                    'mpid-a',
+                    null,
+                    { userIdentities: {} } as any,
+                    Constants.IdentityMethods.Logout,
+                    {},
+                    false
+                );
+                const resetsAfterLogout = mockHeap.resetCount;
+
+                (mpInstanceA._Persistence.swapCurrentUser as jest.Mock).mockImplementationOnce(
+                    () => {
+                        setCurrentUserA(userL);
+                    }
+                );
+                identityA.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-l',
+                            is_logged_in: true,
+                            context: null,
+                        },
+                    },
+                    'mpid-anon',
+                    null,
+                    { userIdentities: { customerid: 'user-l' } } as any,
+                    Constants.IdentityMethods.Login,
+                    {},
+                    false
+                );
+                expect(mpInstanceA._Store.activeForwarders).toEqual([]);
+
+                (heapKitB as any).onUserIdentified(userB);
+                expect(mockHeap.identity).toBe('user-b');
+                mockHeap.trackCalls.length = 0;
+
+                consentByMpid['mpid-l'] = true;
+                mpInstanceA._Forwarders.initForwarders(
+                    userL.getUserIdentities().userIdentities,
+                    mpInstanceA._APIClient.prepareForwardingStats
+                );
+                expect(mpInstanceA._Store.activeForwarders).toEqual([heapKitA]);
+
+                mpInstanceA._Forwarders.sendEventToForwarders({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Stale Departing Event',
+                    MPID: 'mpid-a',
+                } as any);
+                mpInstanceA._Forwarders.sendEventToForwarders({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Prior Anon Event While B Owns Heap',
+                    MPID: 'mpid-anon',
+                } as any);
+                mpInstanceA._Forwarders.sendEventToForwarders({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'No MPID Event While B Owns Heap',
+                } as any);
+                mpInstanceA._Forwarders.sendEventToForwarders({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Instance A Event While B Owns Heap',
+                    MPID: 'mpid-l',
+                } as any);
+
+                expect(mockHeap.resetCount).toBe(resetsAfterLogout);
+                expect(mockHeap.identity).toBe('user-b');
+                expect(mockHeap.trackCalls).toEqual([]);
+                expect((heapKitA as any).common.forwardingSuspended).toBe(
+                    false
+                );
+                expect((heapKitA as any).common.sharedResetDeferred).toBe(true);
+
+                mockHeap.calls.length = 0;
+                attachPublicSetUserAttribute(userL, mpInstanceA);
+                (userL as any).setUserAttribute('tier', 'gold');
+                expect(mockHeap.calls).toEqual([]);
+                expect(mockHeap.identifyCalls).toEqual(['user-a', 'user-b']);
+                expect(mockHeap.identity).toBe('user-b');
+                expect((heapKitA as any).common.forwardingSuspended).toBe(
+                    false
+                );
+
+                (heapKitB as any).process({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Sibling Event',
+                    EventAttributes: { from: 'instance-b' },
+                });
+                expect(mockHeap.trackCalls).toEqual([
+                    {
+                        identity: 'user-b',
+                        name: 'Sibling Event',
+                        properties: { from: 'instance-b' },
+                    },
+                ]);
+
+                mpInstanceB._Store.activeForwarders = [];
+                mpInstanceA._Forwarders.sendEventToForwarders({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Instance A Event After B Stops',
+                    MPID: 'mpid-l',
+                } as any);
+                expect(mockHeap.resetCount).toBe(resetsAfterLogout + 1);
+                expect(mockHeap.identity).toBeNull();
+                expect((heapKitA as any).common.forwardingSuspended).toBe(
+                    false
+                );
+                expect(mockHeap.trackCalls).toEqual([
+                    {
+                        identity: 'user-b',
+                        name: 'Sibling Event',
+                        properties: { from: 'instance-b' },
+                    },
+                    {
+                        identity: null,
+                        name: 'Instance A Event After B Stops',
+                        properties: {},
+                    },
+                ]);
+            });
+
+            it('forwards reactivated instance events after the owning sibling instance logs out and resets shared Heap', () => {
+                const mockHeap = createMockHeap();
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+                const heapKitA = createConfiguredHeapKit(false);
+                const heapKitB = createConfiguredHeapKit(false);
+                const consentByMpid: Dictionary<boolean> = {
+                    'mpid-a': true,
+                    'mpid-anon': true,
+                    'mpid-l': false,
+                };
+
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const anonUser = createMockUser('mpid-anon', false, {});
+                const userL = createMockUser('mpid-l', true, {
+                    customerid: 'user-l',
+                });
+                const userB = createMockUser('mpid-b', true, {
+                    customerid: 'user-b',
+                });
+                const anonUserB = createMockUser('mpid-anon-b', false, {});
+                const {
+                    mpInstance: mpInstanceA,
+                    identity: identityA,
+                    setCurrentUser: setCurrentUserA,
+                } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: anonUser,
+                    kits: [heapKitA],
+                    isEnabledForUserConsent: (_rules, user) =>
+                        consentByMpid[user ? user.getMPID() : ''] !== false,
+                });
+                const {
+                    mpInstance: mpInstanceB,
+                    identity: identityB,
+                } = createLogoutHarness({
+                    prevUser: userB,
+                    newUser: anonUserB,
+                    kits: [heapKitB],
+                });
+                (mpInstanceA as any)._instanceName = 'default_instance';
+                (mpInstanceB as any)._instanceName = 'second';
+                (mpInstanceA as any)._instances = {
+                    default_instance: mpInstanceA,
+                    second: mpInstanceB,
+                };
+                (window as any).mParticle = mpInstanceA;
+
+                (heapKitA as any).onUserIdentified(userA);
+                identityA.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-anon',
+                            is_logged_in: false,
+                            context: null,
+                        },
+                    },
+                    'mpid-a',
+                    null,
+                    { userIdentities: {} } as any,
+                    Constants.IdentityMethods.Logout,
+                    {},
+                    false
+                );
+                const resetsAfterLogout = mockHeap.resetCount;
+
+                (mpInstanceA._Persistence.swapCurrentUser as jest.Mock).mockImplementationOnce(
+                    () => {
+                        setCurrentUserA(userL);
+                    }
+                );
+                identityA.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-l',
+                            is_logged_in: true,
+                            context: null,
+                        },
+                    },
+                    'mpid-anon',
+                    null,
+                    { userIdentities: { customerid: 'user-l' } } as any,
+                    Constants.IdentityMethods.Login,
+                    {},
+                    false
+                );
+
+                (heapKitB as any).onUserIdentified(userB);
+                expect(mockHeap.identity).toBe('user-b');
+                mockHeap.trackCalls.length = 0;
+
+                consentByMpid['mpid-l'] = true;
+                mpInstanceA._Forwarders.initForwarders(
+                    userL.getUserIdentities().userIdentities,
+                    mpInstanceA._APIClient.prepareForwardingStats
+                );
+                mpInstanceA._Forwarders.sendEventToForwarders({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Stale Departing Event',
+                    MPID: 'mpid-a',
+                } as any);
+                expect(mockHeap.resetCount).toBe(resetsAfterLogout);
+                expect(mockHeap.identity).toBe('user-b');
+                expect((heapKitA as any).common.forwardingSuspended).toBe(
+                    false
+                );
+
+                identityB.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-anon-b',
+                            is_logged_in: false,
+                            context: null,
+                        },
+                    },
+                    'mpid-b',
+                    null,
+                    { userIdentities: {} } as any,
+                    Constants.IdentityMethods.Logout,
+                    {},
+                    false
+                );
+                expect(mockHeap.resetCount).toBe(resetsAfterLogout + 1);
+                expect(mockHeap.identity).toBeNull();
+
+                mpInstanceA._Forwarders.sendEventToForwarders({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Instance A Event 1 After B Logout',
+                    MPID: 'mpid-l',
+                } as any);
+                mpInstanceA._Forwarders.sendEventToForwarders({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Instance A Event 2 After B Logout',
+                    MPID: 'mpid-l',
+                } as any);
+                mpInstanceA._Forwarders.sendEventToForwarders({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Instance A Event 3 After B Logout',
+                    MPID: 'mpid-l',
+                } as any);
+
+                expect((heapKitA as any).common.forwardingSuspended).toBe(
+                    false
+                );
+                expect((heapKitA as any).common.sharedResetDeferred).toBe(
+                    false
+                );
+                expect(mockHeap.resetCount).toBe(resetsAfterLogout + 1);
+                expect(mockHeap.trackCalls).toEqual([
+                    {
+                        identity: null,
+                        name: 'Instance A Event 1 After B Logout',
+                        properties: {},
+                    },
+                    {
+                        identity: null,
+                        name: 'Instance A Event 2 After B Logout',
+                        properties: {},
+                    },
+                    {
+                        identity: null,
+                        name: 'Instance A Event 3 After B Logout',
+                        properties: {},
+                    },
+                ]);
+            });
+
+            it('keeps sibling identity on deferred logout and resets on no-ID identity callback once sibling stops', () => {
+                const mockHeap = createMockHeap();
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+                const heapKitA = createConfiguredHeapKit(false);
+                const heapKitB = createConfiguredHeapKit(false);
+                const consentByMpid: Dictionary<boolean> = {
+                    'mpid-a': true,
+                    'mpid-anon': true,
+                    'mpid-l': false,
+                };
+
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const anonUser = createMockUser('mpid-anon', false, {});
+                const userL = createMockUser('mpid-l', true, {
+                    customerid: 'user-l',
+                });
+                const userB = createMockUser('mpid-b', true, {
+                    customerid: 'user-b',
+                });
+                const noIdUser = createMockUser('mpid-noid', false, {});
+                const {
+                    mpInstance: mpInstanceA,
+                    identity: identityA,
+                    setCurrentUser: setCurrentUserA,
+                } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: anonUser,
+                    kits: [heapKitA],
+                    isEnabledForUserConsent: (_rules, user) =>
+                        consentByMpid[user ? user.getMPID() : ''] !== false,
+                });
+                const mpInstanceB: any = {
+                    _instanceName: 'second',
+                    _Store: {
+                        isEnabled: true,
+                        mpid: 'mpid-b',
+                        isLoggedIn: true,
+                        configuredForwarders: [heapKitB],
+                        activeForwarders: [heapKitB],
+                    },
+                    Identity: {
+                        getCurrentUser: () => userB,
+                    },
+                };
+                (mpInstanceA as any)._instanceName = 'default_instance';
+                (mpInstanceA as any)._instances = {
+                    default_instance: mpInstanceA,
+                    second: mpInstanceB,
+                };
+                (window as any).mParticle = mpInstanceA;
+
+                (heapKitA as any).onUserIdentified(userA);
+                identityA.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-anon',
+                            is_logged_in: false,
+                            context: null,
+                        },
+                    },
+                    'mpid-a',
+                    null,
+                    { userIdentities: {} } as any,
+                    Constants.IdentityMethods.Logout,
+                    {},
+                    false
+                );
+                const resetsAfterLogout = mockHeap.resetCount;
+
+                (mpInstanceA._Persistence.swapCurrentUser as jest.Mock).mockImplementationOnce(
+                    () => {
+                        setCurrentUserA(userL);
+                    }
+                );
+                identityA.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-l',
+                            is_logged_in: true,
+                            context: null,
+                        },
+                    },
+                    'mpid-anon',
+                    null,
+                    { userIdentities: { customerid: 'user-l' } } as any,
+                    Constants.IdentityMethods.Login,
+                    {},
+                    false
+                );
+
+                (heapKitB as any).onUserIdentified(userB);
+                consentByMpid['mpid-l'] = true;
+                mpInstanceA._Forwarders.initForwarders(
+                    userL.getUserIdentities().userIdentities,
+                    mpInstanceA._APIClient.prepareForwardingStats
+                );
+                mpInstanceA._Forwarders.sendEventToForwarders({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Stale Departing Event',
+                    MPID: 'mpid-a',
+                } as any);
+                expect((heapKitA as any).common.sharedResetDeferred).toBe(true);
+                expect(mockHeap.identity).toBe('user-b');
+                expect(mockHeap.resetCount).toBe(resetsAfterLogout);
+
+                expect(
+                    (heapKitA as any)._lt(0, mpInstanceA._Store)
+                ).toBe(true);
+                expect(mockHeap.resetCount).toBe(resetsAfterLogout);
+                expect(mockHeap.identity).toBe('user-b');
+
+                (heapKitA as any)._lt(1, mpInstanceA._Store);
+                (heapKitA as any)._lt(2, mpInstanceA._Store);
+                expect((heapKitA as any).common.forwardingSuspended).toBe(
+                    false
+                );
+                expect((heapKitA as any).common.sharedResetDeferred).toBe(true);
+                mpInstanceB._Store.activeForwarders = [];
+                (heapKitA as any).onUserIdentified(noIdUser);
+                expect(mockHeap.resetCount).toBe(resetsAfterLogout + 1);
+                expect(mockHeap.identity).toBeNull();
+                expect((heapKitA as any).common.sharedResetDeferred).toBe(
+                    false
+                );
+            });
+
+            it('resumes forwarding after a full logout during shared Heap deferral once the sibling logs out', () => {
+                const mockHeap = createMockHeap();
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+                const heapKitA = createConfiguredHeapKit(false);
+                const heapKitB = createConfiguredHeapKit(false);
+                const consentByMpid: Dictionary<boolean> = {
+                    'mpid-a': true,
+                    'mpid-anon': true,
+                    'mpid-l': false,
+                    'mpid-post-logout': true,
+                };
+
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const anonUser = createMockUser('mpid-anon', false, {});
+                const userL = createMockUser('mpid-l', true, {
+                    customerid: 'user-l',
+                });
+                const postLogoutAnon = createMockUser(
+                    'mpid-post-logout',
+                    false,
+                    {}
+                );
+                const userB = createMockUser('mpid-b', true, {
+                    customerid: 'user-b',
+                });
+                const anonUserB = createMockUser('mpid-anon-b', false, {});
+                const {
+                    mpInstance: mpInstanceA,
+                    identity: identityA,
+                    setCurrentUser: setCurrentUserA,
+                } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: anonUser,
+                    kits: [heapKitA],
+                    isEnabledForUserConsent: (_rules, user) =>
+                        consentByMpid[user ? user.getMPID() : ''] !== false,
+                });
+                const {
+                    mpInstance: mpInstanceB,
+                    identity: identityB,
+                } = createLogoutHarness({
+                    prevUser: userB,
+                    newUser: anonUserB,
+                    kits: [heapKitB],
+                });
+                (mpInstanceA as any)._instanceName = 'default_instance';
+                (mpInstanceB as any)._instanceName = 'second';
+                (mpInstanceA as any)._instances = {
+                    default_instance: mpInstanceA,
+                    second: mpInstanceB,
+                };
+                (window as any).mParticle = mpInstanceA;
+
+                (heapKitA as any).onUserIdentified(userA);
+                identityA.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-anon',
+                            is_logged_in: false,
+                            context: null,
+                        },
+                    },
+                    'mpid-a',
+                    null,
+                    { userIdentities: {} } as any,
+                    Constants.IdentityMethods.Logout,
+                    {},
+                    false
+                );
+                const resetsAfterInitialLogout = mockHeap.resetCount;
+
+                (mpInstanceA._Persistence.swapCurrentUser as jest.Mock).mockImplementationOnce(
+                    () => {
+                        setCurrentUserA(userL);
+                    }
+                );
+                identityA.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-l',
+                            is_logged_in: true,
+                            context: null,
+                        },
+                    },
+                    'mpid-anon',
+                    null,
+                    { userIdentities: { customerid: 'user-l' } } as any,
+                    Constants.IdentityMethods.Login,
+                    {},
+                    false
+                );
+
+                (heapKitB as any).onUserIdentified(userB);
+                consentByMpid['mpid-l'] = true;
+                mpInstanceA._Forwarders.initForwarders(
+                    userL.getUserIdentities().userIdentities,
+                    mpInstanceA._APIClient.prepareForwardingStats
+                );
+                mpInstanceA._Forwarders.sendEventToForwarders({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Stale Departing Event',
+                    MPID: 'mpid-a',
+                } as any);
+                expect((heapKitA as any).common.sharedResetDeferred).toBe(true);
+                expect(mockHeap.identity).toBe('user-b');
+                mockHeap.trackCalls.length = 0;
+
+                (mpInstanceA._Persistence.swapCurrentUser as jest.Mock).mockImplementationOnce(
+                    () => {
+                        setCurrentUserA(postLogoutAnon);
+                    }
+                );
+                identityA.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-post-logout',
+                            is_logged_in: false,
+                            context: null,
+                        },
+                    },
+                    'mpid-l',
+                    null,
+                    { userIdentities: {} } as any,
+                    Constants.IdentityMethods.Logout,
+                    {},
+                    false
+                );
+                expect(mockHeap.resetCount).toBe(resetsAfterInitialLogout);
+                expect(mockHeap.identity).toBe('user-b');
+                expect((heapKitA as any).common.forwardingSuspended).toBe(
+                    false
+                );
+                expect((heapKitA as any).common.sharedResetDeferred).toBe(true);
+
+                mpInstanceA._Forwarders.sendEventToForwarders({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Dropped While B Owns Heap',
+                    MPID: 'mpid-post-logout',
+                } as any);
+                expect(mockHeap.trackCalls).toEqual([]);
+                expect(mockHeap.identity).toBe('user-b');
+
+                mockHeap.calls.length = 0;
+                (heapKitA as any).setUserAttribute('postLogoutKey', 'val');
+                (heapKitA as any).removeUserAttribute('postLogoutKey');
+                expect(mockHeap.calls).toEqual([]);
+                expect(mockHeap.identity).toBe('user-b');
+
+                identityB.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-anon-b',
+                            is_logged_in: false,
+                            context: null,
+                        },
+                    },
+                    'mpid-b',
+                    null,
+                    { userIdentities: {} } as any,
+                    Constants.IdentityMethods.Logout,
+                    {},
+                    false
+                );
+                expect(mockHeap.resetCount).toBe(resetsAfterInitialLogout + 1);
+                expect(mockHeap.identity).toBeNull();
+
+                mockHeap.calls.length = 0;
+                const setAfterResetResult = (heapKitA as any).setUserAttribute(
+                    'afterResetKey',
+                    'ok'
+                );
+                const removeAfterResetResult = (heapKitA as any).removeUserAttribute(
+                    'afterResetKey'
+                );
+                expect(setAfterResetResult).toContain(
+                    'Successfully set user attribute'
+                );
+                expect(removeAfterResetResult).toContain(
+                    'Successfully removed user attribute'
+                );
+                expect(mockHeap.calls).toEqual([
+                    { identity: null, properties: { afterResetKey: 'ok' } },
+                    { identity: null, properties: {} },
+                ]);
+
+                mpInstanceA._Forwarders.sendEventToForwarders({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Resumed After B Logout',
+                    MPID: 'mpid-post-logout',
+                } as any);
+                expect((heapKitA as any).common.forwardingSuspended).toBe(
+                    false
+                );
+                expect((heapKitA as any).common.sharedResetDeferred).toBe(
+                    false
+                );
+                expect(mockHeap.trackCalls).toEqual([
+                    {
+                        identity: null,
+                        name: 'Resumed After B Logout',
+                        properties: {},
+                    },
+                ]);
+            });
+
+            it('drops late signed-out events when a user without consent signs in during shared Heap deferral', () => {
+                const mockHeap = createMockHeap();
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+                const heapKitA = createConfiguredHeapKit(false);
+                const heapKitB = createConfiguredHeapKit(false);
+                const consentByMpid: Dictionary<boolean> = {
+                    'mpid-a': true,
+                    'mpid-anon': true,
+                    'mpid-l': false,
+                    'mpid-post-logout': true,
+                    'mpid-no-consent': false,
+                };
+
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const anonUser = createMockUser('mpid-anon', false, {});
+                const userL = createMockUser('mpid-l', true, {
+                    customerid: 'user-l',
+                });
+                const postLogoutAnon = createMockUser(
+                    'mpid-post-logout',
+                    false,
+                    {}
+                );
+                const noConsentUser = createMockUser('mpid-no-consent', true, {
+                    customerid: 'user-no-consent',
+                });
+                const userB = createMockUser('mpid-b', true, {
+                    customerid: 'user-b',
+                });
+                const anonUserB = createMockUser('mpid-anon-b', false, {});
+                const {
+                    mpInstance: mpInstanceA,
+                    identity: identityA,
+                    setCurrentUser: setCurrentUserA,
+                } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: anonUser,
+                    kits: [heapKitA],
+                    isEnabledForUserConsent: (_rules, user) =>
+                        consentByMpid[user ? user.getMPID() : ''] !== false,
+                });
+                const { mpInstance: mpInstanceB } = createLogoutHarness({
+                    prevUser: userB,
+                    newUser: anonUserB,
+                    kits: [heapKitB],
+                });
+                (mpInstanceA as any)._instanceName = 'default_instance';
+                (mpInstanceB as any)._instanceName = 'second';
+                (mpInstanceA as any)._instances = {
+                    default_instance: mpInstanceA,
+                    second: mpInstanceB,
+                };
+                (window as any).mParticle = mpInstanceA;
+
+                (heapKitA as any).onUserIdentified(userA);
+                identityA.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-anon',
+                            is_logged_in: false,
+                            context: null,
+                        },
+                    },
+                    'mpid-a',
+                    null,
+                    { userIdentities: {} } as any,
+                    Constants.IdentityMethods.Logout,
+                    {},
+                    false
+                );
+
+                (mpInstanceA._Persistence.swapCurrentUser as jest.Mock).mockImplementationOnce(
+                    () => {
+                        setCurrentUserA(userL);
+                    }
+                );
+                identityA.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-l',
+                            is_logged_in: true,
+                            context: null,
+                        },
+                    },
+                    'mpid-anon',
+                    null,
+                    { userIdentities: { customerid: 'user-l' } } as any,
+                    Constants.IdentityMethods.Login,
+                    {},
+                    false
+                );
+
+                (heapKitB as any).onUserIdentified(userB);
+                consentByMpid['mpid-l'] = true;
+                mpInstanceA._Forwarders.initForwarders(
+                    userL.getUserIdentities().userIdentities,
+                    mpInstanceA._APIClient.prepareForwardingStats
+                );
+                mpInstanceA._Forwarders.sendEventToForwarders({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Stale Departing Event',
+                    MPID: 'mpid-a',
+                } as any);
+
+                (mpInstanceA._Persistence.swapCurrentUser as jest.Mock).mockImplementationOnce(
+                    () => {
+                        setCurrentUserA(postLogoutAnon);
+                    }
+                );
+                identityA.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-post-logout',
+                            is_logged_in: false,
+                            context: null,
+                        },
+                    },
+                    'mpid-l',
+                    null,
+                    { userIdentities: {} } as any,
+                    Constants.IdentityMethods.Logout,
+                    {},
+                    false
+                );
+                expect((heapKitA as any).common.sharedResetDeferred).toBe(true);
+                expect(mockHeap.identity).toBe('user-b');
+                mockHeap.trackCalls.length = 0;
+
+                (mpInstanceA._Persistence.swapCurrentUser as jest.Mock).mockImplementationOnce(
+                    () => {
+                        setCurrentUserA(noConsentUser);
+                    }
+                );
+                identityA.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-no-consent',
+                            is_logged_in: true,
+                            context: null,
+                        },
+                    },
+                    'mpid-post-logout',
+                    null,
+                    {
+                        userIdentities: { customerid: 'user-no-consent' },
+                        onUserAlias: () => {
+                            mpInstanceA._Forwarders.sendEventToForwarders({
+                                EventDataType: MessageType.PageEvent,
+                                EventName: 'Late Signed-Out Event During Alias',
+                                MPID: 'mpid-post-logout',
+                            } as any);
+                        },
+                    } as any,
+                    Constants.IdentityMethods.Login,
+                    {},
+                    false
+                );
+
+                expect(mpInstanceA._Store.activeForwarders).toEqual([]);
+                (heapKitA as any).process({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Late Signed-Out Event While Inactive',
+                    MPID: 'mpid-post-logout',
+                } as any);
+
+                expect((heapKitA as any).common.sharedResetDeferred).toBe(true);
+                expect(mockHeap.trackCalls).toEqual([]);
+                expect(mockHeap.identity).toBe('user-b');
+            });
+
+            it('blocks user attribute updates while shared reset is deferred even after the sibling kit is deactivated', () => {
+                const mockHeap = createMockHeap();
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+                const heapKitA = createConfiguredHeapKit(false);
+                const heapKitB = createConfiguredHeapKit(false);
+                const consentByMpid: Dictionary<boolean> = {
+                    'mpid-a': true,
+                    'mpid-anon': true,
+                    'mpid-l': false,
+                    'mpid-post-logout': true,
+                };
+
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const anonUser = createMockUser('mpid-anon', false, {});
+                const userL = createMockUser('mpid-l', true, {
+                    customerid: 'user-l',
+                });
+                const postLogoutAnon = createMockUser(
+                    'mpid-post-logout',
+                    false,
+                    {}
+                );
+                const userB = createMockUser('mpid-b', true, {
+                    customerid: 'user-b',
+                });
+                const anonUserB = createMockUser('mpid-anon-b', false, {});
+                const {
+                    mpInstance: mpInstanceA,
+                    identity: identityA,
+                    setCurrentUser: setCurrentUserA,
+                } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: anonUser,
+                    kits: [heapKitA],
+                    isEnabledForUserConsent: (_rules, user) =>
+                        consentByMpid[user ? user.getMPID() : ''] !== false,
+                });
+                const { mpInstance: mpInstanceB } = createLogoutHarness({
+                    prevUser: userB,
+                    newUser: anonUserB,
+                    kits: [heapKitB],
+                });
+                (mpInstanceA as any)._instanceName = 'default_instance';
+                (mpInstanceB as any)._instanceName = 'second';
+                (mpInstanceA as any)._instances = {
+                    default_instance: mpInstanceA,
+                    second: mpInstanceB,
+                };
+                (window as any).mParticle = mpInstanceA;
+
+                (heapKitA as any).onUserIdentified(userA);
+                identityA.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-anon',
+                            is_logged_in: false,
+                            context: null,
+                        },
+                    },
+                    'mpid-a',
+                    null,
+                    { userIdentities: {} } as any,
+                    Constants.IdentityMethods.Logout,
+                    {},
+                    false
+                );
+                const resetsAfterInitialLogout = mockHeap.resetCount;
+
+                (mpInstanceA._Persistence.swapCurrentUser as jest.Mock).mockImplementationOnce(
+                    () => {
+                        setCurrentUserA(userL);
+                    }
+                );
+                identityA.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-l',
+                            is_logged_in: true,
+                            context: null,
+                        },
+                    },
+                    'mpid-anon',
+                    null,
+                    { userIdentities: { customerid: 'user-l' } } as any,
+                    Constants.IdentityMethods.Login,
+                    {},
+                    false
+                );
+
+                (heapKitB as any).onUserIdentified(userB);
+                consentByMpid['mpid-l'] = true;
+                mpInstanceA._Forwarders.initForwarders(
+                    userL.getUserIdentities().userIdentities,
+                    mpInstanceA._APIClient.prepareForwardingStats
+                );
+                mpInstanceA._Forwarders.sendEventToForwarders({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Stale Departing Event',
+                    MPID: 'mpid-a',
+                } as any);
+
+                (mpInstanceA._Persistence.swapCurrentUser as jest.Mock).mockImplementationOnce(
+                    () => {
+                        setCurrentUserA(postLogoutAnon);
+                    }
+                );
+                identityA.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-post-logout',
+                            is_logged_in: false,
+                            context: null,
+                        },
+                    },
+                    'mpid-l',
+                    null,
+                    { userIdentities: {} } as any,
+                    Constants.IdentityMethods.Logout,
+                    {},
+                    false
+                );
+                expect((heapKitA as any).common.sharedResetDeferred).toBe(true);
+                expect(mockHeap.identity).toBe('user-b');
+
+                mpInstanceB._Store.activeForwarders = [];
+                (heapKitA as any).common.userAttributes = { existing: 'yes' };
+                mockHeap.calls.length = 0;
+
+                const setResult = (heapKitA as any).setUserAttribute(
+                    'postLogoutKey',
+                    'val'
+                );
+                const removeResult = (heapKitA as any).removeUserAttribute(
+                    'existing'
+                );
+                expect(setResult).toContain(
+                    'Heap forwarding suspended until identity is reset'
+                );
+                expect(removeResult).toContain(
+                    'Heap forwarding suspended until identity is reset'
+                );
+                expect((heapKitA as any).common.userAttributes).toEqual({
+                    existing: 'yes',
+                });
+                expect(mockHeap.calls).toEqual([]);
+                expect(mockHeap.identity).toBe('user-b');
+
+                mpInstanceA._Forwarders.sendEventToForwarders({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Resumed After Deferred Reset',
+                    MPID: 'mpid-post-logout',
+                } as any);
+                expect(mockHeap.resetCount).toBe(resetsAfterInitialLogout + 1);
+                expect(mockHeap.identity).toBeNull();
+                expect((heapKitA as any).common.sharedResetDeferred).toBe(
+                    false
+                );
+            });
+
+            it('blocks no-MPID events after deferred logout while sibling owns Heap and resumes after sibling resets', () => {
+                const mockHeap = createMockHeap();
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+                const heapKitA = createConfiguredHeapKit(false);
+                const heapKitB = createConfiguredHeapKit(false);
+                const consentByMpid: Dictionary<boolean> = {
+                    'mpid-a': true,
+                    'mpid-anon': true,
+                    'mpid-l': false,
+                };
+
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const anonUser = createMockUser('mpid-anon', false, {});
+                const userL = createMockUser('mpid-l', true, {
+                    customerid: 'user-l',
+                });
+                const noMpidUser = createMockUser('', false, {});
+                const userB = createMockUser('mpid-b', true, {
+                    customerid: 'user-b',
+                });
+                const anonUserB = createMockUser('mpid-anon-b', false, {});
+                const {
+                    mpInstance: mpInstanceA,
+                    identity: identityA,
+                    setCurrentUser: setCurrentUserA,
+                } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: anonUser,
+                    kits: [heapKitA],
+                    isEnabledForUserConsent: (_rules, user) =>
+                        consentByMpid[user ? user.getMPID() : ''] !== false,
+                });
+                const {
+                    mpInstance: mpInstanceB,
+                    identity: identityB,
+                } = createLogoutHarness({
+                    prevUser: userB,
+                    newUser: anonUserB,
+                    kits: [heapKitB],
+                });
+                (mpInstanceA as any)._instanceName = 'default_instance';
+                (mpInstanceB as any)._instanceName = 'second';
+                (mpInstanceA as any)._instances = {
+                    default_instance: mpInstanceA,
+                    second: mpInstanceB,
+                };
+                (window as any).mParticle = mpInstanceA;
+
+                (heapKitA as any).onUserIdentified(userA);
+                identityA.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-anon',
+                            is_logged_in: false,
+                            context: null,
+                        },
+                    },
+                    'mpid-a',
+                    null,
+                    { userIdentities: {} } as any,
+                    Constants.IdentityMethods.Logout,
+                    {},
+                    false
+                );
+                const resetsAfterInitialLogout = mockHeap.resetCount;
+
+                (mpInstanceA._Persistence.swapCurrentUser as jest.Mock).mockImplementationOnce(
+                    () => {
+                        setCurrentUserA(userL);
+                    }
+                );
+                identityA.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-l',
+                            is_logged_in: true,
+                            context: null,
+                        },
+                    },
+                    'mpid-anon',
+                    null,
+                    { userIdentities: { customerid: 'user-l' } } as any,
+                    Constants.IdentityMethods.Login,
+                    {},
+                    false
+                );
+
+                (heapKitB as any).onUserIdentified(userB);
+                consentByMpid['mpid-l'] = true;
+                mpInstanceA._Forwarders.initForwarders(
+                    userL.getUserIdentities().userIdentities,
+                    mpInstanceA._APIClient.prepareForwardingStats
+                );
+                mpInstanceA._Forwarders.sendEventToForwarders({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Stale Departing Event',
+                    MPID: 'mpid-a',
+                } as any);
+                mockHeap.trackCalls.length = 0;
+
+                setCurrentUserA(noMpidUser);
+                mpInstanceA._Store.mpid = '';
+                expect((heapKitA as any)._lt(0, mpInstanceA._Store)).toBe(true);
+                (heapKitA as any)._lt(1, mpInstanceA._Store);
+                (heapKitA as any).onLogoutComplete(noMpidUser);
+                (heapKitA as any)._lt(2, mpInstanceA._Store);
+                expect((heapKitA as any).common.postLogoutStore).toBeNull();
+                expect((heapKitA as any).common.forwardingSuspended).toBe(
+                    false
+                );
+                expect((heapKitA as any).common.sharedResetDeferred).toBe(true);
+                expect(mockHeap.identity).toBe('user-b');
+
+                mpInstanceA._Forwarders.sendEventToForwarders({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Dropped No MPID While B Owns Heap',
+                } as any);
+                expect(mockHeap.trackCalls).toEqual([]);
+                expect(mockHeap.identity).toBe('user-b');
+
+                identityB.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-anon-b',
+                            is_logged_in: false,
+                            context: null,
+                        },
+                    },
+                    'mpid-b',
+                    null,
+                    { userIdentities: {} } as any,
+                    Constants.IdentityMethods.Logout,
+                    {},
+                    false
+                );
+                expect(mockHeap.resetCount).toBe(resetsAfterInitialLogout + 1);
+                expect(mockHeap.identity).toBeNull();
+
+                mpInstanceA._Forwarders.sendEventToForwarders({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Resumed No MPID After B Logout',
+                } as any);
+                expect((heapKitA as any).common.sharedResetDeferred).toBe(
+                    false
+                );
+                expect((heapKitA as any).common.forwardingSuspended).toBe(
+                    false
+                );
+                expect(mockHeap.trackCalls).toEqual([
+                    {
+                        identity: null,
+                        name: 'Resumed No MPID After B Logout',
+                        properties: {},
+                    },
+                ]);
+            });
+
             it('suspends an attribute-filtered inactive kit on logout and resets before delivering an alias setter that reactivates it', () => {
                 const mockHeap = createMockHeap();
                 (window as any).heap = mockHeap;
