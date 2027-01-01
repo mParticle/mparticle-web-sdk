@@ -3,6 +3,12 @@ Heap Integration
 
 Heap SDK integration for mParticle.
 
+## Logout Session Isolation
+
+For full logout session isolation (clearing cached attributes and resetting Heap before `onUserAlias` callbacks run, handling filter-excluded or departing kits, and recovering filtered identity during same-MPID `Identity.modify` reactivation), use `@mparticle/web-sdk` with the three-argument `_lt(phase, store, getFilteredUser)` logout phase hook alongside this kit.
+
+On `@mparticle/web-sdk` cores without `_lt`, `onLogoutComplete` clears cached attributes and resets Heap identity when invoked (unless the kit is inactive or suspended and another active SDK instance owns the shared Heap identity), but the kit cannot intercept `onUserAlias` callbacks or skipped logout completion callbacks before core dispatches them. On two-argument `_lt(phase, store)` cores that do not supply `getFilteredUser`, recovery waits for core-filtered `onUserIdentified` before releasing writes.
+
 # License
 
 Copyright 2019 mParticle, Inc.

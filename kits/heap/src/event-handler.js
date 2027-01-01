@@ -17,6 +17,19 @@ function EventHandler(common) {
     this.common = common || {};
 }
 EventHandler.prototype.logEvent = function(event) {
+    if (
+        this.common.forwardingSuspended ||
+        (this.common.pendingLogoutOps &&
+            this.common.isSharedHeapOwnedByOther &&
+            this.common.isSharedHeapOwnedByOther())
+    ) {
+        throw new Error('Heap forwarding suspended until identity is reset');
+    }
+    if (this.common.pendingLogoutOps) {
+        this.common.pendingLogoutOps.push({ type: 'event', event: event });
+        return;
+    }
+
     var ignoredEvents = ['click', 'change', 'submit'];
 
     if (ignoredEvents.includes(event.EventName.toLowerCase())) {

@@ -374,9 +374,13 @@ export default function Forwarders(
         mRt.gen = mRt.st === 1 ? initGeneration : 0;
     }
 
-    function callLogout(f: any, p: number): any {
+    function callLogout(f: any, p: number, g?: () => any): any {
         try {
-            return f._lt ? f._lt(p, mpInstance._Store) : p > 2;
+            return f._lt
+                ? g
+                    ? f._lt(p, mpInstance._Store, g)
+                    : f._lt(p, mpInstance._Store)
+                : p > 2;
         } catch (e) {
             mpInstance.Logger.error(e as any);
         }
@@ -433,8 +437,8 @@ export default function Forwarders(
         const passGeneration = ++initPassGeneration;
         const user = mpInstance.Identity.getCurrentUser();
         if (
-            !mpInstance._Store.webviewBridgeEnabled &&
-            mpInstance._Store.configuredForwarders
+            !store.webviewBridgeEnabled &&
+            store.configuredForwarders
         ) {
             const allowedUserIdentities = removeBlockedUserIdentities(
                 userIdentities,
@@ -442,7 +446,7 @@ export default function Forwarders(
             );
 
             // Some js libraries require that they be loaded first, or last, etc
-            mpInstance._Store.configuredForwarders.sort(function(x, y) {
+            store.configuredForwarders.sort(function(x, y) {
                 x.settings.PriorityValue = x.settings.PriorityValue || 0;
                 y.settings.PriorityValue = y.settings.PriorityValue || 0;
                 return (
@@ -451,12 +455,35 @@ export default function Forwarders(
             });
 
             const previouslyActiveForwarders =
-                mpInstance._Store.activeForwarders || [];
+                store.activeForwarders || [];
 
-            const filteredForwarders = mpInstance._Store.configuredForwarders.filter(
+            const filteredForwarders = store.configuredForwarders.filter(
                 function(forwarder) {
                     const f = forwarder as any;
-                    if (!callLogout(f, 3)) {
+                    if (
+                        !callLogout(
+                            f,
+                            3,
+                            f._lt &&
+                                function() {
+                                    return user &&
+                                        store.isEnabled !== false &&
+                                        isForwarderEnabled(
+                                            mpInstance,
+                                            forwarder,
+                                            user,
+                                            self
+                                        )
+                                        ? filteredMparticleUser(
+                                              user.getMPID(),
+                                              forwarder,
+                                              mpInstance,
+                                              kitBlocker
+                                          )
+                                        : null;
+                                }
+                        )
+                    ) {
                         return false;
                     }
                     const wasActive =
@@ -467,7 +494,7 @@ export default function Forwarders(
                             : wasActive;
                     let retriedPendingOptOut = false;
                     if (forwarder.initialized) {
-                        if (mpInstance._Store.isEnabled === false) {
+                        if (store.isEnabled === false) {
                             notifyManaged(forwarder, 'c');
                             if (f._pendingOptOut) {
                                 retriedPendingOptOut = true;
@@ -507,7 +534,7 @@ export default function Forwarders(
                     if (
                         !retriedPendingOptOut &&
                         forwarder.initialized &&
-                        mpInstance._Store.isEnabled === false &&
+                        store.isEnabled === false &&
                         f._pendingConsent === false
                     ) {
                         notifyConsentChanged(
@@ -563,14 +590,13 @@ export default function Forwarders(
                             'i',
                             filteredUser,
                             initConsentUser,
-                            mpInstance._Store.isEnabled !== false,
+                            store.isEnabled !== false,
                             user && user.isLoggedIn && user.isLoggedIn()
                         );
                         forwarder.logger = mpInstance.Logger;
                         f._instanceName = mpInstance._instanceName;
                         f._initGeneration = initGeneration;
-                        f._isInitialOptOut =
-                            mpInstance._Store.isEnabled === false;
+                        f._isInitialOptOut = store.isEnabled === false;
                         f._initConsentUser = initConsentUser;
                         const usesFilteredInitUser =
                             f._usesFilteredInitUser === true;
@@ -599,10 +625,10 @@ export default function Forwarders(
                                 null,
                                 filteredUserAttributes,
                                 filteredUserIdentities,
-                                mpInstance._Store.SDKConfig.appVersion,
-                                mpInstance._Store.SDKConfig.appName,
-                                mpInstance._Store.SDKConfig.customFlags,
-                                mpInstance._Store.clientId
+                                store.SDKConfig.appVersion,
+                                store.SDKConfig.appName,
+                                store.SDKConfig.customFlags,
+                                store.clientId
                             );
                         } finally {
                             initUser = null;
@@ -621,7 +647,7 @@ export default function Forwarders(
                         }
                         forwarder.initialized = true;
                         f._lastConsentState = true;
-                        if (mpInstance._Store.isEnabled === false) {
+                        if (store.isEnabled === false) {
                             applyForwarderOptOut(
                                 mpInstance,
                                 forwarder,
@@ -629,7 +655,7 @@ export default function Forwarders(
                                 true
                             );
                         }
-                    } else if (mpInstance._Store.isEnabled !== false) {
+                    } else if (store.isEnabled !== false) {
                         notifyManaged(
                             forwarder,
                             'c',
@@ -638,7 +664,7 @@ export default function Forwarders(
                             true,
                             user && user.isLoggedIn && user.isLoggedIn()
                         );
-                        if (!(mpInstance._Store as any)._inSetOptOut) {
+                        if (!(store as any)._inSetOptOut) {
                             if (f._pendingOptOutRestore) {
                                 delete f._pendingOptOutRestore;
                                 delete f._optedOutBySdk;
@@ -666,7 +692,7 @@ export default function Forwarders(
                             (!wasConsentActive ||
                                 f._pendingConsent !== undefined) &&
                             !(
-                                (mpInstance._Store as any)._inSetOptOut &&
+                                (store as any)._inSetOptOut &&
                                 typeof forwarder.setOptOut !== 'function'
                             )
                         ) {
@@ -684,14 +710,14 @@ export default function Forwarders(
             );
 
             if (initPassGeneration === passGeneration) {
-                mpInstance._Store.activeForwarders = filteredForwarders;
+                store.activeForwarders = filteredForwarders;
             } else if (
-                !mpInstance._Store.webviewBridgeEnabled &&
-                mpInstance._Store.configuredForwarders
+                !store.webviewBridgeEnabled &&
+                store.configuredForwarders
             ) {
                 const rebuildGeneration = initPassGeneration;
                 const currentUser = mpInstance.Identity.getCurrentUser();
-                const rebuiltForwarders = mpInstance._Store.configuredForwarders.filter(
+                const rebuiltForwarders = store.configuredForwarders.filter(
                     function(forwarder) {
                         if (
                             !forwarder.initialized ||
@@ -731,10 +757,10 @@ export default function Forwarders(
                     }
                 );
                 if (initPassGeneration === rebuildGeneration) {
-                    mpInstance._Store.activeForwarders = rebuiltForwarders;
+                    store.activeForwarders = rebuiltForwarders;
                 }
             } else {
-                mpInstance._Store.activeForwarders = [];
+                store.activeForwarders = [];
             }
         }
         } finally {

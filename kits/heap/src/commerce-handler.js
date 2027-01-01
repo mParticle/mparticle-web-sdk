@@ -58,6 +58,18 @@ function CommerceHandler(common) {
 }
 
 CommerceHandler.prototype.logCommerceEvent = function(event) {
+    if (
+        this.common.forwardingSuspended ||
+        (this.common.pendingLogoutOps &&
+            this.common.isSharedHeapOwnedByOther &&
+            this.common.isSharedHeapOwnedByOther())
+    ) {
+        throw new Error('Heap forwarding suspended until identity is reset');
+    }
+    if (this.common.pendingLogoutOps) {
+        this.common.pendingLogoutOps.push({ type: 'commerce', event: event });
+        return;
+    }
     /*
         Sample ecommerce event schema:
         {

@@ -1,5 +1,6 @@
-import kit from '@mparticle/web-kit-wrapper';
+import kit from './forwarder';
 
+export var name = kit.name;
 export var register = kit.register;
 
 export default kit;

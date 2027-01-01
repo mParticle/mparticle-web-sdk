@@ -18,20 +18,114 @@ identityApiRequest has the schema:
 For more userIdentity types, see https://docs.mparticle.com/developers/sdk/web/idsync/#supported-identity-types
 */
 
+var Common = require('./common');
+
 function IdentityHandler(common) {
     this.common = common || {};
 }
 IdentityHandler.prototype.onUserIdentified = function(mParticleUser) {
-    if (!mParticleUser && !mParticleUser.getUserIdentities()) {
+    if (!mParticleUser || !mParticleUser.getUserIdentities()) {
         return;
     }
 
+    if (this.common.pendingLogoutOps) {
+        this.common.pendingLogoutUser = mParticleUser;
+    }
+
+    var mpid =
+        typeof mParticleUser.getMPID === 'function'
+            ? mParticleUser.getMPID()
+            : null;
     var identitiesObject = mParticleUser.getUserIdentities();
     var identity =
+        identitiesObject &&
+        identitiesObject.userIdentities &&
         identitiesObject.userIdentities[this.common.userIdentificationType];
 
+    if (
+        this.common.lastMpid !== null &&
+        this.common.lastMpid !== undefined &&
+        mpid !== null &&
+        mpid !== undefined &&
+        mpid !== this.common.lastMpid
+    ) {
+        var nextUserAttributes = {};
+        if (
+            identity &&
+            !this.common.forwardingSuspended &&
+            this.common.userAttributes &&
+            typeof mParticleUser.getAllUserAttributes === 'function'
+        ) {
+            try {
+                var incomingAttributes = mParticleUser.getAllUserAttributes();
+                if (
+                    incomingAttributes &&
+                    typeof incomingAttributes === 'object'
+                ) {
+                    var cachedKeys = Object.keys(this.common.userAttributes);
+                    for (var i = 0; i < cachedKeys.length; i++) {
+                        var key = cachedKeys[i];
+                        if (
+                            Object.prototype.hasOwnProperty.call(
+                                incomingAttributes,
+                                key
+                            ) &&
+                            Common.attrValuesEqual(
+                                incomingAttributes[key],
+                                this.common.userAttributes[key]
+                            )
+                        ) {
+                            nextUserAttributes[
+                                key
+                            ] = this.common.userAttributes[key];
+                        }
+                    }
+                }
+            } catch (e) {
+                nextUserAttributes = {};
+            }
+        }
+        this.common.userAttributes = nextUserAttributes;
+    }
+    if (mpid !== null && mpid !== undefined) {
+        this.common.lastMpid = mpid;
+    }
+
     if (identity) {
+        if (this.common.forwardingSuspended) {
+            this.common.userAttributes = {};
+        }
         window.heap.identify(identity);
+        if (typeof this.common.onHeapIdentify === 'function') {
+            this.common.onHeapIdentify();
+        }
+        if (this.common.forwardingSuspended) {
+            this.common.forwardingSuspended = false;
+            this.common.awaitingFilteredRecovery = false;
+            this.common.resetSucceededAwaitingIdentity = false;
+            this.common.resetSucceededSeq = -1;
+        }
+    } else if (this.common.forwardingSuspended) {
+        if (
+            this.common.shouldDeferSharedReset &&
+            this.common.shouldDeferSharedReset()
+        ) {
+            return;
+        }
+        if (
+            this.common.canTrustResetSuccess &&
+            this.common.canTrustResetSuccess()
+        ) {
+            this.common.resetSucceededAwaitingIdentity = false;
+            this.common.resetSucceededSeq = -1;
+            this.common.forwardingSuspended = false;
+            this.common.awaitingFilteredRecovery = false;
+            return;
+        }
+        var result = this.common.resetSession();
+        if (!result.ok) {
+            throw result.error;
+        }
     }
 };
 IdentityHandler.prototype.onIdentifyComplete = function(
@@ -46,7 +140,38 @@ IdentityHandler.prototype.onLogoutComplete = function(
     mParticleUser,
     identityApiRequest
 ) {
-    window.heap.resetIdentity();
+    if (this.common.pendingLogoutOps && mParticleUser) {
+        this.common.pendingLogoutUser = mParticleUser;
+    }
+    if (
+        mParticleUser &&
+        typeof mParticleUser.getMPID === 'function' &&
+        mParticleUser.getMPID() !== null &&
+        mParticleUser.getMPID() !== undefined
+    ) {
+        this.common.lastMpid = mParticleUser.getMPID();
+    }
+    if (this.common.logoutHandled) {
+        this.common.logoutHandled = false;
+        return;
+    }
+
+    if (
+        this.common.shouldDeferSharedReset &&
+        this.common.shouldDeferSharedReset()
+    ) {
+        this.common.userAttributes = {};
+        this.common.forwardingSuspended = true;
+        this.common.awaitingFilteredRecovery = false;
+        this.common.resetSucceededAwaitingIdentity = false;
+        this.common.resetSucceededSeq = -1;
+        return;
+    }
+
+    var result = this.common.resetSession();
+    if (!result.ok) {
+        throw result.error;
+    }
 };
 IdentityHandler.prototype.onModifyComplete = function(
     mParticleUser,
@@ -63,7 +188,24 @@ IdentityHandler.prototype.onSetUserIdentity = function(
     type
 ) {
     if (this.common.userIdentificationType === type) {
+        if (this.common.forwardingSuspended) {
+            if (!id) {
+                throw new Error(
+                    'Heap forwarding suspended until identity is reset'
+                );
+            }
+            this.common.userAttributes = {};
+        }
         window.heap.identify(id);
+        if (typeof this.common.onHeapIdentify === 'function') {
+            this.common.onHeapIdentify();
+        }
+        if (this.common.forwardingSuspended) {
+            this.common.forwardingSuspended = false;
+            this.common.awaitingFilteredRecovery = false;
+            this.common.resetSucceededAwaitingIdentity = false;
+            this.common.resetSucceededSeq = -1;
+        }
     }
 };
 

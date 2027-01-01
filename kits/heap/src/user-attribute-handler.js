@@ -14,6 +14,22 @@ UserAttributeHandler.prototype.onRemoveUserAttribute = function(
     key,
     mParticleUser
 ) {
+    if (
+        this.common.forwardingSuspended ||
+        (this.common.pendingLogoutOps &&
+            this.common.isSharedHeapOwnedByOther &&
+            this.common.isSharedHeapOwnedByOther())
+    ) {
+        throw new Error('Heap forwarding suspended until identity is reset');
+    }
+    if (this.common.pendingLogoutOps) {
+        this.common.pendingLogoutOps.push({ type: 'remove', key: key });
+        return;
+    }
+    if (!this.common.userAttributes) {
+        this.common.userAttributes = {};
+    }
+
     delete this.common.userAttributes[key];
     window.heap.addUserProperties(this.common.userAttributes);
 };
@@ -22,6 +38,22 @@ UserAttributeHandler.prototype.onSetUserAttribute = function(
     value,
     mParticleUser
 ) {
+    if (
+        this.common.forwardingSuspended ||
+        (this.common.pendingLogoutOps &&
+            this.common.isSharedHeapOwnedByOther &&
+            this.common.isSharedHeapOwnedByOther())
+    ) {
+        throw new Error('Heap forwarding suspended until identity is reset');
+    }
+    if (this.common.pendingLogoutOps) {
+        this.common.pendingLogoutOps.push({
+            type: 'set',
+            key: key,
+            value: value,
+        });
+        return;
+    }
     if (!this.common.userAttributes) {
         this.common.userAttributes = {};
     }
