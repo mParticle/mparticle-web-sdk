@@ -20,6 +20,15 @@ For more userIdentity types, see https://docs.mparticle.com/developers/sdk/web/i
 
 var Common = require('./common');
 
+function suspendAfterIdentifyError(common) {
+    common.userAttributes = {};
+    common.identifiedMpid = null;
+    common.forwardingSuspended = true;
+    common.sharedResetDeferred = true;
+    common.resetSucceededAwaitingIdentity = false;
+    common.resetSucceededSeq = -1;
+}
+
 function IdentityHandler(common) {
     this.common = common || {};
 }
@@ -93,6 +102,12 @@ IdentityHandler.prototype.onUserIdentified = function(mParticleUser) {
         String(mpid) !== String(this.common.lastMpid);
     if (
         userChanged &&
+        typeof this.common.clearDeferredIncomingAttrs === 'function'
+    ) {
+        this.common.clearDeferredIncomingAttrs(mpid);
+    }
+    if (
+        userChanged &&
         !identity &&
         !this.common.pendingLogoutOps &&
         this.common.resolveUserChange
@@ -123,7 +138,12 @@ IdentityHandler.prototype.onUserIdentified = function(mParticleUser) {
         ) {
             this.common.userAttributes = {};
         }
-        window.heap.identify(identity);
+        try {
+            window.heap.identify(identity);
+        } catch (e) {
+            suspendAfterIdentifyError(this.common);
+            throw e;
+        }
         if (typeof this.common.onHeapIdentify === 'function') {
             this.common.onHeapIdentify();
         }
@@ -137,6 +157,9 @@ IdentityHandler.prototype.onUserIdentified = function(mParticleUser) {
             this.common.resetSucceededAwaitingIdentity = false;
             this.common.resetSucceededSeq = -1;
         }
+        if (typeof this.common.replayDeferredIncomingAttrs === 'function') {
+            this.common.replayDeferredIncomingAttrs();
+        }
     } else if (
         this.common.forwardingSuspended ||
         this.common.sharedResetDeferred
@@ -148,6 +171,9 @@ IdentityHandler.prototype.onUserIdentified = function(mParticleUser) {
                 this.common.isSharedHeapOwnedByOther &&
                 this.common.isSharedHeapOwnedByOther())
         ) {
+            if (typeof this.common.clearDeferredIncomingAttrs === 'function') {
+                this.common.clearDeferredIncomingAttrs(mpid);
+            }
             return;
         }
         if (
@@ -159,12 +185,20 @@ IdentityHandler.prototype.onUserIdentified = function(mParticleUser) {
             this.common.forwardingSuspended = false;
             this.common.sharedResetDeferred = false;
             this.common.awaitingFilteredRecovery = false;
+            if (typeof this.common.replayDeferredIncomingAttrs === 'function') {
+                this.common.replayDeferredIncomingAttrs();
+            }
             return;
         }
         var result = this.common.resetSession();
         if (!result.ok) {
             throw result.error;
         }
+        if (typeof this.common.replayDeferredIncomingAttrs === 'function') {
+            this.common.replayDeferredIncomingAttrs();
+        }
+    } else if (typeof this.common.replayDeferredIncomingAttrs === 'function') {
+        this.common.replayDeferredIncomingAttrs();
     }
 };
 IdentityHandler.prototype.onIdentifyComplete = function(
@@ -249,7 +283,10 @@ IdentityHandler.prototype.onSetUserIdentity = function(
     type
 ) {
     if (this.common.userIdentificationType === type) {
-        if (this.common.forwardingSuspended) {
+        if (
+            this.common.forwardingSuspended ||
+            this.common.sharedResetDeferred
+        ) {
             if (!id) {
                 throw new Error(
                     'Heap forwarding suspended until identity is reset'
@@ -257,15 +294,27 @@ IdentityHandler.prototype.onSetUserIdentity = function(
             }
             this.common.userAttributes = {};
         }
-        window.heap.identify(id);
+        try {
+            window.heap.identify(id);
+        } catch (e) {
+            suspendAfterIdentifyError(this.common);
+            throw e;
+        }
         if (typeof this.common.onHeapIdentify === 'function') {
             this.common.onHeapIdentify();
         }
-        if (this.common.forwardingSuspended) {
+        if (
+            id &&
+            (this.common.forwardingSuspended || this.common.sharedResetDeferred)
+        ) {
             this.common.forwardingSuspended = false;
+            this.common.sharedResetDeferred = false;
             this.common.awaitingFilteredRecovery = false;
             this.common.resetSucceededAwaitingIdentity = false;
             this.common.resetSucceededSeq = -1;
+        }
+        if (typeof this.common.replayDeferredIncomingAttrs === 'function') {
+            this.common.replayDeferredIncomingAttrs();
         }
     }
 };

@@ -4005,10 +4005,14 @@ describe('Forwarders kit blocking', () => {
                 };
             }
 
-            function createConfiguredHeapKit(excludeAnonymousUser: boolean) {
+            function createConfiguredHeapKit(
+                excludeAnonymousUser: boolean,
+                instanceName?: string
+            ) {
                 const config: any = { kits: {} };
                 HeapKit.register(config);
                 const kit = new config.kits.Heap.constructor() as ConfiguredKit;
+                (kit as any)._instanceName = instanceName;
                 kit.id = 31;
                 kit.settings = {
                     applicationId: 'test-app-id',
@@ -6580,7 +6584,12 @@ describe('Forwarders kit blocking', () => {
                 expect(
                     (heapKitA as any).setUserAttribute('k2', 'v2')
                 ).toContain('Successfully set');
-                expect(replaced.calls.length).toBe(1);
+                expect(replaced.calls.length).toBe(2);
+                expect(replaced.calls[0].properties).toEqual({ k1: 'v1' });
+                expect(replaced.calls[1].properties).toEqual({
+                    k1: 'v1',
+                    k2: 'v2',
+                });
 
                 (heapKitA as any).common.pendingLogoutOps = [
                     {
@@ -10442,24 +10451,40 @@ describe('Forwarders kit blocking', () => {
                 (window as any).heap = mockHeap;
 
                 const userA = createMockUser('mpid-a', true, {
-                    customerid: 'user-a',
+                    [IdentityType.CustomerId]: 'user-a',
                 });
-                createHeapHarness({
+                const { mpInstance, identity } = createHeapHarness({
                     prevUser: userA,
                     newUser: userA,
                     kits: [],
                 });
                 const heapKit = createConfiguredHeapKit(false);
-                createHeapHarness({
-                    prevUser: userA,
-                    newUser: userA,
-                    kits: [heapKit],
-                });
+                mpInstance._Store.configuredForwarders.push(heapKit);
+                mpInstance._Store.activeForwarders.push(heapKit);
                 mockHeap.identity = 'user-a';
 
-                expect(
-                    (heapKit as any).setUserAttribute('plan', 'pro')
-                ).toContain('Successfully set');
+                // Exercise the real IdentityAPI.getCurrentUser().setUserAttribute setter
+                // with _Store.setUserAttributes stubbed as a no-op (silent persistence failure).
+                (mpInstance._Store as any).devToken = 'test-dev-token';
+                (mpInstance as any)._SessionManager = {
+                    resetSessionTimer: jest.fn(),
+                };
+                const setUserAttributesStub = jest.fn();
+                (mpInstance._Store as any).setUserAttributes = setUserAttributesStub;
+                (mpInstance._Store as any).getUserAttributes = () => ({});
+                (mpInstance._Store as any).getUserIdentities = () => ({
+                    [IdentityType.CustomerId]: 'user-a',
+                });
+                mpInstance.Identity.getCurrentUser = () =>
+                    identity.IdentityAPI.getCurrentUser();
+
+                mpInstance.Identity.getCurrentUser().setUserAttribute(
+                    'plan',
+                    'pro'
+                );
+                expect(setUserAttributesStub).toHaveBeenCalledWith('mpid-a', {
+                    plan: 'pro',
+                });
                 expect(mockHeap.resetCount).toBe(0);
                 expect(mockHeap.calls).toEqual([
                     { identity: 'user-a', properties: { plan: 'pro' } },
@@ -10660,6 +10685,2268 @@ describe('Forwarders kit blocking', () => {
                         properties: { aliasKey: 'aliasVal' },
                     },
                 ]);
+            });
+
+            it('preserves an incoming onUserAlias attribute when two instances share Heap (with and without customerid)', () => {
+                const runSharedAlias = (hasCustomerId: boolean) => {
+                    const mockHeap = createMockHeap();
+                    mockHeap.getIdentity = () => mockHeap.identity;
+                    (window as any).heap = mockHeap;
+                    const kitA = createConfiguredHeapKit(false);
+                    const kitB = createConfiguredHeapKit(false);
+
+                    const userA = createMockUser('mpid-a', true, {
+                        customerid: 'user-a',
+                    });
+                    const userB = createMockUser('mpid-b', true, {
+                        customerid: 'user-b',
+                    });
+                    const userC = createMockUser(
+                        'mpid-c',
+                        true,
+                        hasCustomerId
+                            ? { [IdentityType.CustomerId]: 'user-c' }
+                            : { email: 'c@example.com' }
+                    );
+                    const {
+                        mpInstance: instA,
+                        identity: identityA,
+                    } = createHeapHarness({
+                        prevUser: userA,
+                        newUser: userC,
+                        kits: [kitA],
+                    });
+                    const { mpInstance: instB } = createLogoutHarness({
+                        prevUser: userB,
+                        newUser: userC,
+                        kits: [kitB],
+                    });
+                    (instA as any)._instanceName = 'default_instance';
+                    (instB as any)._instanceName = 'second';
+                    (instA as any)._instances = {
+                        default_instance: instA,
+                        second: instB,
+                    };
+                    (instB as any)._instances = (instA as any)._instances;
+                    (instA as any).getInstance = (name?: string) =>
+                        name ? (instA as any)._instances[name] : instA;
+                    (window as any).mParticle = instA;
+                    attachPublicSetUserAttribute(userA, instA);
+                    attachPublicSetUserAttribute(userC, instA);
+
+                    (kitA as any).onUserIdentified(userA);
+                    (kitB as any).onUserIdentified(userB);
+                    mockHeap.calls.length = 0;
+
+                    identityA.parseIdentityResponse(
+                        {
+                            status: 200,
+                            responseText: {
+                                mpid: 'mpid-c',
+                                is_logged_in: true,
+                                context: null,
+                            },
+                        },
+                        'mpid-a',
+                        null,
+                        {
+                            userIdentities: hasCustomerId
+                                ? { customerid: 'user-c' }
+                                : { email: 'c@example.com' },
+                            onUserAlias: (
+                                previousUser: IMParticleUser,
+                                newUser: IMParticleUser
+                            ) => {
+                                previousUser.setUserAttribute(
+                                    'departingKey',
+                                    'secret'
+                                );
+                                newUser.setUserAttribute(
+                                    'aliasKey',
+                                    'aliasVal'
+                                );
+                            },
+                        } as any,
+                        Constants.IdentityMethods.Login,
+                        {},
+                        false
+                    );
+
+                    expect(
+                        mockHeap.calls.filter(
+                            (call: any) => call.identity === 'user-b'
+                        )
+                    ).toEqual([]);
+                    expect(JSON.stringify(mockHeap.calls)).not.toContain(
+                        'departingKey'
+                    );
+
+                    if (hasCustomerId) {
+                        expect(mockHeap.calls).toEqual([
+                            {
+                                identity: 'user-c',
+                                properties: { aliasKey: 'aliasVal' },
+                            },
+                        ]);
+                    } else {
+                        expect(mockHeap.calls).toEqual([]);
+                        instB._Store.activeForwarders = [];
+                        instA._Forwarders.sendEventToForwarders({
+                            EventDataType: MessageType.PageEvent,
+                            EventName: 'User C Event',
+                            MPID: 'mpid-c',
+                        } as any);
+                        expect(mockHeap.calls).toEqual([
+                            {
+                                identity: null,
+                                properties: { aliasKey: 'aliasVal' },
+                            },
+                        ]);
+                    }
+                };
+
+                runSharedAlias(true);
+                runSharedAlias(false);
+            });
+
+            it('does not leak a buffered shared-Heap incoming attribute to a different user or after removal', () => {
+                const setupSharedPair = () => {
+                    const mockHeap = createMockHeap();
+                    mockHeap.getIdentity = () => mockHeap.identity;
+                    (window as any).heap = mockHeap;
+                    const kitA = createConfiguredHeapKit(false);
+                    const kitB = createConfiguredHeapKit(false);
+                    const userA = createMockUser('mpid-a', true, {
+                        customerid: 'user-a',
+                    });
+                    const userB = createMockUser('mpid-b', true, {
+                        customerid: 'user-b',
+                    });
+                    const userC = createMockUser('mpid-c', true, {
+                        email: 'c@example.com',
+                    });
+                    const {
+                        mpInstance: instA,
+                        setCurrentUser: setUserA,
+                    } = createHeapHarness({
+                        prevUser: userA,
+                        newUser: userC,
+                        kits: [kitA],
+                    });
+                    const { mpInstance: instB } = createLogoutHarness({
+                        prevUser: userB,
+                        newUser: userC,
+                        kits: [kitB],
+                    });
+                    (instA as any)._instanceName = 'default_instance';
+                    (instB as any)._instanceName = 'second';
+                    (instA as any)._instances = {
+                        default_instance: instA,
+                        second: instB,
+                    };
+                    (instB as any)._instances = (instA as any)._instances;
+                    (instA as any).getInstance = (name?: string) =>
+                        name ? (instA as any)._instances[name] : instA;
+                    (window as any).mParticle = instA;
+                    attachPublicSetUserAttribute(userC, instA);
+
+                    (kitA as any).onUserIdentified(userA);
+                    (kitB as any).onUserIdentified(userB);
+                    mockHeap.calls.length = 0;
+                    return {
+                        mockHeap,
+                        kitA,
+                        kitB,
+                        userB,
+                        userC,
+                        instA,
+                        setUserA,
+                    };
+                };
+
+                // Positive control: prove fromC is actually queued while sibling owns Heap.
+                const controlC = setupSharedPair();
+                controlC.setUserA(controlC.userC);
+                (controlC.instA._Store as any).mpid = 'mpid-c';
+                (controlC.userC as any).setUserAttribute('fromC', 'secret-c');
+                expect(controlC.mockHeap.calls).toEqual([]);
+                controlC.mockHeap.resetIdentity();
+                (controlC.kitB as any).common.onHeapReset();
+                (controlC.kitA as any).onUserIdentified(controlC.userC);
+                expect(controlC.mockHeap.calls).toEqual([
+                    {
+                        identity: null,
+                        properties: { fromC: 'secret-c' },
+                    },
+                ]);
+
+                // Cross-user isolation: switching from userC to userD must not leak fromC.
+                const crossUser = setupSharedPair();
+                const userD = createMockUser('mpid-d', true, {
+                    customerid: 'user-d',
+                });
+                crossUser.setUserA(crossUser.userC);
+                (crossUser.instA._Store as any).mpid = 'mpid-c';
+                (crossUser.userC as any).setUserAttribute('fromC', 'secret-c');
+                expect(crossUser.mockHeap.calls).toEqual([]);
+
+                crossUser.setUserA(userD);
+                (crossUser.instA._Store as any).mpid = 'mpid-d';
+                (crossUser.kitA as any).onUserIdentified(userD);
+                expect(crossUser.mockHeap.calls).toEqual([]);
+                expect(crossUser.mockHeap.identity).toBe('user-d');
+
+                // Positive control: prove tempKey is queued alongside keepKey when not removed.
+                const controlE = setupSharedPair();
+                const userEControl = createMockUser('mpid-e', true, {
+                    customerid: 'user-e',
+                });
+                attachPublicSetUserAttribute(userEControl, controlE.instA);
+                controlE.setUserA(userEControl);
+                (controlE.instA._Store as any).mpid = 'mpid-e';
+                (userEControl as any).setUserAttribute('keepKey', 'keepVal');
+                (userEControl as any).setUserAttribute('tempKey', 'tempVal');
+                expect(controlE.mockHeap.calls).toEqual([]);
+                (controlE.kitA as any).onUserIdentified(userEControl);
+                expect(controlE.mockHeap.calls).toEqual([
+                    {
+                        identity: 'user-e',
+                        properties: { keepKey: 'keepVal' },
+                    },
+                    {
+                        identity: 'user-e',
+                        properties: {
+                            keepKey: 'keepVal',
+                            tempKey: 'tempVal',
+                        },
+                    },
+                ]);
+
+                // Removal: removing queued tempKey before replay keeps only keepKey.
+                const removalE = setupSharedPair();
+                const userE = createMockUser('mpid-e', true, {
+                    customerid: 'user-e',
+                });
+                attachPublicSetUserAttribute(userE, removalE.instA);
+                removalE.setUserA(userE);
+                (removalE.instA._Store as any).mpid = 'mpid-e';
+                (userE as any).setUserAttribute('keepKey', 'keepVal');
+                (userE as any).setUserAttribute('tempKey', 'tempVal');
+                delete userE.getAllUserAttributes().tempKey;
+                (removalE.kitA as any).removeUserAttribute('tempKey');
+                (removalE.kitA as any).onUserIdentified(userE);
+                expect(removalE.mockHeap.calls).toEqual([
+                    {
+                        identity: 'user-e',
+                        properties: { keepKey: 'keepVal' },
+                    },
+                ]);
+            });
+
+            it('preserves an incoming onUserAlias attribute after a late departing event on a single instance', () => {
+                const mockHeap = createMockHeap();
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+                const heapKit = createConfiguredHeapKit(false);
+
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const userB = createMockUser('mpid-b', true, {
+                    [IdentityType.CustomerId]: 'user-b',
+                });
+                const { mpInstance, identity } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: userB,
+                    kits: [heapKit],
+                });
+                attachPublicSetUserAttribute(userA, mpInstance);
+                attachPublicSetUserAttribute(userB, mpInstance);
+                (window as any).mParticle = mpInstance;
+
+                (heapKit as any).onUserIdentified(userA);
+                mockHeap.calls.length = 0;
+                mockHeap.trackCalls.length = 0;
+
+                identity.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-b',
+                            is_logged_in: true,
+                            context: null,
+                        },
+                    },
+                    'mpid-a',
+                    null,
+                    {
+                        userIdentities: { customerid: 'user-b' },
+                        onUserAlias: (
+                            previousUser: IMParticleUser,
+                            newUser: IMParticleUser
+                        ) => {
+                            mpInstance._Forwarders.sendEventToForwarders({
+                                EventDataType: MessageType.PageEvent,
+                                EventName: 'Late A Event',
+                                MPID: 'mpid-a',
+                            } as any);
+                            previousUser.setUserAttribute(
+                                'departingKey',
+                                'secret'
+                            );
+                            newUser.setUserAttribute('aliasKey', 'aliasVal');
+                            mpInstance._Forwarders.sendEventToForwarders({
+                                EventDataType: MessageType.PageEvent,
+                                EventName: 'Late A Event 2',
+                                MPID: 'mpid-a',
+                            } as any);
+                        },
+                    } as any,
+                    Constants.IdentityMethods.Login,
+                    {},
+                    false
+                );
+
+                expect(mockHeap.trackCalls).toEqual([]);
+                expect(mockHeap.resetCount).toBe(1);
+                expect(mockHeap.identity).toBe('user-b');
+                expect(mockHeap.calls).toEqual([
+                    {
+                        identity: null,
+                        properties: { aliasKey: 'aliasVal' },
+                    },
+                ]);
+            });
+
+            it('resets an earlier Heap user when the kit initializes for the first time during a sign-in', () => {
+                const mockHeap = createMockHeap();
+                mockHeap.identity = 'earlier-user';
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+
+                const config: any = { kits: {} };
+                HeapKit.register(config);
+                const heapKit = new config.kits.Heap.constructor() as ConfiguredKit;
+                heapKit.id = 31;
+                heapKit.settings = {
+                    applicationId: 'test-app-id',
+                    userIdentificationType: 'customerid',
+                    forwardWebRequestsServerSide: 'False',
+                };
+                heapKit.excludeAnonymousUser = true;
+                heapKit.eventNameFilters = [];
+                heapKit.eventTypeFilters = [];
+                heapKit.attributeFilters = [];
+                heapKit.screenNameFilters = [];
+                heapKit.screenAttributeFilters = [];
+                heapKit.userIdentityFilters = [];
+                heapKit.userAttributeFilters = [];
+                heapKit.filteringEventAttributeValue = null;
+                heapKit.filteringUserAttributeValue = null;
+                heapKit.filteringConsentRuleValues = null;
+                heapKit.initialized = false;
+
+                const anonUser = createMockUser('mpid-anon', false, {});
+                const userB = createMockUser('mpid-b', true, {
+                    email: 'b@example.com',
+                });
+                const { mpInstance, identity } = createHeapHarness({
+                    prevUser: anonUser,
+                    newUser: userB,
+                    kits: [heapKit],
+                    activeForwarders: [],
+                });
+                attachPublicSetUserAttribute(userB, mpInstance);
+                (window as any).mParticle = mpInstance;
+
+                identity.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-b',
+                            is_logged_in: true,
+                            context: null,
+                        },
+                    },
+                    'mpid-anon',
+                    null,
+                    {
+                        userIdentities: { email: 'b@example.com' },
+                        onUserAlias: (
+                            _previousUser: IMParticleUser,
+                            newUser: IMParticleUser
+                        ) => {
+                            newUser.setUserAttribute('aliasKey', 'aliasVal');
+                        },
+                    } as any,
+                    Constants.IdentityMethods.Login,
+                    {},
+                    false
+                );
+
+                expect(mockHeap.resetCount).toBe(1);
+                expect(mockHeap.identity).toBeNull();
+                expect(mockHeap.calls).toEqual([
+                    {
+                        identity: null,
+                        properties: { aliasKey: 'aliasVal' },
+                    },
+                ]);
+            });
+
+            it.each([
+                ['missing', undefined],
+                ['undefined', () => undefined],
+            ])(
+                'does not reset the same user when init runs again and getIdentity is %s',
+                (_state, getIdentity) => {
+                    const mockHeap = createMockHeap();
+                    mockHeap.getIdentity = getIdentity;
+                    (window as any).heap = mockHeap;
+                    const userA = createMockUser('mpid-a', true, {
+                        customerid: 'user-a',
+                    });
+                    const startInstance = () => {
+                        const { mpInstance } = createHeapHarness({
+                            prevUser: userA,
+                            newUser: userA,
+                            kits: [],
+                        });
+                        const kit = createConfiguredHeapKit(
+                            false,
+                            'default_instance'
+                        );
+                        mpInstance._Store.configuredForwarders.push(kit);
+                        mpInstance._Store.activeForwarders.push(kit);
+                        return kit;
+                    };
+
+                    (startInstance() as any).onUserIdentified(userA);
+                    (startInstance() as any).process({
+                        EventDataType: MessageType.PageEvent,
+                        EventName: 'After Second Init',
+                        EventAttributes: {},
+                        MPID: 'mpid-a',
+                    });
+
+                    expect(mockHeap.resetCount).toBe(0);
+                    expect(
+                        mockHeap.trackCalls.map((call: any) => call.identity)
+                    ).toEqual(['user-a']);
+                }
+            );
+
+            it('resets Heap on logout after init runs again while another instance is active', () => {
+                const mockHeap = createMockHeap();
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const { mpInstance } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: userA,
+                    kits: [],
+                });
+                (mpInstance as any)._instanceName = 'default_instance';
+                const sibling = createConfiguredHeapKit(false, 'other');
+                (mpInstance as any)._instances = {
+                    default_instance: mpInstance,
+                    other: {
+                        _Store: {
+                            mpid: 'mpid-z',
+                            isEnabled: true,
+                            activeForwarders: [sibling],
+                        },
+                    },
+                };
+                const first = createConfiguredHeapKit(
+                    false,
+                    'default_instance'
+                );
+                mpInstance._Store.activeForwarders.push(first);
+                (first as any).onUserIdentified(userA);
+
+                const config: any = { kits: {} };
+                HeapKit.register(config);
+                const second = new config.kits.Heap.constructor() as ConfiguredKit;
+                Object.keys(first).forEach(key => {
+                    if (!(key in second)) {
+                        (second as any)[key] = (first as any)[key];
+                    }
+                });
+                second.initialized = false;
+                mpInstance._Store.configuredForwarders = [second];
+                mpInstance._Store.activeForwarders = [];
+                mpInstance._Forwarders.initForwarders(
+                    userA.getUserIdentities().userIdentities,
+                    mpInstance._APIClient.prepareForwardingStats
+                );
+                (second as any)._lt(0, mpInstance._Store);
+
+                expect(mockHeap.resetCount).toBe(1);
+                expect(mockHeap.identity).toBeNull();
+            });
+
+            it('does not reset a returning user on page load when getIdentity throws', () => {
+                const mockHeap = createMockHeap();
+                mockHeap.identity = 'user-a';
+                mockHeap.getIdentity = () => {
+                    throw new Error('getIdentity failed');
+                };
+                (window as any).heap = mockHeap;
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const { mpInstance } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: userA,
+                    kits: [],
+                });
+                const kit = createConfiguredHeapKit(false);
+                mpInstance._Store.configuredForwarders.push(kit);
+                mpInstance._Store.activeForwarders.push(kit);
+
+                (kit as any).process({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Returning',
+                    EventAttributes: {},
+                    MPID: 'mpid-a',
+                });
+
+                expect(mockHeap.resetCount).toBe(0);
+                expect(
+                    mockHeap.trackCalls.map((call: any) => call.identity)
+                ).toEqual(['user-a']);
+            });
+
+            it.each([
+                ['missing', undefined],
+                ['undefined', () => undefined],
+                [
+                    'throwing',
+                    () => {
+                        throw new Error('getIdentity failed');
+                    },
+                ],
+            ])(
+                'holds back a first sign-in while a sibling owns Heap and getIdentity is %s',
+                (_state, getIdentity) => {
+                    const mockHeap = createMockHeap();
+                    mockHeap.getIdentity = getIdentity;
+                    (window as any).heap = mockHeap;
+                    const userB = createMockUser('mpid-b', true, {
+                        email: 'b@example.com',
+                    });
+                    const { mpInstance } = createHeapHarness({
+                        prevUser: userB,
+                        newUser: userB,
+                        kits: [],
+                    });
+                    const sibling = createConfiguredHeapKit(false, 'other');
+                    (mpInstance as any)._instances = {
+                        default_instance: mpInstance,
+                        other: {
+                            _Store: {
+                                mpid: 'mpid-z',
+                                isEnabled: true,
+                                activeForwarders: [sibling],
+                            },
+                        },
+                    };
+                    (sibling as any).onUserIdentified(
+                        createMockUser('mpid-z', true, {
+                            customerid: 'user-z',
+                        })
+                    );
+                    mpInstance._Store.isInitialized = true;
+                    (mpInstance._Store as any).currentSessionMPIDs = [
+                        'mpid-anon',
+                        'mpid-b',
+                    ];
+                    const kit = createConfiguredHeapKit(
+                        false,
+                        'default_instance'
+                    );
+                    mpInstance._Store.configuredForwarders.push(kit);
+                    mpInstance._Store.activeForwarders.push(kit);
+
+                    (kit as any).onUserIdentified(userB);
+                    (kit as any).process({
+                        EventDataType: MessageType.PageEvent,
+                        EventName: 'First Sign-in',
+                        EventAttributes: {},
+                        MPID: 'mpid-b',
+                    });
+
+                    expect(mockHeap.resetCount).toBe(0);
+                    expect(mockHeap.trackCalls).toEqual([]);
+                }
+            );
+
+            it('does not reset a returning user whose Heap identity already matches on first-time init', () => {
+                const mockHeap = createMockHeap();
+                mockHeap.identity = 'user-a';
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+
+                const config: any = { kits: {} };
+                HeapKit.register(config);
+                const heapKit = new config.kits.Heap.constructor() as ConfiguredKit;
+                heapKit.id = 31;
+                heapKit.settings = {
+                    applicationId: 'test-app-id',
+                    userIdentificationType: 'customerid',
+                    forwardWebRequestsServerSide: 'False',
+                };
+                heapKit.excludeAnonymousUser = true;
+                heapKit.eventNameFilters = [];
+                heapKit.eventTypeFilters = [];
+                heapKit.attributeFilters = [];
+                heapKit.screenNameFilters = [];
+                heapKit.screenAttributeFilters = [];
+                heapKit.userIdentityFilters = [];
+                heapKit.userAttributeFilters = [];
+                heapKit.filteringEventAttributeValue = null;
+                heapKit.filteringUserAttributeValue = null;
+                heapKit.filteringConsentRuleValues = null;
+                heapKit.initialized = false;
+
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const { mpInstance } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: userA,
+                    kits: [heapKit],
+                    activeForwarders: [],
+                });
+                attachPublicSetUserAttribute(userA, mpInstance);
+                (window as any).mParticle = mpInstance;
+
+                (userA as any).setUserAttribute('plan', 'pro');
+                expect(mockHeap.resetCount).toBe(0);
+                expect(mockHeap.identity).toBe('user-a');
+                expect(mockHeap.calls).toEqual([
+                    {
+                        identity: 'user-a',
+                        properties: { plan: 'pro' },
+                    },
+                ]);
+            });
+
+            it('fails closed when heap.identify throws during sign-in so next user data never goes to the previous user', () => {
+                const mockHeap = createMockHeap();
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+                const heapKit = createConfiguredHeapKit(false);
+
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const userB = createMockUser('mpid-b', true, {
+                    [IdentityType.CustomerId]: 'user-b',
+                });
+                const {
+                    mpInstance,
+                    identity,
+                    setCurrentUser,
+                } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: userB,
+                    kits: [heapKit],
+                });
+                (window as any).mParticle = mpInstance;
+
+                (heapKit as any).onUserIdentified(userA);
+                mockHeap.calls.length = 0;
+                mockHeap.trackCalls.length = 0;
+
+                const origIdentify = mockHeap.identify;
+                mockHeap.identify = () => {
+                    throw new Error('identify failed');
+                };
+
+                setCurrentUser(userB);
+                identity.parseIdentityResponse(
+                    {
+                        status: 200,
+                        responseText: {
+                            mpid: 'mpid-b',
+                            is_logged_in: true,
+                            context: null,
+                        },
+                    },
+                    'mpid-a',
+                    null,
+                    { userIdentities: { customerid: 'user-b' } } as any,
+                    Constants.IdentityMethods.Login,
+                    {},
+                    false
+                );
+
+                expect((heapKit as any).common.forwardingSuspended).toBe(true);
+                expect((heapKit as any).common.sharedResetDeferred).toBe(true);
+                expect((heapKit as any).common.identifiedMpid).toBeNull();
+                expect(mockHeap.identity).toBe('user-a');
+
+                userB.getAllUserAttributes().plan = 'pro';
+                expect(
+                    (heapKit as any).setUserAttribute('plan', 'pro')
+                ).toContain('suspended');
+                expect(mockHeap.calls).toEqual([]);
+
+                mpInstance._Forwarders.sendEventToForwarders({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'User B Event',
+                    MPID: 'mpid-b',
+                } as any);
+                expect(
+                    mockHeap.trackCalls.filter(
+                        (call: any) => call.identity === 'user-a'
+                    )
+                ).toEqual([]);
+                expect(mockHeap.identity).toBeNull();
+                expect(mockHeap.trackCalls).toEqual([
+                    {
+                        identity: null,
+                        name: 'User B Event',
+                        properties: {},
+                    },
+                ]);
+
+                mockHeap.identify = origIdentify;
+            });
+
+            it('preserves deferred attrs when snapshot read is absent and reads store.getUserAttributes once', () => {
+                const mockHeap = createMockHeap();
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+                const kitA = createConfiguredHeapKit(false);
+                const kitB = createConfiguredHeapKit(false);
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const userB = createMockUser('mpid-b', true, {
+                    customerid: 'user-b',
+                });
+                const userC = createMockUser('mpid-c', true, {
+                    customerid: 'user-c',
+                });
+                const {
+                    mpInstance: instA,
+                    setCurrentUser: setUserA,
+                } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: userC,
+                    kits: [kitA],
+                });
+                const { mpInstance: instB } = createLogoutHarness({
+                    prevUser: userB,
+                    newUser: userC,
+                    kits: [kitB],
+                });
+                (instA as any)._instanceName = 'default_instance';
+                (instB as any)._instanceName = 'second';
+                (instA as any)._instances = {
+                    default_instance: instA,
+                    second: instB,
+                };
+                (instB as any)._instances = (instA as any)._instances;
+                (instA as any).getInstance = (name?: string) =>
+                    name ? (instA as any)._instances[name] : instA;
+                (window as any).mParticle = instA;
+                attachPublicSetUserAttribute(userC, instA);
+
+                (kitA as any).onUserIdentified(userA);
+                (kitB as any).onUserIdentified(userB);
+                mockHeap.calls.length = 0;
+
+                setUserA(userC);
+                (instA._Store as any).mpid = 'mpid-c';
+                (userC as any).setUserAttribute('plan', 'pro');
+                expect(mockHeap.calls).toEqual([]);
+
+                // Absent getAllUserAttributes snapshot must not discard queued set
+                // or cause an unowned removal to cancel it.
+                const origGetAll = userC.getAllUserAttributes;
+                (userC as any).getAllUserAttributes = () => null;
+                (kitA as any).removeUserAttribute('plan');
+                (kitA as any).onUserIdentified(userC);
+                expect(mockHeap.calls).toEqual([]);
+
+                // Without getAllUserAttributes, store.getUserAttributes is read once.
+                const userCNoGetter: any = {
+                    getMPID: () => 'mpid-c',
+                    isLoggedIn: () => true,
+                    getUserIdentities: () => ({
+                        userIdentities: { customerid: 'user-c' },
+                    }),
+                    getConsentState: () => null,
+                };
+                let storeReads = 0;
+                (instA._Store as any).getUserAttributes = () => {
+                    storeReads += 1;
+                    return { plan: 'pro' };
+                };
+                setUserA(userCNoGetter);
+                (kitA as any).common.replayDeferredIncomingAttrs();
+                expect(storeReads).toBe(1);
+                expect(mockHeap.calls).toEqual([
+                    { identity: 'user-c', properties: { plan: 'pro' } },
+                ]);
+                (userC as any).getAllUserAttributes = origGetAll;
+            });
+
+            it('drops non-retriable failing deferred attrs without retrying', () => {
+                const mockHeap = createMockHeap();
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+                const kitA = createConfiguredHeapKit(false);
+                const kitB = createConfiguredHeapKit(false);
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const userB = createMockUser('mpid-b', true, {
+                    customerid: 'user-b',
+                });
+                const userC = createMockUser('mpid-c', true, {
+                    customerid: 'user-c',
+                });
+                const {
+                    mpInstance: instA,
+                    setCurrentUser: setUserA,
+                } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: userC,
+                    kits: [kitA],
+                });
+                const { mpInstance: instB } = createLogoutHarness({
+                    prevUser: userB,
+                    newUser: userC,
+                    kits: [kitB],
+                });
+                (instA as any)._instanceName = 'default_instance';
+                (instB as any)._instanceName = 'second';
+                (instA as any)._instances = {
+                    default_instance: instA,
+                    second: instB,
+                };
+                (instB as any)._instances = (instA as any)._instances;
+                (instA as any).getInstance = (name?: string) =>
+                    name ? (instA as any)._instances[name] : instA;
+                (window as any).mParticle = instA;
+                attachPublicSetUserAttribute(userC, instA);
+
+                (kitA as any).onUserIdentified(userA);
+                (kitB as any).onUserIdentified(userB);
+                mockHeap.calls.length = 0;
+
+                setUserA(userC);
+                (instA._Store as any).mpid = 'mpid-c';
+                (userC as any).setUserAttribute('badKey', 'bad');
+                (userC as any).setUserAttribute('goodKey', 'good');
+
+                let badAttempts = 0;
+                const origAdd = mockHeap.addUserProperties;
+                mockHeap.addUserProperties = (props: Dictionary) => {
+                    if (
+                        badAttempts === 0 &&
+                        Object.prototype.hasOwnProperty.call(props, 'badKey')
+                    ) {
+                        badAttempts += 1;
+                        throw new Error('permanent bad key');
+                    }
+                    origAdd(props);
+                };
+
+                (kitA as any).onUserIdentified(userC);
+                expect(badAttempts).toBe(1);
+                expect(mockHeap.calls).toEqual([
+                    {
+                        identity: 'user-c',
+                        properties: { badKey: 'bad', goodKey: 'good' },
+                    },
+                ]);
+
+                // Subsequent replay must not retry the non-retriable failure.
+                (kitA as any).common.replayDeferredIncomingAttrs();
+                expect(badAttempts).toBe(1);
+            });
+
+            it('does not double-replay a deferred attr deleted and re-added before replay', () => {
+                const mockHeap = createMockHeap();
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+                const kitA = createConfiguredHeapKit(false);
+                const kitB = createConfiguredHeapKit(false);
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const userB = createMockUser('mpid-b', true, {
+                    customerid: 'user-b',
+                });
+                const userC = createMockUser('mpid-c', true, {
+                    customerid: 'user-c',
+                });
+                const {
+                    mpInstance: instA,
+                    setCurrentUser: setUserA,
+                } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: userC,
+                    kits: [kitA],
+                });
+                const { mpInstance: instB } = createLogoutHarness({
+                    prevUser: userB,
+                    newUser: userC,
+                    kits: [kitB],
+                });
+                (instA as any)._instanceName = 'default_instance';
+                (instB as any)._instanceName = 'second';
+                (instA as any)._instances = {
+                    default_instance: instA,
+                    second: instB,
+                };
+                (instB as any)._instances = (instA as any)._instances;
+                (instA as any).getInstance = (name?: string) =>
+                    name ? (instA as any)._instances[name] : instA;
+                (window as any).mParticle = instA;
+                attachPublicSetUserAttribute(userC, instA);
+
+                (kitA as any).onUserIdentified(userA);
+                (kitB as any).onUserIdentified(userB);
+                mockHeap.calls.length = 0;
+
+                setUserA(userC);
+                (instA._Store as any).mpid = 'mpid-c';
+                (userC as any).setUserAttribute('k1', 'v1');
+                (userC as any).setUserAttribute('k2', 'v2');
+                delete userC.getAllUserAttributes().k1;
+                (kitA as any).removeUserAttribute('k1');
+                (userC as any).setUserAttribute('k1', 'v1-new');
+
+                (kitA as any).onUserIdentified(userC);
+                expect(mockHeap.calls).toHaveLength(2);
+                expect(mockHeap.calls[1].properties).toEqual({
+                    k1: 'v1-new',
+                    k2: 'v2',
+                });
+            });
+
+            it('clears deferred attrs on core filter denial while inactive in activeForwarders', () => {
+                const mockHeap = createMockHeap();
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+                const kitA = createConfiguredHeapKit(false);
+                const kitB = createConfiguredHeapKit(false);
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const userB = createMockUser('mpid-b', true, {
+                    customerid: 'user-b',
+                });
+                const userC = createMockUser('mpid-c', true, {
+                    customerid: 'user-c',
+                });
+                let consentAllowed = true;
+                const {
+                    mpInstance: instA,
+                    setCurrentUser: setUserA,
+                } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: userC,
+                    kits: [kitA],
+                    isEnabledForUserConsent: () => consentAllowed,
+                });
+                const { mpInstance: instB } = createLogoutHarness({
+                    prevUser: userB,
+                    newUser: userC,
+                    kits: [kitB],
+                });
+                (instA as any)._instanceName = 'default_instance';
+                (instB as any)._instanceName = 'second';
+                (instA as any)._instances = {
+                    default_instance: instA,
+                    second: instB,
+                };
+                (instB as any)._instances = (instA as any)._instances;
+                (instA as any).getInstance = (name?: string) =>
+                    name ? (instA as any)._instances[name] : instA;
+                (window as any).mParticle = instA;
+                attachPublicSetUserAttribute(userC, instA);
+
+                (kitA as any).onUserIdentified(userA);
+                (kitB as any).onUserIdentified(userB);
+                mockHeap.calls.length = 0;
+
+                setUserA(userC);
+                (instA._Store as any).mpid = 'mpid-c';
+                (userC as any).setUserAttribute('secret', 's');
+
+                consentAllowed = false;
+                (instA._Store as any).activeForwarders = [];
+                (kitA as any).onUserIdentified(userC);
+                expect(mockHeap.calls).toEqual([]);
+
+                consentAllowed = true;
+                (instA._Store as any).activeForwarders = [kitA];
+                (kitA as any).common.replayDeferredIncomingAttrs();
+                expect(mockHeap.calls).toEqual([]);
+            });
+
+            it('fails closed and logs when isAllowedByCoreFilters throws during deferred replay', () => {
+                const mockHeap = createMockHeap();
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+                const kitA = createConfiguredHeapKit(false);
+                const kitB = createConfiguredHeapKit(false);
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const userB = createMockUser('mpid-b', true, {
+                    customerid: 'user-b',
+                });
+                const userC = createMockUser('mpid-c', true, {
+                    customerid: 'user-c',
+                });
+                let shouldThrow = false;
+                const {
+                    mpInstance: instA,
+                    setCurrentUser: setUserA,
+                } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: userC,
+                    kits: [kitA],
+                    isEnabledForUserConsent: () => {
+                        if (shouldThrow) {
+                            throw new Error('filter boom');
+                        }
+                        return true;
+                    },
+                });
+                const { mpInstance: instB } = createLogoutHarness({
+                    prevUser: userB,
+                    newUser: userC,
+                    kits: [kitB],
+                });
+                (instA as any)._instanceName = 'default_instance';
+                (instB as any)._instanceName = 'second';
+                (instA as any)._instances = {
+                    default_instance: instA,
+                    second: instB,
+                };
+                (instB as any)._instances = (instA as any)._instances;
+                (instA as any).getInstance = (name?: string) =>
+                    name ? (instA as any)._instances[name] : instA;
+                (window as any).mParticle = instA;
+                (kitA as any).logger = instA.Logger;
+                attachPublicSetUserAttribute(userC, instA);
+
+                (kitA as any).onUserIdentified(userA);
+                (kitB as any).onUserIdentified(userB);
+                mockHeap.calls.length = 0;
+
+                setUserA(userC);
+                (instA._Store as any).mpid = 'mpid-c';
+                (userC as any).setUserAttribute('plan', 'pro');
+
+                shouldThrow = true;
+                expect(() =>
+                    (kitA as any).onUserIdentified(userC)
+                ).not.toThrow();
+                expect(mockHeap.calls).toEqual([]);
+                expect(instA.Logger.error).toHaveBeenCalledWith('filter boom');
+
+                shouldThrow = false;
+                (kitA as any).common.replayDeferredIncomingAttrs();
+                expect(mockHeap.calls).toEqual([
+                    { identity: 'user-c', properties: { plan: 'pro' } },
+                ]);
+            });
+
+            it('clears deferred attrs on C -> D (unidentified, sibling active) -> C', () => {
+                const mockHeap = createMockHeap();
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+                const kitA = createConfiguredHeapKit(false);
+                const kitB = createConfiguredHeapKit(false);
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const userB = createMockUser('mpid-b', true, {
+                    customerid: 'user-b',
+                });
+                const userC = createMockUser('mpid-c', true, {
+                    customerid: 'user-c',
+                });
+                const userD = createMockUser('mpid-d', true, {
+                    email: 'd@example.com',
+                });
+                const {
+                    mpInstance: instA,
+                    setCurrentUser: setUserA,
+                } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: userC,
+                    kits: [kitA],
+                });
+                const { mpInstance: instB } = createLogoutHarness({
+                    prevUser: userB,
+                    newUser: userC,
+                    kits: [kitB],
+                });
+                (instA as any)._instanceName = 'default_instance';
+                (instB as any)._instanceName = 'second';
+                (instA as any)._instances = {
+                    default_instance: instA,
+                    second: instB,
+                };
+                (instB as any)._instances = (instA as any)._instances;
+                (instA as any).getInstance = (name?: string) =>
+                    name ? (instA as any)._instances[name] : instA;
+                (window as any).mParticle = instA;
+                attachPublicSetUserAttribute(userC, instA);
+
+                (kitA as any).onUserIdentified(userA);
+                (kitB as any).onUserIdentified(userB);
+                mockHeap.calls.length = 0;
+
+                setUserA(userC);
+                (instA._Store as any).mpid = 'mpid-c';
+                (userC as any).setUserAttribute('fromC', 'secret-c');
+                expect(mockHeap.calls).toEqual([]);
+
+                setUserA(userD);
+                (instA._Store as any).mpid = 'mpid-d';
+                (kitA as any).onUserIdentified(userD);
+                expect(mockHeap.calls).toEqual([]);
+
+                setUserA(userC);
+                (instA._Store as any).mpid = 'mpid-c';
+                (kitA as any).onUserIdentified(userC);
+                expect(mockHeap.calls).toEqual([]);
+            });
+
+            it('does not skip an unsaved same-MPID setUserAttribute after first-init mismatch', () => {
+                const mockHeap = createMockHeap();
+                mockHeap.identity = 'other-user';
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const { mpInstance } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: userA,
+                    kits: [],
+                });
+                const kitA = createConfiguredHeapKit(false);
+                mpInstance._Store.configuredForwarders.push(kitA);
+                mpInstance._Store.activeForwarders.push(kitA);
+                mpInstance._Forwarders.initForwarders(
+                    userA.getUserIdentities().userIdentities,
+                    mpInstance._APIClient.prepareForwardingStats
+                );
+                expect((kitA as any).common.sharedResetDeferred).toBe(true);
+                expect((kitA as any).common.identifiedMpid).toBeNull();
+
+                const res = (kitA as any).setUserAttribute('plan', 'pro');
+                expect(res).not.toContain(
+                    'Skipped user attribute of a departing user'
+                );
+                expect(mockHeap.resetCount).toBe(1);
+                expect(mockHeap.calls).toEqual([
+                    { identity: null, properties: { plan: 'pro' } },
+                ]);
+            });
+
+            it('rejects empty setUserIdentity while only sharedResetDeferred is set without clearing deferral', () => {
+                const mockHeap = createMockHeap();
+                mockHeap.identity = 'other-user';
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const userB = createMockUser('mpid-b', true, {
+                    customerid: 'other-user',
+                });
+                const { mpInstance: instA } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: userA,
+                    kits: [],
+                });
+                const kitA = createConfiguredHeapKit(false);
+                instA._Store.configuredForwarders.push(kitA);
+                instA._Store.activeForwarders.push(kitA);
+                const kitB = createConfiguredHeapKit(false);
+                const { mpInstance: instB } = createLogoutHarness({
+                    prevUser: userB,
+                    newUser: userB,
+                    kits: [kitB],
+                });
+                (instA as any)._instanceName = 'default_instance';
+                (instB as any)._instanceName = 'second';
+                (instA as any)._instances = {
+                    default_instance: instA,
+                    second: instB,
+                };
+                (instB as any)._instances = (instA as any)._instances;
+                (instA as any).getInstance = (name?: string) =>
+                    name ? (instA as any)._instances[name] : instA;
+                (instB as any).getInstance = (name?: string) =>
+                    name ? (instB as any)._instances[name] : instB;
+
+                (kitB as any).onUserIdentified(userB);
+                mockHeap.identifyCalls.length = 0;
+                mockHeap.calls.length = 0;
+
+                expect((kitA as any).common.sharedResetDeferred).toBe(true);
+                expect((kitA as any).common.forwardingSuspended).toBe(false);
+
+                const emptyRes = (kitA as any).setUserIdentity(
+                    '',
+                    'customerid'
+                );
+                expect(emptyRes).toContain(
+                    'Heap forwarding suspended until identity is reset'
+                );
+                expect(mockHeap.identifyCalls).toEqual([]);
+                expect((kitA as any).common.sharedResetDeferred).toBe(true);
+
+                const attrRes = (kitA as any).setUserAttribute('plan', 'pro');
+                expect(attrRes).toContain(
+                    'Heap forwarding suspended until identity is reset'
+                );
+                expect(mockHeap.calls).toEqual([]);
+
+                (kitA as any).common.userAttributes = { stale: 'old' };
+                const validRes = (kitA as any).setUserIdentity(
+                    'user-a',
+                    'customerid'
+                );
+                expect(validRes).toBe(
+                    'Successfully set user Identity on forwarder Heap'
+                );
+                expect(mockHeap.identifyCalls).toEqual(['user-a']);
+                expect((kitA as any).common.sharedResetDeferred).toBe(false);
+                expect((kitA as any).common.userAttributes).toEqual({});
+            });
+
+            it('forwards page events on first-time init when a sibling owns Heap with the same user identity', () => {
+                const mockHeap = createMockHeap();
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const userB = createMockUser('mpid-b', true, {
+                    customerid: 'user-a',
+                });
+                const { mpInstance: instA } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: userA,
+                    kits: [],
+                });
+                const kitA = createConfiguredHeapKit(false);
+                instA._Store.configuredForwarders.push(kitA);
+                instA._Store.activeForwarders.push(kitA);
+
+                const { mpInstance: instB } = createLogoutHarness({
+                    prevUser: userB,
+                    newUser: userB,
+                    kits: [],
+                });
+                (instA as any)._instanceName = 'default_instance';
+                (instB as any)._instanceName = 'second';
+                (instA as any)._instances = {
+                    default_instance: instA,
+                    second: instB,
+                };
+                (instB as any)._instances = (instA as any)._instances;
+                (instA as any).getInstance = (name?: string) =>
+                    name ? (instA as any)._instances[name] : instA;
+                (instB as any).getInstance = (name?: string) =>
+                    name ? (instB as any)._instances[name] : instB;
+
+                (kitA as any).onUserIdentified(userA);
+                mockHeap.trackCalls.length = 0;
+
+                (window as any).mParticle = instB;
+                const configB: any = { kits: {} };
+                HeapKit.register(configB);
+                const kitB = new configB.kits.Heap.constructor() as ConfiguredKit;
+                kitB.id = 31;
+                kitB.settings = {
+                    applicationId: 'test-app-id',
+                    userIdentificationType: 'customerid',
+                    forwardWebRequestsServerSide: 'False',
+                };
+                kitB.excludeAnonymousUser = false;
+                kitB.eventNameFilters = [];
+                kitB.eventTypeFilters = [];
+                kitB.attributeFilters = [];
+                kitB.screenNameFilters = [];
+                kitB.screenAttributeFilters = [];
+                kitB.userIdentityFilters = [];
+                kitB.userAttributeFilters = [];
+                kitB.filteringEventAttributeValue = null;
+                kitB.filteringUserAttributeValue = null;
+                kitB.filteringConsentRuleValues = null;
+                kitB.initialized = false;
+                instB._Store.configuredForwarders.push(kitB);
+                instB._Forwarders.initForwarders(
+                    userB.getUserIdentities().userIdentities,
+                    instB._APIClient.prepareForwardingStats
+                );
+
+                expect((kitB as any).common.sharedResetDeferred).toBe(false);
+
+                const res = (kitB as any).process({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Returning Shared Event',
+                    EventAttributes: { from: 'instance-b' },
+                });
+                expect(res).not.toBe('Dropped mismatched MPID event on Heap');
+                expect(mockHeap.resetCount).toBe(0);
+                expect(mockHeap.trackCalls).toEqual([
+                    {
+                        identity: 'user-a',
+                        name: 'Returning Shared Event',
+                        properties: { from: 'instance-b' },
+                    },
+                ]);
+
+                // If the sibling switches Heap users before kitB identifies,
+                // kitB must defer instead of writing to the sibling's new user.
+                const userA2 = createMockUser('mpid-a2', true, {
+                    customerid: 'user-other',
+                });
+                (kitA as any).onUserIdentified(userA2);
+                mockHeap.trackCalls.length = 0;
+
+                const droppedRes = (kitB as any).process({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'After Sibling Switch',
+                    EventAttributes: { from: 'instance-b' },
+                });
+                expect(droppedRes).toBe(
+                    'Dropped mismatched MPID event on Heap'
+                );
+                expect((kitB as any).common.sharedResetDeferred).toBe(true);
+                expect(mockHeap.trackCalls).toEqual([]);
+            });
+
+            it('defers first-time init when sibling Heap identity is filtered or targets another project', () => {
+                const mockHeap = createMockHeap();
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const userB = createMockUser('mpid-b', true, {
+                    customerid: 'user-a',
+                });
+                const { mpInstance: instA } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: userA,
+                    kits: [],
+                });
+                const kitA = createConfiguredHeapKit(false);
+                instA._Store.configuredForwarders.push(kitA);
+                instA._Store.activeForwarders.push(kitA);
+
+                const { mpInstance: instB } = createLogoutHarness({
+                    prevUser: userB,
+                    newUser: userB,
+                    kits: [],
+                });
+                (instA as any)._instanceName = 'default_instance';
+                (instB as any)._instanceName = 'second';
+                (instA as any)._instances = {
+                    default_instance: instA,
+                    second: instB,
+                };
+                (instB as any)._instances = (instA as any)._instances;
+                (instA as any).getInstance = (name?: string) =>
+                    name ? (instA as any)._instances[name] : instA;
+                (instB as any).getInstance = (name?: string) =>
+                    name ? (instB as any)._instances[name] : instB;
+
+                (kitA as any).onUserIdentified(userA);
+                (window as any).mParticle = instB;
+
+                const makeUninitKit = (
+                    appId: string,
+                    identityFilters: number[]
+                ) => {
+                    const cfg: any = { kits: {} };
+                    HeapKit.register(cfg);
+                    const k = new cfg.kits.Heap.constructor() as ConfiguredKit;
+                    k.id = 31;
+                    k.settings = {
+                        applicationId: appId,
+                        userIdentificationType: 'customerid',
+                        forwardWebRequestsServerSide: 'False',
+                    };
+                    k.excludeAnonymousUser = false;
+                    k.eventNameFilters = [];
+                    k.eventTypeFilters = [];
+                    k.attributeFilters = [];
+                    k.screenNameFilters = [];
+                    k.screenAttributeFilters = [];
+                    k.userIdentityFilters = identityFilters;
+                    k.userAttributeFilters = [];
+                    k.filteringEventAttributeValue = null;
+                    k.filteringUserAttributeValue = null;
+                    k.filteringConsentRuleValues = null;
+                    k.initialized = false;
+                    return k;
+                };
+
+                const filteredKit = makeUninitKit('test-app-id', [
+                    IdentityType.CustomerId,
+                ]);
+                instB._Store.configuredForwarders = [filteredKit];
+                instB._Store.activeForwarders = [];
+                instB._Forwarders.initForwarders(
+                    userB.getUserIdentities().userIdentities,
+                    instB._APIClient.prepareForwardingStats
+                );
+                expect((filteredKit as any).common.sharedResetDeferred).toBe(
+                    true
+                );
+
+                const otherProjectKit = makeUninitKit('other-app-id', []);
+                instB._Store.configuredForwarders = [otherProjectKit];
+                instB._Store.activeForwarders = [];
+                instB._Forwarders.initForwarders(
+                    userB.getUserIdentities().userIdentities,
+                    instB._APIClient.prepareForwardingStats
+                );
+                expect(
+                    (otherProjectKit as any).common.sharedResetDeferred
+                ).toBe(true);
+            });
+
+            it('defers logout instead of resetting sibling Heap when matched on first-time init', () => {
+                const mockHeap = createMockHeap();
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const userB = createMockUser('mpid-b', true, {
+                    customerid: 'user-a',
+                });
+                const { mpInstance: instA } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: userA,
+                    kits: [],
+                });
+                const kitA = createConfiguredHeapKit(false);
+                instA._Store.configuredForwarders.push(kitA);
+                instA._Store.activeForwarders.push(kitA);
+
+                const { mpInstance: instB } = createLogoutHarness({
+                    prevUser: userB,
+                    newUser: userB,
+                    kits: [],
+                });
+                (instA as any)._instanceName = 'default_instance';
+                (instB as any)._instanceName = 'second';
+                (instA as any)._instances = {
+                    default_instance: instA,
+                    second: instB,
+                };
+                (instB as any)._instances = (instA as any)._instances;
+                (instA as any).getInstance = (name?: string) =>
+                    name ? (instA as any)._instances[name] : instA;
+                (instB as any).getInstance = (name?: string) =>
+                    name ? (instB as any)._instances[name] : instB;
+
+                (kitA as any).onUserIdentified(userA);
+                (window as any).mParticle = instB;
+
+                const cfg: any = { kits: {} };
+                HeapKit.register(cfg);
+                const kitB = new cfg.kits.Heap.constructor() as ConfiguredKit;
+                kitB.id = 31;
+                kitB.settings = {
+                    applicationId: 'test-app-id',
+                    userIdentificationType: 'customerid',
+                    forwardWebRequestsServerSide: 'False',
+                };
+                kitB.excludeAnonymousUser = false;
+                kitB.eventNameFilters = [];
+                kitB.eventTypeFilters = [];
+                kitB.attributeFilters = [];
+                kitB.screenNameFilters = [];
+                kitB.screenAttributeFilters = [];
+                kitB.userIdentityFilters = [];
+                kitB.userAttributeFilters = [];
+                kitB.filteringEventAttributeValue = null;
+                kitB.filteringUserAttributeValue = null;
+                kitB.filteringConsentRuleValues = null;
+                kitB.initialized = false;
+                instB._Store.configuredForwarders.push(kitB);
+                instB._Forwarders.initForwarders(
+                    userB.getUserIdentities().userIdentities,
+                    instB._APIClient.prepareForwardingStats
+                );
+                expect((kitB as any).common.sharedResetDeferred).toBe(false);
+
+                const deferred = (kitB as any)._lt(0, instB._Store);
+                expect(deferred).toBe(true);
+                expect(mockHeap.resetCount).toBe(0);
+                expect(mockHeap.identity).toBe('user-a');
+            });
+
+            it('forwards page events for a returning shared-Heap user on reload and after sibling re-identifies the same user', () => {
+                const runReloadCase = (
+                    mode: 'readable' | 'undefined' | 'envMismatch'
+                ) => {
+                    const mockHeap = createMockHeap();
+                    mockHeap.identity = 'user-a';
+                    mockHeap.getIdentity =
+                        mode === 'undefined'
+                            ? () => undefined
+                            : () => mockHeap.identity;
+                    if (mode === 'envMismatch') {
+                        (mockHeap as any).envId = 'other-app-id';
+                    }
+                    (window as any).heap = mockHeap;
+
+                    const userA = createMockUser('mpid-a', true, {
+                        customerid: 'user-a',
+                    });
+                    const userB = createMockUser('mpid-b', true, {
+                        customerid: 'user-a',
+                    });
+                    const { mpInstance: instA } = createHeapHarness({
+                        prevUser: userA,
+                        newUser: userA,
+                        kits: [],
+                    });
+                    const kitA = createConfiguredHeapKit(false);
+                    instA._Store.configuredForwarders.push(kitA);
+                    instA._Store.activeForwarders.push(kitA);
+
+                    const { mpInstance: instB } = createLogoutHarness({
+                        prevUser: userB,
+                        newUser: userB,
+                        kits: [],
+                    });
+                    (instA as any)._instanceName = 'default_instance';
+                    (instB as any)._instanceName = 'second';
+                    (instA as any)._instances = {
+                        default_instance: instA,
+                        second: instB,
+                    };
+                    (instB as any)._instances = (instA as any)._instances;
+                    (instA as any).getInstance = (name?: string) =>
+                        name ? (instA as any)._instances[name] : instA;
+                    (instB as any).getInstance = (name?: string) =>
+                        name ? (instB as any)._instances[name] : instB;
+
+                    (window as any).mParticle = instB;
+                    const cfgB: any = { kits: {} };
+                    HeapKit.register(cfgB);
+                    const kitB = new cfgB.kits.Heap.constructor() as ConfiguredKit;
+                    kitB.id = 31;
+                    kitB.settings = {
+                        applicationId: 'test-app-id',
+                        userIdentificationType: 'customerid',
+                        forwardWebRequestsServerSide: 'False',
+                    };
+                    kitB.excludeAnonymousUser = false;
+                    kitB.eventNameFilters = [];
+                    kitB.eventTypeFilters = [];
+                    kitB.attributeFilters = [];
+                    kitB.screenNameFilters = [];
+                    kitB.screenAttributeFilters = [];
+                    kitB.userIdentityFilters = [];
+                    kitB.userAttributeFilters = [];
+                    kitB.filteringEventAttributeValue = null;
+                    kitB.filteringUserAttributeValue = null;
+                    kitB.filteringConsentRuleValues = null;
+                    kitB.initialized = false;
+                    instB._Store.configuredForwarders.push(kitB);
+                    instB._Forwarders.initForwarders(
+                        userB.getUserIdentities().userIdentities,
+                        instB._APIClient.prepareForwardingStats
+                    );
+
+                    const res = (kitB as any).process({
+                        EventDataType: MessageType.PageEvent,
+                        EventName: 'Reload Shared Event',
+                        EventAttributes: { from: 'instance-b' },
+                    });
+                    if (mode === 'envMismatch') {
+                        expect((kitB as any).common.sharedResetDeferred).toBe(
+                            true
+                        );
+                        expect(res).toBe(
+                            'Dropped mismatched MPID event on Heap'
+                        );
+                        expect(mockHeap.trackCalls).toEqual([]);
+                    } else {
+                        expect((kitB as any).common.sharedResetDeferred).toBe(
+                            false
+                        );
+                        expect(res).not.toBe(
+                            'Dropped mismatched MPID event on Heap'
+                        );
+                        expect(mockHeap.resetCount).toBe(0);
+                        expect(mockHeap.trackCalls).toEqual([
+                            {
+                                identity: 'user-a',
+                                name: 'Reload Shared Event',
+                                properties: { from: 'instance-b' },
+                            },
+                        ]);
+                    }
+                };
+
+                runReloadCase('readable');
+                runReloadCase('undefined');
+                runReloadCase('envMismatch');
+
+                // Sibling re-identifying the same user in the same project must
+                // keep forwarding on the second instance.
+                const mockHeap = createMockHeap();
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const userB = createMockUser('mpid-b', true, {
+                    customerid: 'user-a',
+                });
+                const { mpInstance: instA } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: userA,
+                    kits: [],
+                });
+                const kitA = createConfiguredHeapKit(false);
+                instA._Store.configuredForwarders.push(kitA);
+                instA._Store.activeForwarders.push(kitA);
+
+                const { mpInstance: instB } = createLogoutHarness({
+                    prevUser: userB,
+                    newUser: userB,
+                    kits: [],
+                });
+                (instA as any)._instanceName = 'default_instance';
+                (instB as any)._instanceName = 'second';
+                (instA as any)._instances = {
+                    default_instance: instA,
+                    second: instB,
+                };
+                (instB as any)._instances = (instA as any)._instances;
+                (instA as any).getInstance = (name?: string) =>
+                    name ? (instA as any)._instances[name] : instA;
+                (instB as any).getInstance = (name?: string) =>
+                    name ? (instB as any)._instances[name] : instB;
+
+                (kitA as any).onUserIdentified(userA);
+                (window as any).mParticle = instB;
+                const cfgB: any = { kits: {} };
+                HeapKit.register(cfgB);
+                const kitB = new cfgB.kits.Heap.constructor() as ConfiguredKit;
+                kitB.id = 31;
+                kitB.settings = {
+                    applicationId: 'test-app-id',
+                    userIdentificationType: 'customerid',
+                    forwardWebRequestsServerSide: 'False',
+                };
+                kitB.excludeAnonymousUser = false;
+                kitB.eventNameFilters = [];
+                kitB.eventTypeFilters = [];
+                kitB.attributeFilters = [];
+                kitB.screenNameFilters = [];
+                kitB.screenAttributeFilters = [];
+                kitB.userIdentityFilters = [];
+                kitB.userAttributeFilters = [];
+                kitB.filteringEventAttributeValue = null;
+                kitB.filteringUserAttributeValue = null;
+                kitB.filteringConsentRuleValues = null;
+                kitB.initialized = false;
+                instB._Store.configuredForwarders.push(kitB);
+                instB._Forwarders.initForwarders(
+                    userB.getUserIdentities().userIdentities,
+                    instB._APIClient.prepareForwardingStats
+                );
+
+                (kitA as any).onUserIdentified(userA);
+                mockHeap.trackCalls.length = 0;
+
+                const afterSameRes = (kitB as any).process({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'After Same Reidentify',
+                    EventAttributes: { from: 'instance-b' },
+                });
+                expect(afterSameRes).not.toBe(
+                    'Dropped mismatched MPID event on Heap'
+                );
+                expect((kitB as any).common.sharedResetDeferred).toBe(false);
+                expect(mockHeap.trackCalls).toEqual([
+                    {
+                        identity: 'user-a',
+                        name: 'After Same Reidentify',
+                        properties: { from: 'instance-b' },
+                    },
+                ]);
+            });
+
+            it('resets an earlier Heap user on first-time init during sign-in when getIdentity is missing or returns undefined', () => {
+                const runUnreadableFirstInit = (
+                    mode: 'undefined' | 'missing'
+                ) => {
+                    const mockHeap = createMockHeap();
+                    mockHeap.identity = 'earlier-user';
+                    if (mode === 'undefined') {
+                        mockHeap.getIdentity = () => undefined;
+                    } else {
+                        delete mockHeap.getIdentity;
+                    }
+                    (window as any).heap = mockHeap;
+
+                    const config: any = { kits: {} };
+                    HeapKit.register(config);
+                    const heapKit = new config.kits.Heap.constructor() as ConfiguredKit;
+                    heapKit.id = 31;
+                    heapKit.settings = {
+                        applicationId: 'test-app-id',
+                        userIdentificationType: 'customerid',
+                        forwardWebRequestsServerSide: 'False',
+                    };
+                    heapKit.excludeAnonymousUser = true;
+                    heapKit.eventNameFilters = [];
+                    heapKit.eventTypeFilters = [];
+                    heapKit.attributeFilters = [];
+                    heapKit.screenNameFilters = [];
+                    heapKit.screenAttributeFilters = [];
+                    heapKit.userIdentityFilters = [];
+                    heapKit.userAttributeFilters = [];
+                    heapKit.filteringEventAttributeValue = null;
+                    heapKit.filteringUserAttributeValue = null;
+                    heapKit.filteringConsentRuleValues = null;
+                    heapKit.initialized = false;
+
+                    const anonUser = createMockUser('mpid-anon', false, {});
+                    const userB = createMockUser('mpid-b', true, {
+                        email: 'b@example.com',
+                    });
+                    const { mpInstance, identity } = createHeapHarness({
+                        prevUser: anonUser,
+                        newUser: userB,
+                        kits: [heapKit],
+                        activeForwarders: [],
+                    });
+                    attachPublicSetUserAttribute(userB, mpInstance);
+                    (window as any).mParticle = mpInstance;
+
+                    identity.parseIdentityResponse(
+                        {
+                            status: 200,
+                            responseText: {
+                                mpid: 'mpid-b',
+                                is_logged_in: true,
+                                context: null,
+                            },
+                        },
+                        'mpid-anon',
+                        null,
+                        {
+                            userIdentities: { email: 'b@example.com' },
+                            onUserAlias: (
+                                _previousUser: IMParticleUser,
+                                newUser: IMParticleUser
+                            ) => {
+                                newUser.setUserAttribute(
+                                    'aliasKey',
+                                    'aliasVal'
+                                );
+                            },
+                        } as any,
+                        Constants.IdentityMethods.Login,
+                        {},
+                        false
+                    );
+
+                    expect(mockHeap.resetCount).toBe(1);
+                    expect(mockHeap.identity).toBeNull();
+                    expect(mockHeap.calls).toEqual([
+                        {
+                            identity: null,
+                            properties: { aliasKey: 'aliasVal' },
+                        },
+                    ]);
+                };
+
+                runUnreadableFirstInit('undefined');
+                runUnreadableFirstInit('missing');
+            });
+
+            it('does not roll back removed or updated attributes after a failed addUserProperties call', () => {
+                const mockHeap = createMockHeap();
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const { mpInstance } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: userA,
+                    kits: [],
+                });
+                const kit = createConfiguredHeapKit(false);
+                mpInstance._Store.configuredForwarders.push(kit);
+                mpInstance._Store.activeForwarders.push(kit);
+
+                (kit as any).onUserIdentified(userA);
+                (kit as any).setUserAttribute('secret', 's');
+                (kit as any).setUserAttribute('plan', 'basic');
+                mockHeap.calls.length = 0;
+
+                let failRemove = true;
+                const origAdd = mockHeap.addUserProperties;
+                mockHeap.addUserProperties = (props: Dictionary) => {
+                    if (failRemove) {
+                        failRemove = false;
+                        throw new Error('transient remove error');
+                    }
+                    origAdd(props);
+                };
+
+                (kit as any).removeUserAttribute('secret');
+                (kit as any).setUserAttribute('plan', 'pro');
+                expect(mockHeap.calls).toEqual([
+                    { identity: 'user-a', properties: { plan: 'pro' } },
+                ]);
+
+                mockHeap.calls.length = 0;
+                let failSet = true;
+                mockHeap.addUserProperties = (props: Dictionary) => {
+                    if (failSet) {
+                        failSet = false;
+                        throw new Error('transient set error');
+                    }
+                    origAdd(props);
+                };
+
+                (kit as any).setUserAttribute('plan', 'enterprise');
+                (kit as any).setUserAttribute('tier', 'gold');
+                expect(mockHeap.calls).toEqual([
+                    {
+                        identity: 'user-a',
+                        properties: { plan: 'enterprise', tier: 'gold' },
+                    },
+                ]);
+            });
+
+            it('preserves incoming Date attributes when browser storage returns ISO strings', () => {
+                const mockHeap = createMockHeap();
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+                const kitA = createConfiguredHeapKit(false);
+                const kitB = createConfiguredHeapKit(false);
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const userB = createMockUser('mpid-b', true, {
+                    customerid: 'user-b',
+                });
+                const userC = createMockUser('mpid-c', true, {
+                    customerid: 'user-c',
+                });
+                const {
+                    mpInstance: instA,
+                    setCurrentUser: setUserA,
+                } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: userC,
+                    kits: [kitA],
+                });
+                const { mpInstance: instB } = createLogoutHarness({
+                    prevUser: userB,
+                    newUser: userC,
+                    kits: [kitB],
+                });
+                (instA as any)._instanceName = 'default_instance';
+                (instB as any)._instanceName = 'second';
+                (instA as any)._instances = {
+                    default_instance: instA,
+                    second: instB,
+                };
+                (instB as any)._instances = (instA as any)._instances;
+                (instA as any).getInstance = (name?: string) =>
+                    name ? (instA as any)._instances[name] : instA;
+                (window as any).mParticle = instA;
+
+                (kitA as any).onUserIdentified(userA);
+                (kitB as any).onUserIdentified(userB);
+                mockHeap.calls.length = 0;
+
+                const signupDate = new Date('2026-06-15T10:30:00.000Z');
+                setUserA(userC);
+                (instA._Store as any).mpid = 'mpid-c';
+                (userC.getAllUserAttributes() as any).signupAt = JSON.parse(
+                    JSON.stringify(signupDate)
+                );
+                (kitA as any).setUserAttribute('signupAt', signupDate);
+                expect(mockHeap.calls).toEqual([]);
+
+                (kitA as any).onUserIdentified(userC);
+                expect(mockHeap.calls).toEqual([
+                    { identity: 'user-c', properties: { signupAt: signupDate } },
+                ]);
+            });
+
+            it('does not reset Heap on single-instance fresh page load when the kit renders the Heap snippet', () => {
+                const prevReadyCb = (window as any).heapReadyCb;
+                const addedScript =
+                    document.getElementsByTagName('script').length === 0
+                        ? document.createElement('script')
+                        : null;
+                if (addedScript && document.head) {
+                    document.head.appendChild(addedScript);
+                }
+
+                const runFreshLoad = (
+                    mpid: string,
+                    isLoggedIn: boolean,
+                    identities: Dictionary<string>,
+                    currentSessionMPIDs: string[]
+                ) => {
+                    delete (window as any).heap;
+                    delete (window as any).heapReadyCb;
+
+                    const config: any = { kits: {} };
+                    HeapKit.register(config);
+                    const heapKit = new config.kits.Heap.constructor() as ConfiguredKit;
+                    heapKit.id = 31;
+                    heapKit.settings = {
+                        applicationId: 'test-app-id',
+                        userIdentificationType: 'customerid',
+                        forwardWebRequestsServerSide: 'False',
+                    };
+                    heapKit.excludeAnonymousUser = false;
+                    heapKit.eventNameFilters = [];
+                    heapKit.eventTypeFilters = [];
+                    heapKit.attributeFilters = [];
+                    heapKit.screenNameFilters = [];
+                    heapKit.screenAttributeFilters = [];
+                    heapKit.userIdentityFilters = [];
+                    heapKit.userAttributeFilters = [];
+                    heapKit.filteringEventAttributeValue = null;
+                    heapKit.filteringUserAttributeValue = null;
+                    heapKit.filteringConsentRuleValues = null;
+                    heapKit.initialized = false;
+
+                    const user = createMockUser(mpid, isLoggedIn, identities);
+                    const { mpInstance } = createHeapHarness({
+                        prevUser: user,
+                        newUser: user,
+                        kits: [heapKit],
+                        activeForwarders: [],
+                    });
+                    (mpInstance._Store as any).isInitialized = false;
+                    (mpInstance._Store as any).currentSessionMPIDs =
+                        currentSessionMPIDs;
+                    (window as any).mParticle = mpInstance;
+
+                    mpInstance._Forwarders.initForwarders(
+                        user.getUserIdentities().userIdentities,
+                        mpInstance._APIClient.prepareForwardingStats
+                    );
+                    const readyCb = (window as any).heapReadyCb as Array<any>;
+                    expect(Array.isArray(readyCb)).toBe(true);
+
+                    (heapKit as any).onUserIdentified(user);
+                    const res = (heapKit as any).process({
+                        EventDataType: MessageType.PageEvent,
+                        EventName: 'Fresh Load Page',
+                        EventAttributes: {},
+                    });
+                    const names = readyCb.map(entry => entry.name);
+                    expect((heapKit as any).common.sharedResetDeferred).toBe(
+                        false
+                    );
+                    expect(res).not.toBe(
+                        'Dropped mismatched MPID event on Heap'
+                    );
+                    expect(names).not.toContain('resetIdentity');
+                    expect(names).toContain('track');
+                };
+
+                try {
+                    runFreshLoad('mpid-anon', false, {}, ['mpid-anon']);
+                    runFreshLoad('mpid-a', true, { customerid: 'user-a' }, [
+                        'mpid-anon',
+                        'mpid-a',
+                    ]);
+                } finally {
+                    if (addedScript && addedScript.parentNode) {
+                        addedScript.parentNode.removeChild(addedScript);
+                    }
+                    if (prevReadyCb !== undefined) {
+                        (window as any).heapReadyCb = prevReadyCb;
+                    } else {
+                        delete (window as any).heapReadyCb;
+                    }
+                }
+            });
+
+            it('queues resetIdentity before alias attributes when the kit renders the Heap snippet during sign-in', () => {
+                const prevReadyCb = (window as any).heapReadyCb;
+                const addedScript =
+                    document.getElementsByTagName('script').length === 0
+                        ? document.createElement('script')
+                        : null;
+                if (addedScript && document.head) {
+                    document.head.appendChild(addedScript);
+                }
+
+                try {
+                    delete (window as any).heap;
+                    delete (window as any).heapReadyCb;
+
+                    const config: any = { kits: {} };
+                    HeapKit.register(config);
+                    const heapKit = new config.kits.Heap.constructor() as ConfiguredKit;
+                    heapKit.id = 31;
+                    heapKit.settings = {
+                        applicationId: 'test-app-id',
+                        userIdentificationType: 'customerid',
+                        forwardWebRequestsServerSide: 'False',
+                    };
+                    heapKit.excludeAnonymousUser = true;
+                    heapKit.eventNameFilters = [];
+                    heapKit.eventTypeFilters = [];
+                    heapKit.attributeFilters = [];
+                    heapKit.screenNameFilters = [];
+                    heapKit.screenAttributeFilters = [];
+                    heapKit.userIdentityFilters = [];
+                    heapKit.userAttributeFilters = [];
+                    heapKit.filteringEventAttributeValue = null;
+                    heapKit.filteringUserAttributeValue = null;
+                    heapKit.filteringConsentRuleValues = null;
+                    heapKit.initialized = false;
+
+                    const anonUser = createMockUser('mpid-anon', false, {});
+                    const userB = createMockUser('mpid-b', true, {
+                        email: 'b@example.com',
+                    });
+                    const { mpInstance, identity } = createHeapHarness({
+                        prevUser: anonUser,
+                        newUser: userB,
+                        kits: [heapKit],
+                        activeForwarders: [],
+                    });
+                    attachPublicSetUserAttribute(userB, mpInstance);
+                    (window as any).mParticle = mpInstance;
+
+                    identity.parseIdentityResponse(
+                        {
+                            status: 200,
+                            responseText: {
+                                mpid: 'mpid-b',
+                                is_logged_in: true,
+                                context: null,
+                            },
+                        },
+                        'mpid-anon',
+                        null,
+                        {
+                            userIdentities: { email: 'b@example.com' },
+                            onUserAlias: (
+                                _previousUser: IMParticleUser,
+                                newUser: IMParticleUser
+                            ) => {
+                                newUser.setUserAttribute(
+                                    'aliasKey',
+                                    'aliasVal'
+                                );
+                            },
+                        } as any,
+                        Constants.IdentityMethods.Login,
+                        {},
+                        false
+                    );
+
+                    const readyCb = (window as any).heapReadyCb as Array<any>;
+                    const names = readyCb.map(entry => entry.name);
+                    const resetIdx = names.indexOf('resetIdentity');
+                    const addPropsIdx = names.indexOf('addUserProperties');
+                    expect(resetIdx).toBeGreaterThanOrEqual(0);
+                    expect(addPropsIdx).toBeGreaterThan(resetIdx);
+                } finally {
+                    if (addedScript && addedScript.parentNode) {
+                        addedScript.parentNode.removeChild(addedScript);
+                    }
+                    if (prevReadyCb !== undefined) {
+                        (window as any).heapReadyCb = prevReadyCb;
+                    } else {
+                        delete (window as any).heapReadyCb;
+                    }
+                }
+            });
+
+            it('does not reset a matching signed-in user on single-instance site-loaded Heap with a different envId', () => {
+                const createSingleInstanceKit = (appId: string) => {
+                    const cfg: any = { kits: {} };
+                    HeapKit.register(cfg);
+                    const kit = new cfg.kits.Heap.constructor() as ConfiguredKit;
+                    kit.id = 31;
+                    kit.settings = {
+                        applicationId: appId,
+                        userIdentificationType: 'customerid',
+                        forwardWebRequestsServerSide: 'False',
+                    };
+                    kit.excludeAnonymousUser = false;
+                    kit.eventNameFilters = [];
+                    kit.eventTypeFilters = [];
+                    kit.attributeFilters = [];
+                    kit.screenNameFilters = [];
+                    kit.screenAttributeFilters = [];
+                    kit.userIdentityFilters = [];
+                    kit.userAttributeFilters = [];
+                    kit.filteringEventAttributeValue = null;
+                    kit.filteringUserAttributeValue = null;
+                    kit.filteringConsentRuleValues = null;
+                    kit.initialized = false;
+                    return kit;
+                };
+
+                const mockHeap = createMockHeap();
+                (mockHeap as any).envId = 'other-app-id';
+                mockHeap.identity = 'user-a';
+                mockHeap.getIdentity = () => mockHeap.identity;
+                (window as any).heap = mockHeap;
+
+                const userA = createMockUser('mpid-a', true, {
+                    customerid: 'user-a',
+                });
+                const kitSingle = createSingleInstanceKit('test-app-id');
+                const { mpInstance: instSingle } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: userA,
+                    kits: [kitSingle],
+                    activeForwarders: [],
+                });
+                (window as any).mParticle = instSingle;
+                instSingle._Forwarders.initForwarders(
+                    userA.getUserIdentities().userIdentities,
+                    instSingle._APIClient.prepareForwardingStats
+                );
+
+                expect((kitSingle as any).common.sharedResetDeferred).toBe(
+                    false
+                );
+                const okRes = (kitSingle as any).process({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Matching EnvId Page',
+                    EventAttributes: {},
+                });
+                expect(okRes).not.toBe('Dropped mismatched MPID event on Heap');
+                expect(mockHeap.resetCount).toBe(0);
+                expect(mockHeap.identity).toBe('user-a');
+                expect(mockHeap.trackCalls).toEqual([
+                    {
+                        identity: 'user-a',
+                        name: 'Matching EnvId Page',
+                        properties: {},
+                    },
+                ]);
+
+                const mismatchHeap = createMockHeap();
+                (mismatchHeap as any).envId = 'other-app-id';
+                mismatchHeap.identity = 'other-user';
+                mismatchHeap.getIdentity = () => mismatchHeap.identity;
+                (window as any).heap = mismatchHeap;
+
+                const kitMismatch = createSingleInstanceKit('test-app-id');
+                const { mpInstance: instMismatch } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: userA,
+                    kits: [kitMismatch],
+                    activeForwarders: [],
+                });
+                (window as any).mParticle = instMismatch;
+                instMismatch._Forwarders.initForwarders(
+                    userA.getUserIdentities().userIdentities,
+                    instMismatch._APIClient.prepareForwardingStats
+                );
+                expect((kitMismatch as any).common.sharedResetDeferred).toBe(
+                    true
+                );
+                (kitMismatch as any).process({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'Mismatched User Page',
+                    EventAttributes: {},
+                });
+                expect(mismatchHeap.resetCount).toBe(1);
+                expect(mismatchHeap.identity).toBeNull();
+
+                const priorAppHeap = createMockHeap();
+                priorAppHeap.identity = 'user-a';
+                priorAppHeap.getIdentity = () => priorAppHeap.identity;
+                (window as any).heap = priorAppHeap;
+
+                const kitA = createSingleInstanceKit('other-app-id');
+                const { mpInstance: instA } = createHeapHarness({
+                    prevUser: userA,
+                    newUser: userA,
+                    kits: [kitA],
+                    activeForwarders: [],
+                });
+                const kitB = createSingleInstanceKit('test-app-id');
+                const { mpInstance: instB } = createLogoutHarness({
+                    prevUser: userA,
+                    newUser: userA,
+                    kits: [kitB],
+                    activeForwarders: [],
+                });
+                (instA as any)._instanceName = 'default_instance';
+                (instB as any)._instanceName = 'second';
+                (instA as any)._instances = {
+                    default_instance: instA,
+                    second: instB,
+                };
+                (instB as any)._instances = (instA as any)._instances;
+                (instA as any).getInstance = (name?: string) =>
+                    name ? (instA as any)._instances[name] : instA;
+                (instB as any).getInstance = (name?: string) =>
+                    name ? (instB as any)._instances[name] : instB;
+
+                (window as any).mParticle = instA;
+                instA._Forwarders.initForwarders(
+                    userA.getUserIdentities().userIdentities,
+                    instA._APIClient.prepareForwardingStats
+                );
+                (kitA as any).onUserIdentified(userA);
+                instA._Store.activeForwarders = [];
+
+                (window as any).mParticle = instB;
+                instB._Forwarders.initForwarders(
+                    userA.getUserIdentities().userIdentities,
+                    instB._APIClient.prepareForwardingStats
+                );
+                expect((kitB as any).common.sharedResetDeferred).toBe(true);
+                (kitB as any).process({
+                    EventDataType: MessageType.PageEvent,
+                    EventName: 'After Deactivated Project',
+                    EventAttributes: {},
+                });
+                expect(priorAppHeap.resetCount).toBe(1);
+                expect(priorAppHeap.identity).toBeNull();
             });
         });
     });

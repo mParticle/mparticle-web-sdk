@@ -35,7 +35,15 @@ Common.isValidMpid = function(mpid) {
     return false;
 };
 
+function toStoredAttrValue(value) {
+    return Object.prototype.toString.call(value) === '[object Date]'
+        ? value.toJSON()
+        : value;
+}
+
 Common.attrValuesEqual = function(a, b) {
+    a = toStoredAttrValue(a);
+    b = toStoredAttrValue(b);
     if (a === b || (a !== a && b !== b)) {
         return true;
     }
@@ -44,7 +52,9 @@ Common.attrValuesEqual = function(a, b) {
             return false;
         }
         for (var i = 0; i < a.length; i++) {
-            if (a[i] !== b[i] && !(a[i] !== a[i] && b[i] !== b[i])) {
+            var ai = toStoredAttrValue(a[i]);
+            var bi = toStoredAttrValue(b[i]);
+            if (ai !== bi && !(ai !== ai && bi !== bi)) {
                 return false;
             }
         }
