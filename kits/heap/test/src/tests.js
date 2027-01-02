@@ -1250,7 +1250,7 @@ describe('Heap Forwarder', function () {
             var loggedVerbose = [];
             freshForwarder.logger = {
                 error: function (err) {
-                    loggedErrors.push(err.message);
+                    loggedErrors.push(err);
                 },
                 verbose: function (msg) {
                     loggedVerbose.push(msg);

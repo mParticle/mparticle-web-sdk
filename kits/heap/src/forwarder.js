@@ -12,18 +12,61 @@ var HEAP_OWNER_NONE = {};
 var SHARED_HEAP_DEFERRED = {};
 var lastHeapOwner = null;
 var lastHeapObject = null;
+var stubbedGetIdentity = null;
+var stubbedReadyCb = null;
+var stubbedReadyIdx = -1;
+var stubbedReadyEntry = null;
 var heapIdentitySeq = 0;
+
+function clearStubCache() {
+    stubbedGetIdentity = null;
+    stubbedReadyCb = null;
+    stubbedReadyIdx = -1;
+    stubbedReadyEntry = null;
+}
 
 function getCurrentHeap() {
     return typeof window !== 'undefined' && window.heap ? window.heap : null;
 }
 
-function isHeapIdentityNonEmpty(heap) {
-    if (!heap || typeof heap.getIdentity !== 'function') {
-        return false;
+function readHeapIdentityState(heap) {
+    if (!heap) {
+        return 'unknown';
     }
-    var currentId = heap.getIdentity();
-    return currentId !== null && currentId !== undefined && currentId !== '';
+    try {
+        var getId = heap.getIdentity;
+        if (typeof getId !== 'function') {
+            return 'unknown';
+        }
+        var readyCb =
+            typeof window !== 'undefined' && Array.isArray(window.heapReadyCb)
+                ? window.heapReadyCb
+                : null;
+        if (
+            getId === stubbedGetIdentity &&
+            readyCb === stubbedReadyCb &&
+            readyCb &&
+            readyCb.length > stubbedReadyIdx &&
+            readyCb[stubbedReadyIdx] === stubbedReadyEntry
+        ) {
+            return 'undefined';
+        }
+        clearStubCache();
+        var lenBefore = readyCb ? readyCb.length : 0;
+        var currentId = getId.call(heap);
+        if (currentId === undefined) {
+            if (readyCb && readyCb.length > lenBefore) {
+                stubbedGetIdentity = getId;
+                stubbedReadyCb = readyCb;
+                stubbedReadyIdx = readyCb.length - 1;
+                stubbedReadyEntry = readyCb[stubbedReadyIdx];
+            }
+            return 'undefined';
+        }
+        return currentId !== null && currentId !== '' ? 'nonempty' : 'empty';
+    } catch (e) {
+        return 'error';
+    }
 }
 
 function syncHeapObject() {
@@ -31,6 +74,7 @@ function syncHeapObject() {
     if (heap !== lastHeapObject) {
         lastHeapObject = heap;
         lastHeapOwner = null;
+        clearStubCache();
         heapIdentitySeq += 1;
     }
     return heap;
@@ -54,7 +98,9 @@ var constructor = function() {
     var eventQueue = [];
     var logoutPhaseState = 0;
     var isRecoveringIdentity = false;
+    var isReplayingLogoutOps = false;
     var fallbackResetFailed = false;
+    var postLogoutUnscoped = false;
     var ownResetSeq = -1;
 
     self.name = Initialization.name;
@@ -64,6 +110,15 @@ var constructor = function() {
     self.common.onHeapIdentify = function() {
         lastHeapObject = getCurrentHeap();
         lastHeapOwner = self;
+        if (!isRecoveringIdentity) {
+            if (
+                postLogoutUnscoped &&
+                Common.hasMpidValue(self.common.lastMpid)
+            ) {
+                recordPostLogoutEventGuard(self.common.lastMpid);
+            }
+            postLogoutUnscoped = false;
+        }
         heapIdentitySeq += 1;
     };
     self.common.onHeapReset = function() {
@@ -100,6 +155,7 @@ var constructor = function() {
         if (!isInitialized) {
             logoutPhaseState = 0;
             fallbackResetFailed = false;
+            postLogoutUnscoped = false;
             ownResetSeq = -1;
             self.common.forwardingSuspended = false;
             self.common.sharedResetDeferred = false;
@@ -110,7 +166,13 @@ var constructor = function() {
             self.common.pendingLogoutOps = null;
             self.common.pendingLogoutUser = null;
             self.common.pendingLogoutBeforeAttrs = null;
-            self.common.lastMpid = null;
+            var initOwner = getOwnerInstance();
+            var initMpid =
+                initOwner && initOwner._Store ? initOwner._Store.mpid : null;
+            self.common.lastMpid = Common.hasMpidValue(initMpid)
+                ? initMpid
+                : null;
+            self.common.identifiedMpid = self.common.lastMpid;
             clearPostLogoutEventGuard();
         }
 
@@ -152,13 +214,21 @@ var constructor = function() {
 
     function logResetError(err) {
         if (err && self.logger && typeof self.logger.error === 'function') {
-            self.logger.error(err);
+            try {
+                self.logger.error(
+                    typeof err.message === 'string' && err.message
+                        ? err.message
+                        : String(err)
+                );
+            } catch (e) {}
         }
     }
 
     function logVerbose(msg) {
         if (msg && self.logger && typeof self.logger.verbose === 'function') {
-            self.logger.verbose(msg);
+            try {
+                self.logger.verbose(String(msg));
+            } catch (e) {}
         }
     }
 
@@ -172,6 +242,7 @@ var constructor = function() {
         self.common.postLogoutEventMpid = null;
         self.common.postLogoutStore = null;
         self.common.postLogoutStoreMpid = null;
+        postLogoutUnscoped = false;
     }
 
     function recordPostLogoutEventGuard(mpid, store) {
@@ -183,6 +254,9 @@ var constructor = function() {
         self.common.postLogoutEventMpid = Common.hasMpidValue(mpid)
             ? mpid
             : null;
+        if (self.common.postLogoutEventMpid !== null) {
+            postLogoutUnscoped = false;
+        }
         if (
             self.common.postLogoutEventMpid !== null &&
             targetStore &&
@@ -193,6 +267,28 @@ var constructor = function() {
         } else {
             self.common.postLogoutStore = null;
             self.common.postLogoutStoreMpid = null;
+        }
+    }
+
+    function applyPostLogoutGuard(mpid, targetGuardStore, fallbackStore) {
+        if (targetGuardStore) {
+            self.common.postLogoutEventMpid = mpid;
+            self.common.postLogoutStoreMpid = mpid;
+            postLogoutUnscoped = false;
+        } else {
+            recordPostLogoutEventGuard(mpid, fallbackStore);
+        }
+    }
+
+    function hasEventMpidValue(event) {
+        if (!event) {
+            return false;
+        }
+        try {
+            return Common.hasMpidValue(event.MPID);
+        } catch (e) {
+            logResetError(e);
+            return true;
         }
     }
 
@@ -234,121 +330,175 @@ var constructor = function() {
         return true;
     }
 
-    function resolveActivePostLogoutMpid() {
+    function resolveActivePostLogoutMpid(event) {
         var guardStore = self.common.postLogoutStore;
-        if (guardStore) {
-            var currentMpid = guardStore.mpid;
+        var needsDeferredCheck = Boolean(self.common.sharedResetDeferred);
+        var hasLastMpid =
+            self.common.lastMpid !== null && self.common.lastMpid !== undefined;
+        if (
+            !guardStore &&
+            !needsDeferredCheck &&
+            !postLogoutUnscoped &&
+            !hasLastMpid
+        ) {
+            return self.common.postLogoutEventMpid;
+        }
+        var owner = guardStore
+            ? getOwnerInstance(guardStore)
+            : getOwnerInstance();
+        var targetStore = guardStore || (owner && owner._Store) || null;
+        var currentMpid =
+            targetStore &&
+            Object.prototype.hasOwnProperty.call(targetStore, 'mpid')
+                ? targetStore.mpid
+                : undefined;
+        var hasValidCurrentMpid =
+            Common.hasMpidValue(currentMpid) && Common.isValidMpid(currentMpid);
+        if (postLogoutUnscoped && !needsDeferredCheck) {
+            if (!hasValidCurrentMpid) {
+                if (
+                    !Common.hasMpidValue(self.common.postLogoutEventMpid) &&
+                    hasEventMpidValue(event)
+                ) {
+                    return SHARED_HEAP_DEFERRED;
+                }
+                return self.common.postLogoutEventMpid;
+            }
+            if (
+                guardStore &&
+                !Common.hasMpidValue(self.common.postLogoutEventMpid) &&
+                event &&
+                !shouldReplayPendingEvent(event, currentMpid)
+            ) {
+                return SHARED_HEAP_DEFERRED;
+            }
+        }
+        if (guardStore && !needsDeferredCheck) {
             var recordedMpid = self.common.postLogoutStoreMpid;
             var sameMpid =
                 currentMpid === recordedMpid ||
                 (currentMpid !== currentMpid && recordedMpid !== recordedMpid);
-            var needsDeferredCheck = Boolean(self.common.sharedResetDeferred);
+            if (sameMpid || !hasValidCurrentMpid) {
+                return self.common.postLogoutEventMpid;
+            }
+        }
+        var prevMpid = self.common.lastMpid;
+        var userChanged =
+            hasValidCurrentMpid &&
+            prevMpid !== null &&
+            prevMpid !== undefined &&
+            (!Common.hasMpidValue(prevMpid) ||
+                !Common.isValidMpid(prevMpid) ||
+                String(prevMpid) !== String(currentMpid));
+        if (
+            !guardStore &&
+            !needsDeferredCheck &&
+            !postLogoutUnscoped &&
+            !userChanged
+        ) {
+            return self.common.postLogoutEventMpid;
+        }
+        var blocked =
+            needsDeferredCheck ||
+            (!guardStore && !postLogoutUnscoped && userChanged)
+                ? SHARED_HEAP_DEFERRED
+                : self.common.postLogoutEventMpid;
+        if (targetStore) {
+            var active = targetStore.activeForwarders;
             if (
-                (!sameMpid || needsDeferredCheck) &&
-                Common.hasMpidValue(currentMpid) &&
-                Common.isValidMpid(currentMpid)
+                (needsDeferredCheck && targetStore.isEnabled === false) ||
+                (Array.isArray(active) && active.indexOf(self) === -1)
             ) {
-                var active = guardStore.activeForwarders;
-                if (Array.isArray(active) && active.indexOf(self) === -1) {
-                    return needsDeferredCheck
-                        ? SHARED_HEAP_DEFERRED
-                        : self.common.postLogoutEventMpid;
+                return blocked;
+            }
+        }
+        var currentUser =
+            owner &&
+            owner.Identity &&
+            typeof owner.Identity.getCurrentUser === 'function'
+                ? owner.Identity.getCurrentUser()
+                : null;
+        if (!isAllowedByCoreFilters(owner, currentUser)) {
+            return blocked;
+        }
+        var expectedMpid = hasValidCurrentMpid
+            ? currentMpid
+            : self.common.postLogoutEventMpid;
+        if (userChanged || needsDeferredCheck) {
+            var heap = syncHeapObject();
+            var idState = readHeapIdentityState(heap);
+            if (isSharedHeapOwnedByOther(targetStore, idState)) {
+                self.common.userAttributes = {};
+                self.common.sharedResetDeferred = true;
+                return SHARED_HEAP_DEFERRED;
+            }
+            if (
+                event &&
+                Common.hasMpidValue(expectedMpid) &&
+                !shouldReplayPendingEvent(event, expectedMpid)
+            ) {
+                if (userChanged) {
+                    self.common.userAttributes = {};
                 }
-                var owner = getOwnerInstance(guardStore);
-                var currentUser =
-                    owner &&
-                    owner.Identity &&
-                    typeof owner.Identity.getCurrentUser === 'function'
-                        ? owner.Identity.getCurrentUser()
-                        : null;
-                if (!isAllowedByCoreFilters(owner, currentUser)) {
-                    return needsDeferredCheck
-                        ? SHARED_HEAP_DEFERRED
-                        : self.common.postLogoutEventMpid;
+                self.common.sharedResetDeferred = true;
+                if (hasValidCurrentMpid) {
+                    applyPostLogoutGuard(currentMpid, guardStore, targetStore);
                 }
-                var prevMpid = self.common.lastMpid;
-                var userChanged =
-                    prevMpid !== null &&
-                    prevMpid !== undefined &&
-                    (!Common.hasMpidValue(prevMpid) ||
-                        !Common.isValidMpid(prevMpid) ||
-                        String(prevMpid) !== String(currentMpid));
-                if (
-                    (userChanged || needsDeferredCheck) &&
-                    (lastHeapOwner === self ||
-                        isHeapIdentityNonEmpty(syncHeapObject()))
-                ) {
-                    if (isSharedHeapOwnedByOther(guardStore)) {
-                        self.common.userAttributes = {};
-                        self.common.sharedResetDeferred = true;
-                        return SHARED_HEAP_DEFERRED;
+                return SHARED_HEAP_DEFERRED;
+            }
+            if (
+                (needsDeferredCheck || postLogoutUnscoped) &&
+                !hasValidCurrentMpid &&
+                !Common.hasMpidValue(self.common.postLogoutEventMpid) &&
+                hasEventMpidValue(event)
+            ) {
+                if (needsDeferredCheck) {
+                    self.common.sharedResetDeferred = true;
+                }
+                return SHARED_HEAP_DEFERRED;
+            }
+            if (!hasVerifiedHeapReset(heap, idState)) {
+                var resetResult = self.common.resetSession();
+                if (!resetResult.ok) {
+                    logResetError(resetResult.error);
+                    if (needsDeferredCheck) {
+                        fallbackResetFailed = true;
                     }
-                    var resetResult = self.common.resetSession();
-                    if (!resetResult.ok) {
-                        logResetError(resetResult.error);
-                        return self.common.postLogoutEventMpid;
-                    }
+                    return SHARED_HEAP_DEFERRED;
+                }
+                if (hasValidCurrentMpid) {
                     self.common.lastMpid = currentMpid;
                 }
-                self.common.sharedResetDeferred = false;
-                self.common.postLogoutEventMpid = currentMpid;
-                self.common.postLogoutStoreMpid = currentMpid;
-            } else if (
-                needsDeferredCheck &&
-                isSharedHeapOwnedByOther(guardStore)
-            ) {
-                return SHARED_HEAP_DEFERRED;
-            }
-        } else if (self.common.sharedResetDeferred) {
-            var fallbackOwner = getOwnerInstance();
-            var fallbackStore =
-                fallbackOwner && fallbackOwner._Store
-                    ? fallbackOwner._Store
-                    : null;
-            if (isSharedHeapOwnedByOther(fallbackStore)) {
-                return SHARED_HEAP_DEFERRED;
-            }
-            var fallbackActive =
-                fallbackStore && fallbackStore.activeForwarders;
-            if (
-                Array.isArray(fallbackActive) &&
-                fallbackActive.indexOf(self) === -1
-            ) {
-                return SHARED_HEAP_DEFERRED;
-            }
-            var fallbackUser =
-                fallbackOwner &&
-                fallbackOwner.Identity &&
-                typeof fallbackOwner.Identity.getCurrentUser === 'function'
-                    ? fallbackOwner.Identity.getCurrentUser()
-                    : null;
-            if (!isAllowedByCoreFilters(fallbackOwner, fallbackUser)) {
-                return SHARED_HEAP_DEFERRED;
-            }
-            if (
-                lastHeapOwner === self ||
-                isHeapIdentityNonEmpty(syncHeapObject())
-            ) {
-                var fallbackReset = self.common.resetSession();
-                if (!fallbackReset.ok) {
-                    logResetError(fallbackReset.error);
-                    fallbackResetFailed = true;
-                    return self.common.postLogoutEventMpid;
+            } else if (userChanged || lastHeapOwner === self) {
+                self.common.userAttributes = {};
+                if (hasValidCurrentMpid) {
+                    self.common.lastMpid = currentMpid;
                 }
             }
-            if (fallbackResetFailed) {
-                clearResetSuspension();
-            } else {
-                self.common.sharedResetDeferred = false;
-            }
-            if (
-                fallbackStore &&
-                Object.prototype.hasOwnProperty.call(fallbackStore, 'mpid') &&
-                Common.hasMpidValue(fallbackStore.mpid) &&
-                Common.isValidMpid(fallbackStore.mpid)
-            ) {
-                recordPostLogoutEventGuard(fallbackStore.mpid, fallbackStore);
-            }
+        }
+        if (
+            needsDeferredCheck &&
+            !hasValidCurrentMpid &&
+            !Common.hasMpidValue(self.common.postLogoutEventMpid)
+        ) {
+            postLogoutUnscoped = true;
+        }
+        if (
+            needsDeferredCheck &&
+            (fallbackResetFailed || self.common.forwardingSuspended)
+        ) {
+            clearResetSuspension();
+        } else {
+            self.common.sharedResetDeferred = false;
+        }
+        if (
+            hasValidCurrentMpid &&
+            (guardStore ||
+                needsDeferredCheck ||
+                postLogoutUnscoped ||
+                userChanged)
+        ) {
+            applyPostLogoutGuard(currentMpid, guardStore, targetStore);
         }
         return self.common.postLogoutEventMpid;
     }
@@ -438,29 +588,43 @@ var constructor = function() {
         return false;
     }
 
-    function isSharedHeapOwnedByOther(store) {
+    function isSharedHeapOwnedByOther(store, idState) {
         if (!hasOtherActiveHeapInstance(store)) {
             return false;
         }
         var heap = syncHeapObject();
+        if (idState === undefined) {
+            idState = readHeapIdentityState(heap);
+        }
+        if (idState === 'empty') {
+            return false;
+        }
         if (lastHeapOwner && lastHeapOwner !== HEAP_OWNER_NONE) {
             return lastHeapOwner !== self;
         }
-        if (heap && typeof heap.getIdentity === 'function') {
-            return isHeapIdentityNonEmpty(heap);
+        if (idState === 'nonempty' || idState === 'error') {
+            return true;
         }
         return lastHeapOwner !== HEAP_OWNER_NONE;
     }
 
-    function hasVerifiedHeapReset() {
-        var heap = syncHeapObject();
-        if (!heap || lastHeapOwner !== HEAP_OWNER_NONE) {
+    function hasVerifiedHeapReset(heap, idState) {
+        if (heap === undefined) {
+            heap = syncHeapObject();
+        }
+        if (!heap) {
             return false;
         }
-        if (typeof heap.getIdentity === 'function') {
-            return !isHeapIdentityNonEmpty(heap);
+        if (idState === undefined) {
+            idState = readHeapIdentityState(heap);
         }
-        return true;
+        if (idState === 'empty') {
+            return true;
+        }
+        if (lastHeapOwner !== HEAP_OWNER_NONE) {
+            return false;
+        }
+        return idState === 'unknown' || idState === 'undefined';
     }
 
     function currentUserMayHaveConfiguredIdentity(store) {
@@ -578,7 +742,10 @@ var constructor = function() {
                 : null;
         if (mpid !== null && mpid !== undefined) {
             self.common.lastMpid = mpid;
-            if (self.common.postLogoutEventMpid !== null) {
+            if (
+                self.common.postLogoutEventMpid !== null ||
+                postLogoutUnscoped
+            ) {
                 recordPostLogoutEventGuard(mpid, store);
             }
         }
@@ -769,7 +936,7 @@ var constructor = function() {
                 if (eventCheck !== 'allow') {
                     if (eventCheck === 'invalid') {
                         logResetError(
-                            new Error('Dropped pending event with invalid MPID')
+                            'Dropped pending event with invalid MPID'
                         );
                     } else if (eventCheck === 'mismatch') {
                         logVerbose('Dropped pending event on MPID mismatch');
@@ -788,9 +955,7 @@ var constructor = function() {
                 if (commerceCheck !== 'allow') {
                     if (commerceCheck === 'invalid') {
                         logResetError(
-                            new Error(
-                                'Dropped pending commerce event with invalid MPID'
-                            )
+                            'Dropped pending commerce event with invalid MPID'
                         );
                     } else if (commerceCheck === 'mismatch') {
                         logVerbose(
@@ -907,21 +1072,36 @@ var constructor = function() {
                 logoutPhaseState = 0;
             } else if (idx !== -1 && (!store || store.isEnabled !== false)) {
                 var heapForReplay = syncHeapObject();
+                var replayIdState = readHeapIdentityState(heapForReplay);
                 var unverifiedNoGetId =
                     hasOtherActiveHeapInstance(store) &&
                     lastHeapOwner === HEAP_OWNER_NONE &&
                     ownResetSeq !== heapIdentitySeq &&
-                    !(
-                        heapForReplay &&
-                        typeof heapForReplay.getIdentity === 'function'
-                    );
-                if (isSharedHeapOwnedByOther(store) || unverifiedNoGetId) {
+                    replayIdState === 'unknown';
+                var ownedByOther =
+                    isSharedHeapOwnedByOther(store, replayIdState) ||
+                    (replayIdState !== 'empty' &&
+                        Boolean(lastHeapOwner) &&
+                        lastHeapOwner !== HEAP_OWNER_NONE &&
+                        lastHeapOwner !== self);
+                if (
+                    ownedByOther ||
+                    unverifiedNoGetId ||
+                    (self.common.sharedResetDeferred &&
+                        lastHeapOwner !== self &&
+                        !hasVerifiedHeapReset(heapForReplay, replayIdState))
+                ) {
                     clearPendingLogoutState();
                     if (unverifiedNoGetId || !self.common.sharedResetDeferred) {
                         self.common.forwardingSuspended = true;
                     }
                 } else {
-                    replayPendingLogoutOps(store, incomingMpid);
+                    isReplayingLogoutOps = true;
+                    try {
+                        replayPendingLogoutOps(store, incomingMpid);
+                    } finally {
+                        isReplayingLogoutOps = false;
+                    }
                 }
             } else {
                 clearPendingLogoutState();
@@ -949,6 +1129,14 @@ var constructor = function() {
         }
 
         if (phase === 3) {
+            if (
+                store &&
+                Common.hasMpidValue(store.mpid) &&
+                Common.hasMpidValue(self.common.identifiedMpid) &&
+                String(store.mpid) !== String(self.common.identifiedMpid)
+            ) {
+                self.common.identifiedMpid = null;
+            }
             if (logoutPhaseState === 2) {
                 return true;
             }
@@ -959,14 +1147,16 @@ var constructor = function() {
                 if (isRecoveringIdentity) {
                     return false;
                 }
+                var phase3Heap = syncHeapObject();
+                var phase3IdState = readHeapIdentityState(phase3Heap);
                 if (
                     arguments.length < 3 &&
                     self.common.canTrustResetSuccess()
                 ) {
                     if (
                         !(store && store.isEnabled === false) &&
-                        !isSharedHeapOwnedByOther(store) &&
-                        !isHeapIdentityNonEmpty(syncHeapObject()) &&
+                        !isSharedHeapOwnedByOther(store, phase3IdState) &&
+                        hasVerifiedHeapReset(phase3Heap, phase3IdState) &&
                         !currentUserMayHaveConfiguredIdentity(store)
                     ) {
                         clearResetSuspension();
@@ -977,7 +1167,18 @@ var constructor = function() {
                     }
                     return handleTwoArgPhaseThree();
                 }
-                if (isSharedHeapOwnedByOther(store)) {
+                if (
+                    phase3IdState === 'error' &&
+                    lastHeapOwner === null &&
+                    hasOtherActiveHeapInstance(store)
+                ) {
+                    if (arguments.length < 3) {
+                        return handleTwoArgPhaseThree();
+                    }
+                    self.common.awaitingFilteredRecovery = false;
+                    return false;
+                }
+                if (isSharedHeapOwnedByOther(store, phase3IdState)) {
                     if (!tryRecoverWithFilteredUser(store, filteredUser)) {
                         if (arguments.length < 3) {
                             return handleTwoArgPhaseThree();
@@ -1037,6 +1238,8 @@ var constructor = function() {
         return false;
     }
 
+    self.common.resolveUserChange = resolveActivePostLogoutMpid;
+
     function processEvent(event) {
         var reportEvent = false;
         if (isInitialized) {
@@ -1055,7 +1258,9 @@ var constructor = function() {
                     event.EventDataType === MessageType.Media
                 ) {
                     if (!self.common.pendingLogoutOps) {
-                        var activePostLogoutMpid = resolveActivePostLogoutMpid();
+                        var activePostLogoutMpid = resolveActivePostLogoutMpid(
+                            event
+                        );
                         if (
                             activePostLogoutMpid === SHARED_HEAP_DEFERRED ||
                             !shouldReplayPendingEvent(
@@ -1159,9 +1364,72 @@ var constructor = function() {
         }
     }
 
+    function isDepartingUserAttribute(key, value, isRemove) {
+        if (isReplayingLogoutOps || self.common.pendingLogoutOps) {
+            return false;
+        }
+        var owner = getOwnerInstance(self.common.postLogoutStore);
+        var store = owner && owner._Store;
+        if (
+            !store ||
+            !Common.hasMpidValue(store.mpid) ||
+            (Common.hasMpidValue(self.common.identifiedMpid) &&
+                String(store.mpid) === String(self.common.identifiedMpid))
+        ) {
+            return false;
+        }
+        var user =
+            owner.Identity &&
+            typeof owner.Identity.getCurrentUser === 'function'
+                ? owner.Identity.getCurrentUser()
+                : null;
+        var attrs = resolveIncomingUserAttrs(store, user);
+        if (!attrs) {
+            return false;
+        }
+        var held = Object.prototype.hasOwnProperty.call(attrs, key);
+        return isRemove
+            ? held
+            : !held || !Common.attrValuesEqual(attrs[key], value);
+    }
+
     function setUserAttribute(key, value) {
         if (isInitialized) {
             try {
+                if (isDepartingUserAttribute(key, value, false)) {
+                    return (
+                        'Skipped user attribute of a departing user on ' +
+                        'forwarder ' +
+                        name
+                    );
+                }
+                if (
+                    !isReplayingLogoutOps &&
+                    !self.common.pendingLogoutOps &&
+                    (!self.common.forwardingSuspended ||
+                        self.common.sharedResetDeferred)
+                ) {
+                    if (
+                        self.common.sharedResetDeferred &&
+                        !hasVerifiedHeapReset()
+                    ) {
+                        return (
+                            'Error setting user attribute on forwarder ' +
+                            name +
+                            '; Error: Heap forwarding suspended until ' +
+                            'identity is reset'
+                        );
+                    }
+                    var setGuard = resolveActivePostLogoutMpid();
+                    if (setGuard === SHARED_HEAP_DEFERRED) {
+                        return (
+                            'Error setting user attribute on forwarder ' +
+                            name +
+                            '; Error: Heap forwarding suspended until ' +
+                            'identity is reset'
+                        );
+                    }
+                }
                 self.userAttributeHandler.onSetUserAttribute(
                     key,
                     value,
@@ -1188,6 +1456,40 @@ var constructor = function() {
     function removeUserAttribute(key) {
         if (isInitialized) {
             try {
+                if (isDepartingUserAttribute(key, null, true)) {
+                    return (
+                        'Skipped user attribute of a departing user on ' +
+                        'forwarder ' +
+                        name
+                    );
+                }
+                if (
+                    !isReplayingLogoutOps &&
+                    !self.common.pendingLogoutOps &&
+                    (!self.common.forwardingSuspended ||
+                        self.common.sharedResetDeferred)
+                ) {
+                    if (
+                        self.common.sharedResetDeferred &&
+                        !hasVerifiedHeapReset()
+                    ) {
+                        return (
+                            'Error removing user attribute on forwarder ' +
+                            name +
+                            '; Error: Heap forwarding suspended until ' +
+                            'identity is reset'
+                        );
+                    }
+                    var removeGuard = resolveActivePostLogoutMpid();
+                    if (removeGuard === SHARED_HEAP_DEFERRED) {
+                        return (
+                            'Error removing user attribute on forwarder ' +
+                            name +
+                            '; Error: Heap forwarding suspended until ' +
+                            'identity is reset'
+                        );
+                    }
+                }
                 self.userAttributeHandler.onRemoveUserAttribute(
                     key,
                     forwarderSettings

@@ -87,10 +87,26 @@ IdentityHandler.prototype.onUserIdentified = function(mParticleUser) {
         }
         this.common.userAttributes = nextUserAttributes;
     }
+    var userChanged =
+        Common.hasMpidValue(this.common.lastMpid) &&
+        Common.hasMpidValue(mpid) &&
+        String(mpid) !== String(this.common.lastMpid);
+    if (
+        userChanged &&
+        !identity &&
+        !this.common.pendingLogoutOps &&
+        this.common.resolveUserChange
+    ) {
+        this.common.resolveUserChange();
+        if (this.common.forwardingSuspended) {
+            this.common.sharedResetDeferred = true;
+        }
+    }
     if (mpid !== null && mpid !== undefined) {
         this.common.lastMpid = mpid;
+        this.common.identifiedMpid = mpid;
     }
-    if (this.common.postLogoutEventMpid !== null) {
+    if (userChanged || this.common.postLogoutEventMpid !== null) {
         if (typeof this.common.recordPostLogoutEventGuard === 'function') {
             this.common.recordPostLogoutEventGuard(mpid);
         } else {
@@ -178,6 +194,7 @@ IdentityHandler.prototype.onLogoutComplete = function(
     }
     if (mpid !== null && mpid !== undefined) {
         this.common.lastMpid = mpid;
+        this.common.identifiedMpid = mpid;
     }
     if (typeof this.common.recordPostLogoutEventGuard === 'function') {
         this.common.recordPostLogoutEventGuard(mpid);

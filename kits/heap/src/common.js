@@ -9,6 +9,7 @@ function Common() {
     this.pendingLogoutUser = null;
     this.pendingLogoutBeforeAttrs = null;
     this.lastMpid = null;
+    this.identifiedMpid = null;
     this.postLogoutEventMpid = null;
     this.postLogoutStore = null;
     this.postLogoutStoreMpid = null;
@@ -35,7 +36,7 @@ Common.isValidMpid = function(mpid) {
 };
 
 Common.attrValuesEqual = function(a, b) {
-    if (a === b) {
+    if (a === b || (a !== a && b !== b)) {
         return true;
     }
     if (Array.isArray(a) && Array.isArray(b)) {
@@ -43,7 +44,7 @@ Common.attrValuesEqual = function(a, b) {
             return false;
         }
         for (var i = 0; i < a.length; i++) {
-            if (a[i] !== b[i]) {
+            if (a[i] !== b[i] && !(a[i] !== a[i] && b[i] !== b[i])) {
                 return false;
             }
         }
